@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OCBP Auto Mixer — Mixer (Folded)</title>
+<style>
+  :root{
+    --surface-base:#0E0F12;
+    --surface-raised:#17191E;
+    --ink-primary:#F2F0EB;
+    --ink-secondary:#8A8F98;
+    --ink-disabled:#4A4E55;
+    --accent-active:#00E5A0;
+    --accent-brand:#FF2E63;
+    --border-hairline:#23262D;
+    --control-track:#20242B;
+    --control-tick:#3A3F47;
+    --control-cap:#E8E6DF;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:var(--surface-base);
+    color:var(--ink-primary);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    -webkit-font-smoothing:antialiased;
+    display:flex;flex-direction:column;
+    min-height:100vh;
+  }
+  .stage{flex:1;display:flex;flex-direction:column;min-height:100vh;padding:20px 24px 12px}
+
+  .display{font-variant-numeric:tabular-nums;letter-spacing:.02em}
+  .ctrl-label{font-size:12px;font-weight:600;letter-spacing:.04em}
+  .meta{font-size:12px;color:var(--ink-secondary)}
+
+  .fold-content{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:space-evenly;gap:20px;width:100%;max-width:620px;margin:0 auto}
+
+  .deck-header{display:flex;align-items:center;justify-content:space-between;width:100%}
+  .deck-id{font-size:14px;font-weight:600;letter-spacing:.06em}
+  .sync{display:inline-flex;align-items:center;gap:6px;color:var(--accent-active);font-size:14px;font-weight:600}
+  .sync-dot{width:8px;height:8px;border-radius:50%;background:var(--accent-active)}
+
+  .now-playing{display:flex;flex-direction:column;gap:3px;width:100%}
+  .track-title{font-size:18px;font-weight:600}
+  .track-meta{font-size:13px;color:var(--ink-secondary)}
+
+  .eq{display:flex;gap:28px}
+  .fader{display:flex;flex-direction:column;align-items:center;gap:12px;width:48px}
+  .fader-track-wrap{position:relative;width:12px;height:150px;border-radius:9999px;background:var(--control-track)}
+  .fader-cap{position:absolute;left:50%;transform:translateX(-50%);width:24px;height:32px;border-radius:9999px;background:var(--control-cap);box-shadow:0 2px 6px rgba(0,0,0,.5)}
+
+  .tempo{display:flex;flex-direction:column;align-items:center;gap:12px}
+  .tempo-body{display:flex;align-items:center;gap:14px}
+  .bump-btn{width:48px;height:36px;display:flex;align-items:center;justify-content:center;border-radius:6px;background:var(--surface-raised);border:1px solid var(--border-hairline);font-size:12px;font-weight:600;color:var(--ink-primary)}
+  .tempo-track-area{display:flex;flex-direction:column;gap:5px;width:240px}
+  .tempo-scale{height:9px;background:repeating-linear-gradient(to right,var(--control-tick) 0 1px,transparent 1px 11px)}
+  .tempo-track{position:relative;height:8px;border-radius:9999px;background:var(--control-track)}
+  .tempo-cap{position:absolute;top:50%;transform:translate(-50%,-50%);width:22px;height:28px;border-radius:9999px;background:var(--control-cap);box-shadow:0 2px 6px rgba(0,0,0,.5)}
+  .tempo-readout{font-size:14px;font-weight:600;color:var(--ink-secondary)}
+
+  .jog-cluster{display:flex;flex-direction:column;align-items:center;gap:14px;width:100%}
+  .progress{width:100%;height:4px;border-radius:9999px;background:var(--control-track)}
+  .progress-fill{height:100%;border-radius:9999px;background:var(--accent-brand)}
+  .time{font-size:16px;font-weight:600}
+  .jog-row{display:flex;align-items:center;gap:24px}
+  .nudge-btn{width:48px;height:48px;border-radius:50%;background:var(--surface-raised);border:1px solid var(--border-hairline);display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:600;color:var(--ink-secondary)}
+  .jog{width:96px;height:96px;border-radius:50%;border:4px dashed var(--control-tick);background:var(--surface-base);display:flex;align-items:center;justify-content:center}
+  .jog-inner{width:48px;height:48px;border-radius:50%;border:1px solid var(--control-tick)}
+  .jog-hint{font-size:12px;color:var(--ink-disabled)}
+
+  .transport{display:flex;gap:16px;justify-content:center}
+  .tbtn{min-width:48px;height:48px;border-radius:50%;background:var(--surface-raised);border:1px solid var(--border-hairline);color:var(--ink-primary);font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center}
+  .tbtn.active{background:var(--accent-brand);border-color:var(--accent-brand);color:#1A0B10}
+
+  .swipe-hint{padding-top:10px;color:var(--ink-disabled);font-size:11px;text-align:center}
+  .hint-line{display:block;width:48px;height:1px;background:var(--border-hairline);margin:0 auto 8px}
+</style>
+</head>
+<body>
+<div class="stage">
+
+  <div class="fold-content">
+
+    <div class="deck-header">
+      <span class="deck-id">DECK 1</span>
+      <span class="sync"><span class="sync-dot"></span><span class="display">SYNC 174</span></span>
+    </div>
+
+    <div class="now-playing">
+      <div class="track-title">Midnight Static</div>
+      <div class="track-meta">Nocturne Drive · 126 bpm</div>
+    </div>
+
+    <div class="eq">
+      <div class="fader">
+        <div class="fader-track-wrap"><div class="fader-cap" style="bottom:96px"></div></div>
+        <div class="ctrl-label">BASS</div>
+      </div>
+      <div class="fader">
+        <div class="fader-track-wrap"><div class="fader-cap" style="bottom:60px"></div></div>
+        <div class="ctrl-label">MID</div>
+      </div>
+      <div class="fader">
+        <div class="fader-track-wrap"><div class="fader-cap" style="bottom:28px"></div></div>
+        <div class="ctrl-label">TREBLE</div>
+      </div>
+    </div>
+
+    <div class="tempo">
+      <div class="ctrl-label">TEMPO</div>
+      <div class="tempo-body">
+        <div class="bump-btn">-0.1</div>
+        <div class="tempo-track-area">
+          <div class="tempo-scale"></div>
+          <div class="tempo-track"><div class="tempo-cap" style="left:44%"></div></div>
+        </div>
+        <div class="bump-btn">+0.1</div>
+      </div>
+      <div class="tempo-readout display">-2.4%</div>
+    </div>
+
+    <div class="jog-cluster">
+      <div class="progress"><div class="progress-fill" style="width:35%"></div></div>
+      <div class="time display">2:47 / 4:03</div>
+      <div class="jog-row">
+        <div class="nudge-btn">-</div>
+        <div class="jog"><div class="jog-inner"></div></div>
+        <div class="nudge-btn">+</div>
+      </div>
+      <div class="jog-hint">jog = phase nudge</div>
+    </div>
+
+    <div class="transport">
+      <div class="tbtn active">PLAY</div>
+      <div class="tbtn">PAUSE</div>
+      <div class="tbtn">SKIP</div>
+      <div class="tbtn">STOP</div>
+    </div>
+
+  </div>
+
+  <div class="swipe-hint">
+    <span class="hint-line"></span>
+    swipe up for crossfader
+  </div>
+
+</div>
+</body>
+</html>
