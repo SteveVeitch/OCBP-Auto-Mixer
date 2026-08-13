@@ -1,0 +1,8 @@
+# Large assets (optional, track via Git LFS)
+# assets/models/
+# assets/textures/
+# assets/audio/
+assets/audio/engines/Examples/
+.bmad-loop/runs/
+.bmad-loop/cache/
+.bmad-loop/policy.toml
