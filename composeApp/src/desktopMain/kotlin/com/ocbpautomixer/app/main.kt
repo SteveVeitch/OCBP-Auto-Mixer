@@ -1,0 +1,74 @@
+package com.ocbpautomixer.app
+
+import androidx.compose.runtime.remember
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import com.ocbpautomixer.audio.DesktopAudioEngine
+import com.ocbpautomixer.audio.DesktopDecodePort
+import com.ocbpautomixer.audio.detect.KotlinDetectionPort
+import com.ocbpautomixer.core.analysis.Analyzer
+import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
+import com.ocbpautomixer.core.metadata.AnalysisRepository
+import com.ocbpautomixer.core.metadata.AudioSource
+import com.ocbpautomixer.core.metadata.JvmTagExtractor
+import com.ocbpautomixer.core.metadata.JvmTagWriter
+import com.ocbpautomixer.core.metadata.LibraryRepository
+import com.ocbpautomixer.core.metadata.db.AppDatabase
+import java.io.File
+
+fun main() = application {
+    Window(
+        onCloseRequest = ::exitApplication,
+        title = "OCBP Auto Mixer",
+        state = rememberWindowState(width = 900.dp, height = 600.dp),
+    ) {
+        val database = remember { AppDatabase(DesktopDatabaseDriverFactory().createDriver()) }
+        val repository = remember {
+            LibraryRepository(
+                database = database,
+                tagExtractor = JvmTagExtractor(),
+                sourceFileName = { source ->
+                    when (source) {
+                        is AudioSource.FilePath -> File(source.path).name
+                        is AudioSource.ContentUri -> null
+                    }
+                },
+            )
+        }
+        val configStore = remember { DesktopLibraryConfigStore() }
+        val scanner = remember { DesktopLibraryScanner() }
+        val libraryPicker = remember { DesktopLibraryPicker(scanner) }
+        // Story 2.3: real composition-root wiring for Deck 1 playback (the concrete engine +
+        // decode port platformAudio provides, same DI pattern as the DatabaseDriverFactory above).
+        val audioEngine = remember { DesktopAudioEngine() }
+        val decodePort = remember { DesktopDecodePort() }
+        // Story 2.4: BPM/key read-tag-or-detect-then-write-back wiring (FR-1.4) — reuses the
+        // single Analyzer/DetectionPort lane Story 2.2 pinned, and the same decodePort instance
+        // Story 2.3 already constructs above (a fresh TrackDecoder is opened per analysis pass,
+        // independent of Deck's own playback decode-ahead session).
+        val analysisRepository = remember { AnalysisRepository(database) }
+        val analyzer = remember { Analyzer(KotlinDetectionPort()) }
+        val tagWriter = remember { JvmTagWriter() }
+        val trackAnalysisResolver = remember {
+            TrackAnalysisResolver(
+                decodePort = decodePort,
+                analyzer = analyzer,
+                analysisRepository = analysisRepository,
+                tagExtractor = JvmTagExtractor(),
+                tagWriter = tagWriter,
+            )
+        }
+        App(
+            libraryPicker = libraryPicker,
+            repository = repository,
+            configStore = configStore,
+            grantVerifier = remember { DesktopLibraryGrantVerifier() },
+            libraryScanner = scanner,
+            audioEngine = audioEngine,
+            decodePort = decodePort,
+            trackAnalysisResolver = trackAnalysisResolver,
+        )
+    }
+}

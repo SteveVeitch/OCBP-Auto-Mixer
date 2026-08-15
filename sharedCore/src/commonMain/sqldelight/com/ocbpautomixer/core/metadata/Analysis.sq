@@ -1,0 +1,32 @@
+CREATE TABLE analysis (
+  track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id),
+  bpm REAL,
+  musical_key TEXT,
+  beat_grid_start_frame INTEGER,
+  beat_grid_interval_frames INTEGER,
+  -- Placeholder for a future compact amplitude-peaks overview (AD-9). Schema-only
+  -- this story - no code writes to this column yet (only bpm/musical_key/beat grid
+  -- are populated by Story 2.2's Analyzer).
+  waveform_overview BLOB,
+  analysis_version INTEGER NOT NULL
+);
+
+insertOrReplace:
+INSERT OR REPLACE INTO analysis(track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version)
+VALUES (
+  :track_id,
+  :bpm,
+  :musical_key,
+  :beat_grid_start_frame,
+  :beat_grid_interval_frames,
+  -- Merge upsert (Story 1.4's established pattern): this story never writes waveform_overview,
+  -- so preserve whatever a future writer already stored there instead of silently nulling it out
+  -- on every re-save (review, code review 2026-08-15).
+  (SELECT waveform_overview FROM analysis WHERE track_id = :track_id),
+  :analysis_version
+);
+
+selectByTrackId:
+SELECT track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, analysis_version
+FROM analysis
+WHERE track_id = ?;

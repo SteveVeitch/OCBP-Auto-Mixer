@@ -1,0 +1,44 @@
+CREATE TABLE tags (
+  track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+  genre TEXT,
+  artist TEXT,
+  album TEXT,
+  year TEXT
+);
+
+-- Merge upsert (review P4): INSERT OR REPLACE null-clobbers stored tags on a partial re-read, so
+-- each column only overwrites when the new value is non-null (COALESCE against the pre-existing row).
+insertOrReplaceMerging:
+INSERT OR REPLACE INTO tags(track_id, genre, artist, album, year)
+VALUES (
+  :track_id,
+  COALESCE(:genre, (SELECT genre FROM tags WHERE track_id = :track_id)),
+  COALESCE(:artist, (SELECT artist FROM tags WHERE track_id = :track_id)),
+  COALESCE(:album, (SELECT album FROM tags WHERE track_id = :track_id)),
+  COALESCE(:year, (SELECT year FROM tags WHERE track_id = :track_id))
+);
+
+-- Tombstoned rows' tags must never become filter chips (Story 1.5): JOIN tracks + exclude missing.
+distinctGenres:
+SELECT DISTINCT tags.genre AS genre FROM tags
+JOIN tracks ON tracks.id = tags.track_id
+WHERE tracks.missing = 0 AND tags.genre IS NOT NULL AND tags.genre != ''
+ORDER BY tags.genre COLLATE NOCASE;
+
+distinctArtists:
+SELECT DISTINCT tags.artist AS artist FROM tags
+JOIN tracks ON tracks.id = tags.track_id
+WHERE tracks.missing = 0 AND tags.artist IS NOT NULL AND tags.artist != ''
+ORDER BY tags.artist COLLATE NOCASE;
+
+distinctAlbums:
+SELECT DISTINCT tags.album AS album FROM tags
+JOIN tracks ON tracks.id = tags.track_id
+WHERE tracks.missing = 0 AND tags.album IS NOT NULL AND tags.album != ''
+ORDER BY tags.album COLLATE NOCASE;
+
+distinctYears:
+SELECT DISTINCT tags.year AS year FROM tags
+JOIN tracks ON tracks.id = tags.track_id
+WHERE tracks.missing = 0 AND tags.year IS NOT NULL AND tags.year != ''
+ORDER BY tags.year COLLATE NOCASE;

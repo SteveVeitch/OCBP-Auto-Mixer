@@ -1,0 +1,68 @@
+package com.ocbpautomixer.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import com.ocbpautomixer.audio.AndroidDecodePort
+import com.ocbpautomixer.audio.OboeAudioEngine
+import com.ocbpautomixer.audio.detect.KotlinDetectionPort
+import com.ocbpautomixer.core.analysis.Analyzer
+import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
+import com.ocbpautomixer.core.metadata.AnalysisRepository
+import com.ocbpautomixer.core.metadata.AndroidTagExtractor
+import com.ocbpautomixer.core.metadata.AndroidTagWriter
+import com.ocbpautomixer.core.metadata.LibraryRepository
+import com.ocbpautomixer.core.metadata.db.AppDatabase
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            val context = LocalContext.current
+            val database = remember {
+                AppDatabase(AndroidDatabaseDriverFactory(context).createDriver())
+            }
+            val repository = remember {
+                LibraryRepository(
+                    database = database,
+                    tagExtractor = AndroidTagExtractor(context.contentResolver, context.cacheDir),
+                    sourceFileName = { source -> resolveFileName(context, source) },
+                )
+            }
+            val configStore = remember { AndroidLibraryConfigStore(context) }
+            val scanner = remember { AndroidLibraryScanner(context) }
+            val grantVerifier = remember { AndroidLibraryGrantVerifier(context) }
+            val libraryPicker = rememberAndroidLibraryPicker(context, scanner)
+            // Story 2.3: real composition-root wiring for Deck 1 playback.
+            val audioEngine = remember { OboeAudioEngine() }
+            val decodePort = remember { AndroidDecodePort(context) }
+            // Story 2.4: BPM/key read-tag-or-detect-then-write-back wiring (FR-1.4) — same
+            // Analyzer/DetectionPort lane Story 2.2 pinned; content:// write-back round-trips
+            // through the cache dir (AndroidTagWriter, new in this story).
+            val analysisRepository = remember { AnalysisRepository(database) }
+            val analyzer = remember { Analyzer(KotlinDetectionPort()) }
+            val tagWriter = remember { AndroidTagWriter(context.contentResolver, context.cacheDir) }
+            val trackAnalysisResolver = remember {
+                TrackAnalysisResolver(
+                    decodePort = decodePort,
+                    analyzer = analyzer,
+                    analysisRepository = analysisRepository,
+                    tagExtractor = AndroidTagExtractor(context.contentResolver, context.cacheDir),
+                    tagWriter = tagWriter,
+                )
+            }
+            App(
+                libraryPicker = libraryPicker,
+                repository = repository,
+                configStore = configStore,
+                grantVerifier = grantVerifier,
+                libraryScanner = scanner,
+                audioEngine = audioEngine,
+                decodePort = decodePort,
+                trackAnalysisResolver = trackAnalysisResolver,
+            )
+        }
+    }
+}

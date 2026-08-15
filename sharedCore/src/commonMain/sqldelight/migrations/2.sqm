@@ -1,0 +1,15 @@
+CREATE TABLE analysis (
+  track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id),
+  bpm REAL,
+  musical_key TEXT,
+  beat_grid_start_frame INTEGER,
+  beat_grid_interval_frames INTEGER,
+  waveform_overview BLOB,
+  analysis_version INTEGER NOT NULL
+);
+
+CREATE TABLE phrase_points (
+  track_id INTEGER NOT NULL REFERENCES tracks(id),
+  frame_position INTEGER NOT NULL,
+  point_type TEXT NOT NULL
+);

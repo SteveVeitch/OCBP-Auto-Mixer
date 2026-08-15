@@ -1,0 +1,9 @@
+-- Schema-only placeholder for the post-MVP phrase/structure detection lane
+-- (AD-10). No query here is used by Story 2.2's code - phrase/structure
+-- detection is deferred; this table exists so a later story's sidecar writer
+-- does not need a migration to add it.
+CREATE TABLE phrase_points (
+  track_id INTEGER NOT NULL REFERENCES tracks(id),
+  frame_position INTEGER NOT NULL,
+  point_type TEXT NOT NULL
+);

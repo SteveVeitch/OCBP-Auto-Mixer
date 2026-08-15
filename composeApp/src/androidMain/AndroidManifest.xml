@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:label="OCBP Auto Mixer"
+        android:theme="@style/AppTheme">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- AudioEngineSoakActivity (Story 2.1 build-spike harness) is registered in the
+             debug-only manifest (src/debug/AndroidManifest.xml), not here - a release build
+             never merges that entry in, so the component does not exist to launch even though
+             the class itself still compiles into the APK (review, code review 2026-08-15). -->
+    </application>
+
+</manifest>

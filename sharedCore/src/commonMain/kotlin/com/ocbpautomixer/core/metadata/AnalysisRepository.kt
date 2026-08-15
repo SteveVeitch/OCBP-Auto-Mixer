@@ -1,0 +1,41 @@
+package com.ocbpautomixer.core.metadata
+
+import com.ocbpautomixer.core.analysis.AnalysisResult
+import com.ocbpautomixer.core.analysis.BeatGrid
+import com.ocbpautomixer.core.metadata.db.AppDatabase
+
+/**
+ * Plain-SQL sidecar repository for [AnalysisResult] (AD-9/AD-11). Pure Kotlin,
+ * zero platform code - mirrors [LibraryRepository]'s shape. Lives in `metadata/`
+ * per AD-18's Structural Seed ("metadata/ - SQLDelight schema, sidecar cache"),
+ * distinct from `analysis/`'s orchestration-only role (moved here in code
+ * review, 2026-08-15 - originally landed in `analysis/` alongside the
+ * `Analyzer`/`DetectionPort` orchestration types it was built next to).
+ */
+class AnalysisRepository(private val database: AppDatabase) {
+    fun saveAnalysis(trackId: Long, result: AnalysisResult) {
+        database.analysisQueries.insertOrReplace(
+            track_id = trackId,
+            bpm = result.bpm?.toDouble(),
+            musical_key = result.musicalKey,
+            beat_grid_start_frame = result.beatGrid?.startFrame,
+            beat_grid_interval_frames = result.beatGrid?.intervalFrames,
+            analysis_version = result.analysisVersion.toLong(),
+        )
+    }
+
+    fun loadAnalysis(trackId: Long): AnalysisResult? {
+        val row = database.analysisQueries.selectByTrackId(trackId).executeAsOneOrNull() ?: return null
+        val beatGrid = if (row.beat_grid_start_frame != null && row.beat_grid_interval_frames != null) {
+            BeatGrid(startFrame = row.beat_grid_start_frame, intervalFrames = row.beat_grid_interval_frames)
+        } else {
+            null
+        }
+        return AnalysisResult(
+            analysisVersion = row.analysis_version.toInt(),
+            bpm = row.bpm?.toFloat(),
+            musicalKey = row.musical_key,
+            beatGrid = beatGrid,
+        )
+    }
+}

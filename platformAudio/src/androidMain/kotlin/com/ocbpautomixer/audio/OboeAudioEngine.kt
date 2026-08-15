@@ -1,0 +1,114 @@
+package com.ocbpautomixer.audio
+
+import android.util.Log
+import com.ocbpautomixer.core.audio.AudioEnginePort
+import com.ocbpautomixer.core.audio.RenderSnapshot
+import com.ocbpautomixer.core.audio.SnapshotHolder
+import java.util.concurrent.atomic.AtomicBoolean
+
+private const val TAG = "OboeAudioEngine"
+private const val UNDERRUN_WATCH_INTERVAL_MS = 250L
+
+/**
+ * Android real-time output engine (Story 2.1 build spike).
+ *
+ * The actual audio callback runs in C++ (Oboe's `AudioStreamDataCallback`), not on
+ * this Kotlin class - see `OboeEngine.cpp`. This class is the thin JNI bridge: it
+ * translates [publish] into a native setter call (a control-thread JNI crossing,
+ * never a per-callback one) and mirrors the same value into [snapshotHolder] purely
+ * for introspection/testability parity with [com.ocbpautomixer.audio.DesktopAudioEngine].
+ *
+ * The native side owns the master frame clock (AD-20) and the lock-free discipline
+ * (AD-14) for the real-time thread; this Kotlin wrapper only ever runs on the
+ * control thread.
+ */
+class OboeAudioEngine : AudioEnginePort {
+    private val snapshotHolder = SnapshotHolder()
+    // Re-entry guard mirroring DesktopAudioEngine's pattern - the native side
+    // (OboeEngine::start()) also now stops/closes an already-open stream
+    // defensively, but this avoids the redundant JNI round-trip and keeps
+    // both engine implementations' start/stop semantics consistent.
+    private val running = AtomicBoolean(false)
+    private var underrunWatcherThread: Thread? = null
+
+    /** Result code from the most recent native `openStream`/`requestStart` call (an `oboe::Result`). 0 = OK. */
+    var lastOpenResultCode: Int = 0
+        private set
+
+    override fun start() {
+        if (running.getAndSet(true)) return
+        lastOpenResultCode = nativeStart()
+        // AC-4 "is logged": a dedicated control-side thread, never the native audio callback
+        // itself, so no JNI/logging call ever happens on the real-time thread (AD-14).
+        val watcher = Thread(::underrunWatcherLoop, "ocbp-android-underrun-watcher")
+        watcher.isDaemon = true
+        underrunWatcherThread = watcher
+        watcher.start()
+    }
+
+    override fun stop() {
+        if (!running.getAndSet(false)) return
+        nativeStop()
+        underrunWatcherThread?.join(2_000)
+        underrunWatcherThread = null
+    }
+
+    override fun publish(snapshot: RenderSnapshot) {
+        snapshotHolder.publish(snapshot)
+        nativeSetTestSignal(snapshot.testToneAmplitude, snapshot.testToneFrequencyHz)
+    }
+
+    override fun currentFrame(): Long = nativeGetFrameCount()
+
+    override fun underrunCount(): Long = nativeGetUnderrunCount()
+
+    override fun pushDecodedFrames(frames: FloatArray, count: Int): Int = nativePushDecodedFrames(frames, count)
+
+    override fun useDecodedTrackSource() {
+        nativeUseDecodedTrackSource()
+    }
+
+    override fun clearDecodedTrackSource() {
+        nativeClearDecodedTrackSource()
+    }
+
+    override fun setDecodedSourcePaused(paused: Boolean) {
+        nativeSetDecodedSourcePaused(paused)
+    }
+
+    private fun underrunWatcherLoop() {
+        var lastLogged = 0L
+        while (running.get()) {
+            val current = nativeGetUnderrunCount()
+            if (current != lastLogged) {
+                Log.w(TAG, "underrun count is now $current (+${current - lastLogged})")
+                lastLogged = current
+            }
+            Thread.sleep(UNDERRUN_WATCH_INTERVAL_MS)
+        }
+    }
+
+    /** Diagnostics for the Task 5 soak-test verification - not part of the port contract. */
+    fun sampleRate(): Int = nativeGetSampleRate()
+    fun framesPerBurst(): Int = nativeGetFramesPerBurst()
+    fun isUsingLowLatencyPath(): Boolean = nativeIsUsingLowLatencyPath()
+
+    private external fun nativeStart(): Int
+    private external fun nativeStop()
+    private external fun nativeSetTestSignal(amplitude: Float, frequencyHz: Float)
+    private external fun nativeGetFrameCount(): Long
+    private external fun nativeGetUnderrunCount(): Long
+    private external fun nativeGetSampleRate(): Int
+    private external fun nativeGetFramesPerBurst(): Int
+    private external fun nativeIsUsingLowLatencyPath(): Boolean
+    private external fun nativePushDecodedFrames(frames: FloatArray, count: Int): Int
+    private external fun nativeUseDecodedTrackSource()
+    private external fun nativeClearDecodedTrackSource()
+    private external fun nativeSetDecodedSourcePaused(paused: Boolean)
+
+    companion object {
+        init {
+            System.loadLibrary("ocbp_audio")
+        }
+    }
+}

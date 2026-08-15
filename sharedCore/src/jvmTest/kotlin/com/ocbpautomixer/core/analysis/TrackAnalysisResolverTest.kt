@@ -1,0 +1,352 @@
+package com.ocbpautomixer.core.analysis
+
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.ocbpautomixer.core.audio.DecodePort
+import com.ocbpautomixer.core.audio.TrackDecoder
+import com.ocbpautomixer.core.metadata.AnalysisRepository
+import com.ocbpautomixer.core.metadata.AudioSource
+import com.ocbpautomixer.core.metadata.TagExtractor
+import com.ocbpautomixer.core.metadata.TagReadResult
+import com.ocbpautomixer.core.metadata.TagWriter
+import com.ocbpautomixer.core.metadata.TrackTags
+import com.ocbpautomixer.core.metadata.db.AppDatabase
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * Story 2.4: verifies [TrackAnalysisResolver]'s policy (AC-1/AC-2/AC-4/AC-5) with fakes — no real
+ * audio decode needed at this layer, matching Story 2.2's [Analyzer] test pattern and Story 2.3's
+ * `DeckTest` pattern (fake ports).
+ */
+class TrackAnalysisResolverTest {
+
+    private fun inMemoryDatabase(): AppDatabase {
+        val driver: SqlDriver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, java.util.Properties())
+        AppDatabase.Schema.create(driver)
+        return AppDatabase(driver)
+    }
+
+    private fun insertTrack(database: AppDatabase, uri: String): Long {
+        database.tracksQueries.insertOrIgnore(uri = uri, file_name = "$uri.mp3", title = "Title")
+        return database.tracksQueries.trackIdByUri(uri).executeAsOne()
+    }
+
+    private class FakeTagExtractor(private val result: TagReadResult) : TagExtractor {
+        var callCount = 0
+            private set
+        override fun extract(source: AudioSource): TagReadResult {
+            callCount++
+            return result
+        }
+    }
+
+    private class FakeTagWriter : TagWriter {
+        val writes = mutableListOf<Triple<AudioSource, Float, String?>>()
+        var returnValue = true
+        override fun writeAnalysisTags(source: AudioSource, bpm: Float, musicalKey: String?): Boolean {
+            writes.add(Triple(source, bpm, musicalKey))
+            return returnValue
+        }
+    }
+
+    private class FakeDetectionPort(private val bpm: Float, private val key: String?) : DetectionPort {
+        var callCount = 0
+            private set
+        override fun detectBpm(samples: FloatArray, sampleRate: Int): Float {
+            callCount++
+            return bpm
+        }
+        override fun detectKey(samples: FloatArray, sampleRate: Int): String? = key
+        override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
+            BeatGrid(startFrame = startFrame, intervalFrames = 1000L)
+    }
+
+    private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
+        private var delivered = 0
+        override fun decodeNextChunk(out: FloatArray): Int {
+            val outFrames = out.size / 2
+            val remaining = totalFrames - delivered
+            if (remaining <= 0) return 0
+            val toDeliver = minOf(outFrames, remaining)
+            for (i in 0 until toDeliver) {
+                out[i * 2] = 0.5f
+                out[i * 2 + 1] = 0.5f
+            }
+            delivered += toDeliver
+            return toDeliver
+        }
+        override fun close() = Unit
+    }
+
+    private class FakeDecodePort(private val totalFrames: Int = 48_000, private val decodable: Boolean = true) : DecodePort {
+        var openCount = 0
+            private set
+        override fun canDecode(source: AudioSource): Boolean = decodable
+        override fun openDecoder(source: AudioSource): TrackDecoder {
+            openCount++
+            return FakeTrackDecoder(totalFrames)
+        }
+    }
+
+    private val source = AudioSource.FilePath(uri = "file:///a.mp3", path = "/a.mp3")
+
+    @Test
+    fun `AC-4 - a sidecar hit at the current version is instant and never reads the tag or detects`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null))
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
+        val detectionPort = FakeDetectionPort(999f, "1A")
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(detectionPort),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        assertEquals(128f, resolution.result.bpm)
+        assertEquals(0, tagExtractor.callCount, "the sidecar-hit path must never touch the tag file")
+        assertEquals(0, detectionPort.callCount, "the sidecar-hit path must never run detection")
+    }
+
+    @Test
+    fun `AC-1 - a sidecar miss but both bpm and key present in the tag is instant, persists to the sidecar, never detects`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 128f, musicalKey = "8A")))
+        val detectionPort = FakeDetectionPort(999f, "1A")
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(detectionPort),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        assertEquals(128f, resolution.result.bpm)
+        assertEquals("8A", resolution.result.musicalKey)
+        assertEquals(0, detectionPort.callCount, "AC-1: no detection runs when both tag fields are present")
+        assertEquals(
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null),
+            analysisRepository.loadAnalysis(trackId),
+            "the tag-read result must be cached into the sidecar so the next load takes the faster path",
+        )
+    }
+
+    @Test
+    fun `AC-2 - missing bpm in the tag needs detection`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = null, musicalKey = "8A")))
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = AnalysisRepository(database),
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+
+        assertEquals(TrackAnalysisResolver.Resolution.NeedsDetection, resolver.resolve(trackId, source))
+    }
+
+    @Test
+    fun `AC-2 - missing key in the tag needs detection even when bpm is present`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 128f, musicalKey = null)))
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = AnalysisRepository(database),
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+
+        assertEquals(TrackAnalysisResolver.Resolution.NeedsDetection, resolver.resolve(trackId, source))
+    }
+
+    @Test
+    fun `review - an implausible tag bpm (corrupted TBPM) falls through to detection instead of being cached`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 9999f, musicalKey = "8A")))
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = AnalysisRepository(database),
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+
+        assertEquals(TrackAnalysisResolver.Resolution.NeedsDetection, resolver.resolve(trackId, source))
+    }
+
+    @Test
+    fun `review - a non-Camelot tag key (foreign tool's TKEY convention) falls through to detection instead of being cached`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        // "Am" (a standard, non-Camelot key name) must not be trusted as Camelot notation.
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 128f, musicalKey = "Am")))
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = AnalysisRepository(database),
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+
+        assertEquals(TrackAnalysisResolver.Resolution.NeedsDetection, resolver.resolve(trackId, source))
+    }
+
+    @Test
+    fun `review - a valid Camelot tag key with a plausible bpm is still trusted (no false-positive rejection)`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 174f, musicalKey = "12B")))
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(999f, "1A")),
+            analysisRepository = AnalysisRepository(database),
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        assertEquals(174f, resolution.result.bpm)
+        assertEquals("12B", resolution.result.musicalKey)
+    }
+
+    @Test
+    fun `AC-3, AC-5 - detectAndPersist runs the single Analyzer lane exactly once, saves the sidecar, writes the tag`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        val tagWriter = FakeTagWriter()
+        val detectionPort = FakeDetectionPort(128f, "8A")
+        val decodePort = FakeDecodePort(totalFrames = 48_000 * 3)
+        val resolver = TrackAnalysisResolver(
+            decodePort = decodePort,
+            analyzer = Analyzer(detectionPort),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = tagWriter,
+        )
+
+        val resolution = resolver.detectAndPersist(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Detected)
+        assertEquals(128f, resolution.result.bpm)
+        assertEquals(1, detectionPort.callCount, "AC-5: exactly one detection pass, no second ad-hoc pipeline")
+        assertEquals(1, decodePort.openCount, "a fresh, independent decoder is opened for sampling")
+        assertEquals(128f, analysisRepository.loadAnalysis(trackId)?.bpm, "the sidecar must be updated")
+        assertEquals(1, tagWriter.writes.size, "the tag must receive the write-back")
+        assertEquals(128f, tagWriter.writes.first().second)
+        assertEquals("8A", tagWriter.writes.first().third)
+    }
+
+    @Test
+    fun `AC-3 - a tag write-back failure never fails detectAndPersist - sidecar write still lands`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        val tagWriter = FakeTagWriter().apply { returnValue = false }
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(totalFrames = 48_000 * 3),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = tagWriter,
+        )
+
+        val resolution = resolver.detectAndPersist(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Detected)
+        assertEquals(128f, analysisRepository.loadAnalysis(trackId)?.bpm)
+    }
+
+    @Test
+    fun `a source that cannot be decoded fails closed rather than throwing`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(decodable = false),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = AnalysisRepository(database),
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+
+        assertEquals(TrackAnalysisResolver.Resolution.Failed, resolver.detectAndPersist(trackId, source))
+    }
+
+    @Test
+    fun `a track that could not be reliably bpm-detected still counts as analyzed - no infinite re-detection`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // bpm <= 0f -> Analyzer.analyze converts it to a null bpm (Story 2.2 behavior).
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(totalFrames = 48_000 * 3),
+            analyzer = Analyzer(FakeDetectionPort(0f, null)),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+
+        resolver.detectAndPersist(trackId, source)
+        // A second resolve() call must see this as "already analyzed," not re-trigger detection.
+        val second = resolver.resolve(trackId, source)
+
+        assertTrue(second is TrackAnalysisResolver.Resolution.Instant)
+    }
+
+    @Test
+    fun `review - detectAndPersist fails closed even on a non-Exception Throwable (e_g_ an Error)`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val decodePort = object : DecodePort {
+            override fun canDecode(source: AudioSource): Boolean = true
+            override fun openDecoder(source: AudioSource): TrackDecoder = throw OutOfMemoryError("simulated")
+        }
+        val resolver = TrackAnalysisResolver(
+            decodePort = decodePort,
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = AnalysisRepository(database),
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+
+        // Must never propagate the Error - always returns Failed (this method's own "never throws" contract).
+        assertEquals(TrackAnalysisResolver.Resolution.Failed, resolver.detectAndPersist(trackId, source))
+    }
+
+    @Test
+    fun `review - a detected bpm that is implausible is never written to the tag`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val tagWriter = FakeTagWriter()
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(totalFrames = 48_000 * 3),
+            analyzer = Analyzer(FakeDetectionPort(9999f, "8A")),
+            analysisRepository = AnalysisRepository(database),
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = tagWriter,
+        )
+
+        resolver.detectAndPersist(trackId, source)
+
+        assertTrue(tagWriter.writes.isEmpty(), "an implausible detected bpm must never reach the tag writer")
+    }
+}

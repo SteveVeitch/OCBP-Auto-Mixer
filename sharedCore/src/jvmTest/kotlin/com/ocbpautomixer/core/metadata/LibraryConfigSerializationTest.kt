@@ -1,0 +1,64 @@
+package com.ocbpautomixer.core.metadata
+
+import kotlinx.serialization.json.Json
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+class LibraryConfigSerializationTest {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @Test
+    fun `round-trips the defaults`() {
+        val original = LibraryConfig()
+        val decoded = json.decodeFromString<LibraryConfig>(json.encodeToString(LibraryConfig.serializer(), original))
+        assertEquals(original, decoded)
+    }
+
+    @Test
+    fun `round-trips a custom config`() {
+        val original = LibraryConfig(
+            managedFolderName = "My Mix Files",
+            libraryRootUri = "content://com.android.externalstorage.documents/tree/primary%3AMusic",
+            libraryGrantBroken = true,
+        )
+        val decoded = json.decodeFromString<LibraryConfig>(json.encodeToString(LibraryConfig.serializer(), original))
+        assertEquals(original, decoded)
+    }
+
+    @Test
+    fun `is tolerant of unknown keys`() {
+        val stale = """{"managedFolderName":"Old","libraryRootUri":null,"futureField":42}"""
+        val decoded = json.decodeFromString<LibraryConfig>(stale)
+        assertEquals("Old", decoded.managedFolderName)
+    }
+
+    @Test
+    fun `a saved config from before Story 1_5 deserializes with libraryGrantBroken defaulting to false`() {
+        val preStory15Json = """{"managedFolderName":"OCBP Auto Mixer Files","libraryRootUri":"/home/steve/Music"}"""
+        val decoded = json.decodeFromString<LibraryConfig>(preStory15Json)
+        assertEquals(false, decoded.libraryGrantBroken)
+    }
+
+    @Test
+    fun `libraryGrantBroken round-trips`() {
+        val original = LibraryConfig(libraryGrantBroken = true)
+        val decoded = json.decodeFromString<LibraryConfig>(json.encodeToString(LibraryConfig.serializer(), original))
+        assertEquals(true, decoded.libraryGrantBroken)
+    }
+
+    @Test
+    fun `a managedFolderName-only change preserves libraryRootUri and libraryGrantBroken (Story 1_6, AC-3)`() {
+        val original = LibraryConfig(
+            managedFolderName = "OCBP Auto Mixer Files",
+            libraryRootUri = "content://com.android.externalstorage.documents/tree/primary%3AMusic",
+            libraryGrantBroken = true,
+        )
+        val renamed = original.copy(managedFolderName = "My Renamed Folder")
+        val decoded = json.decodeFromString<LibraryConfig>(json.encodeToString(LibraryConfig.serializer(), renamed))
+
+        assertEquals("My Renamed Folder", decoded.managedFolderName)
+        assertEquals(original.libraryRootUri, decoded.libraryRootUri)
+        assertEquals(original.libraryGrantBroken, decoded.libraryGrantBroken)
+    }
+}

@@ -1,0 +1,101 @@
+# generated: 2026-08-13
+# last_updated: 2026-08-14
+# project: OCBP Auto Mixer
+# project_key: NOKEY
+# tracking_system: file-system
+# story_location: _bmad-output/implementation-artifacts
+
+# STATUS DEFINITIONS:
+# ==================
+# Epic Status:
+#   - backlog: Epic not yet started
+#   - in-progress: Epic actively being worked on
+#   - done: All stories in epic completed
+#
+# Epic Status Transitions:
+#   - backlog → in-progress: Automatically when first story is created (via create-story)
+#   - in-progress → done: Manually when all stories reach 'done' status
+#
+# Story Status:
+#   - backlog: Story only exists in epic file
+#   - ready-for-dev: Story file created in stories folder
+#   - in-progress: Developer actively working on implementation
+#   - review: Ready for code review (via Dev's code-review workflow)
+#   - done: Story completed
+#
+# Retrospective Status:
+#   - optional: Can be completed but not required
+#   - done: Retrospective has been completed
+#
+# Action Item Status:
+#   - open: Committed during a retrospective, not yet addressed
+#   - in-progress: Actively being worked on
+#   - done: Completed
+#
+# WORKFLOW NOTES:
+# ===============
+# - Epic transitions to 'in-progress' automatically when first story is created
+# - Stories can be worked in parallel if team capacity allows
+# - Developer typically creates next story after previous one is 'done' to incorporate learnings
+# - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
+# - Retrospective appends its action items to action_items; sprint-status surfaces open ones
+
+generated: 2026-08-13
+last_updated: 2026-08-15
+project: OCBP Auto Mixer
+project_key: NOKEY
+tracking_system: file-system
+story_location: _bmad-output/implementation-artifacts
+
+development_status:
+  epic-1: done
+  1-1-app-skeleton-boots-on-both-targets: done
+  1-2-grant-a-folder-and-ingest-the-library: done
+  1-3-browse-the-library: done
+  1-4-filter-by-genre-artist-album-year-include-all: done
+  1-5-unlinked-folders-removed-files-and-malformed-tags: done
+  1-6-configure-the-library-folder: done
+  epic-1-retrospective: done
+
+  epic-2: in-progress
+  2-1-master-frame-clock-lock-free-audio-discipline: done
+  2-2-analysis-build-spike-analyzer-interface: done
+  2-3-play-a-track-on-deck-1: done
+  2-4-bpm-key-on-load-tag-read-detect-write-back: done
+  2-5-mixerstate-command-pipeline-reducer: backlog
+  2-6-deck-layout-unfolded-two-deck-folded-single-deck-view-states: backlog
+  2-7-eq-master-volume-automation-true-state: backlog
+  2-8-tempo-speed-bump-jog-sync-indicator: backlog
+  2-9-crossfader-progress-line-transport: backlog
+  epic-2-retrospective: optional
+
+  epic-3: backlog
+  3-1-harmonic-bpm-picker: backlog
+  3-2-beat-grid-bar-phase-scheduling: backlog
+  3-3-mixplan-commit-gating-survival: backlog
+  3-4-transition-scheduling-volume-envelope: backlog
+  3-5-continuous-auto-dj-loop: backlog
+  3-6-override-support-skip-the-pick-or-force-a-track: backlog
+  3-7-versioned-mixerstate-mixplan-serialization-contract: backlog
+  epic-3-retrospective: optional
+
+  epic-4: backlog
+  4-1-session-save-restore-epoch-re-anchor: backlog
+  4-2-media-foreground-service-background-continuity: backlog
+  4-3-android-auto-media-projection: backlog
+  4-4-cross-target-parity-gate: backlog
+  epic-4-retrospective: optional
+
+action_items:
+  - epic: 1
+    action: "Unify the two schema-migration mechanisms (desktop hand-rolled ALTER vs. Android PRAGMA user_version) onto a single path"
+    owner: "Amelia (Dev)"
+    status: open
+  - epic: 1
+    action: "Decide on androidTest/Robolectric investment for Android-native path coverage (SAF grant/rename today; Oboe/Media3 Android-specific code ahead)"
+    owner: "Murat (Test) / Amelia (Dev)"
+    status: open
+  - epic: 1
+    action: "Investigate the adb input tap gap on top-app-bar TextButtons in ocbp_fold, or formally adopt the uiautomator/screenshot fallback as the standing E2E method"
+    owner: "Amelia (Dev)"
+    status: open

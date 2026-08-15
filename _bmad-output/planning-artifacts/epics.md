@@ -1,0 +1,604 @@
+---
+stepsCompleted:
+  - step-01-validate-prerequisites
+  - step-02-design-epics
+  - step-03-create-stories
+inputDocuments:
+  - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-08-13/prd.md
+  - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-08-13/addendum.md
+  - planning-artifacts/architecture/architecture-OCBP Auto Mixer-2026-08-13/ARCHITECTURE-SPINE.md
+  - planning-artifacts/ux-designs/ux-OCBP Auto Mixer-2026-08-13/DESIGN.md
+  - planning-artifacts/ux-designs/ux-OCBP Auto Mixer-2026-08-13/EXPERIENCE.md
+---
+
+# OCBP Auto Mixer - Epic Breakdown
+
+## Overview
+
+This document provides the complete epic and story breakdown for OCBP Auto Mixer, decomposing the requirements from the PRD, UX Design if it exists, and Architecture requirements into implementable stories.
+
+## Requirements Inventory
+
+### Functional Requirements
+
+- **FR-1.1** Browse a local audio library (MP3 and other files the app decodes).
+- **FR-1.2** Dynamic filtering by existing MP3 tags: **Genre, Artist, Album, Year**.
+- **FR-1.3** An "include all" (ignore filter) mode.
+- **FR-1.4** On track load: read the BPM/key MP3 tag if present; otherwise detect from audio; persist the result back into the tag for reuse.
+- **FR-2.1** Two decks. Unfolded Fold7 and Windows show both decks side-by-side; the folded Fold7 (landscape) focuses on one deck with smaller but finger-pressable controls.
+- **FR-2.2** Each deck shows a fixed-size progress line filling left→right as the track plays (line end = track end), current/total time, and phrase markers as they are discovered.
+- **FR-2.3** Per-deck 3-band EQ (bass/mid/treble) plus master volume. Both user and automation can move the EQ; whoever moves it, the control surface reflects the result.
+- **FR-2.4** Crossfader: visible by default on the unfolded view. On the folded view it slides offscreen when idle; swipe up from the bottom of the mixer recalls it; it hides again after a generous delay.
+- **FR-2.5** Tempo control per deck: auto-lock to the playing BPM; CDJ-style slider; speed-bump buttons (small, reflected on the slider); jog buttons (faster/slower, phase only — playback BPM unchanged).
+- **FR-3.1** Detect BPM and establish a beat grid per track.
+- **FR-3.2** Detect bars and phrases; be aware of musical structure (intro, phrase, chorus, bridge) well enough that mixes begin at phrase starts and complete ahead of the coda.
+- **FR-3.3** Next-track selection: within DJ-standard BPM tolerance (≈±8–10%); prefer harmonically compatible keys per the Camelot Harmonic Wheel (same key, ±1 number same letter, or same number opposite letter); fall back to BPM + no-repeat when no harmonic candidate fits.
+- **FR-3.4** Transitions start on a bar at a phrase start aligned to the playing pattern, with the volume envelope: incoming low → near parity → outgoing fade.
+- **FR-3.5** Mix window: 8 bars (~10–12s at 174 BPM) by default; **live-adjustable via fade-length buttons** that change the pattern for upcoming transitions.
+- **FR-3.6** Override support: skip the engine's pick (next-best chosen) or force a specific track to play now.
+- **FR-4.1** The auto-DJ runs continuously, alternating decks without dead air.
+- **FR-4.2** The mix session (deck state, queue, filters) persists across app kill/restart.
+- **FR-4.3** Android Auto: the app registers as a media app and appears as an icon in the car's media launcher, like YT Music's own icon; the set can be started/stopped hands-free from the car screen.
+- **FR-5.1** A small YT panel inside the deck area acts as a "third deck" on the Fold7, controlling the installed YT Music app via an accessibility bridge (play/pause/skip, read now-playing). *(DEFERRED post-MVP per Architecture)*
+- **FR-5.2** Handoff: when a YT track finishes, the auto-DJ starts a proper mixed set from local files. *(DEFERRED post-MVP per Architecture)*
+- **FR-5.3** Windows companion is parity + non-blocking only: it never fights YT Music in the browser and performs no audio manipulation of YT output. *(DEFERRED post-MVP per Architecture)*
+
+### NonFunctional Requirements
+
+- **NFR-1** Functional parity between Android (Fold7) and Windows 11 at all times.
+- **NFR-2** Fold7 folded/unfolded states are first-class: two-deck view when unfolded; usable single-deck, landscape, finger-driven controls when folded.
+- **NFR-3** Analysis is on-load with caching: BPM/key detection writes to the MP3 tag so repeat loads are instant; library scale target starts at hundreds of files and is designed to scale up.
+- **NFR-4** In Android Auto, the mix session continues during background/standby.
+
+### Additional Requirements
+
+Extracted from the Architecture spine (24 ADs). These are implementation-affecting requirements beyond the FR/NFR lists.
+
+**Starter/greenfield (impacts Epic 1 Story 1):** Greenfield KMP project — no starter template is specified; the Structural Seed mandates the module layout `composeApp` / `sharedCore` / `platformAudio` from the first commit.
+
+**Build substrate:**
+- AD-1: One Kotlin Multiplatform + Compose Multiplatform codebase (Kotlin 2.4.10, Compose Multiplatform 1.11.1); native interop only at the audio-sink, decoder, and analysis-DSP boundaries.
+- AD-18: Module split is a hard rule — `composeApp` (shared UI, reads state + emits commands), `sharedCore` (pure zero-platform decision core), `platformAudio` (thin real-time sinks + decoders). No module reaches across its level.
+- AD-11: One shared SQLDelight schema (tracks, tags, phrase points, analysis version, pool/no-repeat state) compiled for Android + Desktop; filtering is plain SQL.
+- AD-12: All persistence via kotlinx.serialization (session save/restore, cross-process boundaries).
+- AD-24: Android target minSdk 23; media foreground service (type `mediaPlayback`; `FOREGROUND_SERVICE_MEDIA_PLAYBACK` API 34+, `POST_NOTIFICATIONS` API 13+); no server infrastructure — all state is SQLite + local files; CI/signing/crash-reporting DEFERRED.
+
+**Engine/decision core:**
+- AD-2: Hybrid engine — pure deterministic decision core on the control thread + pull-based render graph on the audio callback; the callback reads state and interpolates committed frame targets only, never originates a target.
+- AD-3: Single authoritative MixerState; all user input + automation emit commands into one pipeline; one reducer applies them; UI is a pure projection (true-state bidirectional controls hold by construction).
+- AD-4: User input wins over automation per control, each with its own resume timer; after 3s of no user adjustment, automation re-engages and ramps from the current setting (never an instant jump); jog is phase-only and never aborts BPM-lock/tempo automation; resume arrival time is invariant (ramp re-anchors onto the original musical schedule).
+- AD-6: MixPlan is a first-class artifact — each mix cycle records its decision inputs (candidate pool → filter no-repeat/pool → score harmonic+BPM → choose best → commit); inspectable, serializable, replayable, persisted.
+- AD-7: Hands-free survival wins — when no good match, soften stepwise (widen BPM + key tolerance), pick the least-bad candidate; the current track is never the fallback.
+- AD-8: Deferred/lazy analysis — library load never blocks; analysis runs in a background worker on first mix encounter of an untagged/under-analyzed track; **commit requires analysis** (picker only commits analyzed candidates; waits bounded for nearest completing analysis, surfacing a loading state).
+- AD-9: Analysis writes BPM/key to the MP3 tag (via **jaudiotagger**, JVM — works on Android ART + desktop JVM) and derived data (phrase boundaries, waveform overview, analysis version) to a local **analysis-versioned sidecar**; only the control thread touches the sidecar.
+- AD-10: MVP analysis scope = BPM + key + beat grid + bar-phase only; phrase/structure detection ships post-MVP behind the stable versioned sidecar interface; key + beat-grid algorithm/library is **pinned at the analysis story via a build spike**; defined degradation path (key from tag when present; Camelot-unchecked BPM-only fallback; beat grid from BPM-downsampled grid).
+- AD-20: Master frame clock owns all timing — monotonic frame counter advanced by the audio callback; the core schedules every transition/bar/ramp as frame-position targets; never wall-clock; control thread publishes event-driven, never on a polling cadence.
+- AD-21: Per-deck gain node (between EQ and mixer) owns the transition envelope; the crossfader is a separate user-visible control; the user-facing mix controls remain per-deck 3-band EQ, master volume, crossfader, tempo/jog — no new per-deck gain knob in the PRD.
+
+**Persistence/session:**
+- AD-5: Session persistence unit = MixerState + MixPlan timeline + frame-accurate progress + per-control automation-engaged flags; **epoch re-anchor** — progress persisted as time-in-current-track + mix-timeline position (not absolute frame count); on restore the clock resets to frame 0 and the position maps back onto the fresh timeline (mid-transition restore resumes at the same musical point).
+- AD-12: (see build substrate) kotlinx.serialization for all persistence.
+
+**Audio path:**
+- AD-13: Platform decode (Android MediaCodec/MediaExtractor; desktop per AD-23) runs on the control/IO side, feeding per-deck decode ring buffers ahead of the callback; the callback never decodes/calls platform APIs; decode-ahead also feeds the analysis lane; **underrun policy** = emit silence while the clock keeps advancing (no replan, no hold) + log; format support = what the port decodes; no bundled ffmpeg in MVP.
+- AD-14: Single lock-free audio thread — never blocks, allocates, calls platform APIs, or touches stores; control flows via lock-free ring buffer / atomic MixerState snapshot; mid-mix re-analysis arrives only as a new snapshot.
+- AD-15: 48 kHz output anchor + fixed-buffer strategy (Oboe low-latency Android, fixed buffer Windows); device-adaptive latency tuning DEFERRED.
+- AD-16: SoundTouch per-deck time-stretch/pitch (LGPL) + BPM estimation in the analysis lane; ~100 ms processing latency is a fixed pipeline constant the master clock schedules around.
+- AD-23: Desktop decode = JavaSound + JLayer (mp3 + wav); desktop format parity with Android declared as mp3 + wav in MVP; **"decodable on this target" is a pool predicate** — a track enters the pickable pool only if the running target's decode port accepts it; FLAC-on-desktop DEFERRED.
+
+**Android/platform:**
+- AD-17: Android Auto = Media3 `MediaSessionService` adapter projecting the same MixerState (now-playing, play/pause, skip) through the same command pipeline — no second engine/state; AA skip = "advance now" (same command as phone skip); mid-transition skip aborts the envelope and re-picks at the next bar boundary.
+- AD-19: Folded/unfolded are shared first-class view states on both targets — Fold7 trigger = physical fold + landscape; Windows = both selectable, folded auto-selects landscape; full UI/UX lives on Windows as the primary test surface.
+- AD-22: Library ingest via folder grant — Android SAF folder picker (persistable URI permission via `takePersistableUriPermission`), Windows folder/file dialog; ingest port yields audio file URIs; metadata layer owns URI→row mapping (content:// resolved on demand via ContentResolver — not plain local files); dead/revoked URI at restore flagged for re-grant, never silently dropped; removed files tombstoned at next ingest/open; full re-scan DEFERRED.
+
+**Stack/build notes:**
+- Stack pinned per spine (Kotlin 2.4.10, CMP 1.11.1, SQLDelight 2.3.2, Oboe 1.10.0, SoundTouch 2.4.1); kotlinx.serialization 1.11.0 runtime ships on Kotlin 2.3.20 while the compiler plugin follows Kotlin 2.4.10 — **pin the runtime that ships with 2.4.10 at first build** (lockstep verification spike).
+- Media3 and JLayer are intentional floating pins (latest stable at build time).
+
+**Deferred (from Architecture Deferred table):** YT Music companion (FR-5.1–5.3); phrase/structure detection (FR-3.2 remainder + FR-2.2 phrase markers); device-adaptive latency tuning; fine mix-window tuning beyond 8 bars; bundled-ffmpeg full format coverage; full library re-scan/file-watch; FLAC on Windows desktop; CI pipeline, code signing, crash reporting.
+
+### UX Design Requirements
+
+Extracted from the UX spine pair (`DESIGN.md` + `EXPERIENCE.md`), `status: final`.
+
+**Design tokens:**
+- **UX-DR1** Implement the named color token system (13 tokens): `surface-base #0E0F12`, `surface-raised #17191E`, `ink-primary #F2F0EB`, `ink-secondary #8A8F98`, `ink-disabled #4A4E55`, `accent-brand #FF2E63`, `accent-active #00E5A0`, `border-hairline #23262D`, `control-track #20242B`, `control-tick #3A3F47`, `control-cap #E8E6DF`, `warning #FFB020`, `failure #FF5A5F`. Dark-only (no light fallback in MVP); referenced by name in every screen (no hardcoded hex) so a future theme can hook in.
+- **UX-DR2** Implement the spacing token scale `spacing.1–6` (4/8/12/16/24/32 px) and apply it exactly per DESIGN.md Layout & Spacing (margins 16, fader-cluster gaps 4, control gaps 8, deck→transport 16, major surfaces 24).
+- **UX-DR3** Implement the three typography roles: `display` (tabular numerals so BPM/time readouts never shift width), `control-label`, `meta`; platform-native type on both targets.
+- **UX-DR4** Implement the shape token scale: `sm` 6px / `md` 12px / `lg` 16px / `full`; applied per component (chips/rows sm, deck frames/transport md, folded deck container lg, fader caps + jog ring full).
+- **UX-DR5** Elevation & Depth: flat tonal layering only — `surface-raised` distinguishes panels; no drop shadows; the only "light source" is the automation glow (never chrome).
+
+**Components (all 13 — each a story-sized work item):**
+- **UX-DR6** `deck-column` — full-height vertical deck strip on `surface-base`; holds EQ, tempo, jog, progress, sync indicator; two on unfolded, one on folded.
+- **UX-DR7** `eq-fader` — vertical 3-band (bass/mid/treble) per deck on `control-track` with `control-cap`; wears `automation-glow` when the engine drives it; user touch aborts that band's automation, 3s re-engage ramps from current value (AD-4).
+- **UX-DR8** `tempo-slider` — CDJ-style slider with tick scale; must reflect speed-bump values (bump and slider never disagree).
+- **UX-DR9** `speed-bump` — 40px round ± buttons beside the tempo slider; `surface-raised` idle / `accent-brand` pressed; labeled small delta (−0.1/+0.1); the slider reflects the bumped value.
+- **UX-DR10** `master-volume` — vertical fader right of the bottom bar; **user-only — automation never writes master volume (AD-21)**; never wears the automation glow.
+- **UX-DR11** `jog` — 64px circular phase-only nudge; `control-tick` ring idle / `accent-brand` ring while adjusting; playback BPM never changed by the jog (AD-4); tap (small nudge) + tap-and-hold (repeated correction).
+- **UX-DR12** `progress-line` — fixed 4px bar above the jog; `control-track` scrim, `accent-brand` fill left→right, line end = track end; `display` numeral time readout.
+- **UX-DR13** `sync-indicator` — Serato-style per-deck lock; `accent-active` locked / `ink-secondary` unlocked; shows current BPM in `display` numerals.
+- **UX-DR14** `crossfader` — bottom-bar slot + cap; visible by default unfolded; folded = slides offscreen when idle, swipe-up recall, generous auto-hide; never wears the automation glow (automation drives per-deck gain, AD-21).
+- **UX-DR15** `mix-window-button` — ≥48dp chip; `surface-raised` idle / `accent-brand` selected; default label "8 BARS"; live-adjusts upcoming transitions (FR-3.5).
+- **UX-DR16** `transport-button` — ≥48dp round; `surface-raised` idle / `accent-brand` engaged; play/pause/stop + sibling skip button.
+- **UX-DR17** `automation-glow` — `accent-active` halo drawn on exactly the controls automation currently drives; bidirectional true-state (AD-3/FR-2.3); never decoration.
+- **UX-DR18** `library-row` + `filter-chip` — 48dp rows (title `ink-primary`, meta `ink-secondary`, hairline divider); `sm`-rounded chips, selected = `surface-raised` + `ink-primary`; Genre/Artist/Album/Year filters + "include all" chip that clears the others.
+
+**Surfaces / view states:**
+- **UX-DR19** Unfolded two-deck layout (Fold7 unfolded + Windows default) and folded single-deck landscape (Fold7 folded + Windows selectable, AD-19) as shared first-class view states on both targets; the folded view has NO library browser (picking happens unfolded/desktop).
+- **UX-DR20** Folded-view constraints: controls ≥48dp touch targets (FR-2.1); crossfader hidden-when-idle with swipe-up recall + generous auto-hide; content = progress/now-playing/BPM lock, vertical EQ, tempo + speed-bump + jog, play/pause/skip/stop.
+- **UX-DR21** Android Auto projection: now-playing (track/artist/time) + progress + play/pause/skip/stop; skip = advance-now (FR-3.6); stop = pause (resumable); "New set" deliberately secondary; no library/EQ/crossfader on the car screen; a pure projection of the same MixerState (AD-17).
+
+**Interaction, accessibility, states:**
+- **UX-DR22** Interaction primitives: tap to act; swipe-up from bottom of folded mixer recalls crossfader; jog tap/tap-and-hold; 3s automation resume with ramp (AD-4); banned — drag-to-jump tempo gesture (tempo via slider + speed-bump only), any gesture that steals a control without the 3s hand-back.
+- **UX-DR23** Accessibility floor: TalkBack labels with role + state including automation-engaged (e.g. "Bass EQ, automation engaged"); focus order = Deck 1 → Deck 2 → master → crossfader → transport; contrast AA ≥4.5:1 for ink-primary on surface-base, accent-active on surface-base, and all text-on-token combos used by components (ink-secondary on surface-raised, ink-primary on surface-raised); AA car screen high-contrast glanceable, large transport targets.
+- **UX-DR24** State patterns to build: cold open no session → MUST pick library folder + first tune (no one-tap "mix everything"); cold open with prior session → auto-continue (AD-5, incl. AA); empty library → ingest prompt; analysis in flight → loading, never commit unanalyzed (AD-8); analysis-pending rows; dead/revoked URI → re-grant flag (AD-22); folder grant dismissed → persists, no workaround; filter yields nothing → empty results + include-all escape; pool exhausted → least-bad candidate, current track never the fallback (AD-7); underrun → silence while clock advances (AD-13); paused = stop (resumable); mid-transition skip → envelope aborts + re-pick at next bar (AD-17); new set (AA secondary).
+- **UX-DR25** Voice & tone microcopy: driver-safe, DJ/set language ("Deck 1 loaded.", "Mix resumed.", "Automation holding the EQ.", "You've taken the tempo.", "Next track in 8 bars.", "This folder was unlinked — tap to re-grant access."); no emojis, exclamation marks, or full sentences in the car.
+
+### FR Coverage Map
+
+- FR-1.1: Epic 1 — Library ingest + browse (SAF/folder dialog, AD-22)
+- FR-1.2: Epic 1 — Dynamic filtering by Genre/Artist/Album/Year (AD-11)
+- FR-1.3: Epic 1 — "Include all" mode (AD-11)
+- FR-1.4: Epic 2 — On track load: read BPM/key tag, detect if missing, write back (AD-8/9/10)
+- FR-2.1: Epic 2 — Two decks; folded/unfolded layouts (AD-19)
+- FR-2.2: Epic 2 — Progress line + current/total time (phrase markers DEFERRED until structure lane ships, AD-10)
+- FR-2.3: Epic 2 — Per-deck 3-band EQ + master volume, bidirectional true-state (AD-3/AD-4; master user-only AD-21)
+- FR-2.4: Epic 2 — Crossfader visible-by-default + fold hide/reveal (AD-3/AD-19/AD-21)
+- FR-2.5: Epic 2 — Tempo auto-lock, CDJ slider, speed-bump, phase-only jog (AD-2/AD-3/AD-4)
+- FR-3.1: Epic 3 — BPM detection + beat grid per track (AD-10/AD-16)
+- FR-3.2: Epic 3 — Bars/phrases; MVP-scoped (AD-10; phrase detection DEFERRED)
+- FR-3.3: Epic 3 — Next-track selection: ±8–10% BPM + Camelot, fallback BPM+no-repeat (AD-6/AD-7/AD-8)
+- FR-3.4: Epic 3 — Bar/phrase-aligned transitions + volume envelope (AD-2/AD-10/AD-20/AD-21)
+- FR-3.5: Epic 3 — 8-bar mix window, live-adjustable fade-length buttons (AD-10)
+- FR-3.6: Epic 3 — Override: skip the pick / force a track (AD-4/AD-6)
+- FR-4.1: Epic 3 — Continuous auto-DJ, alternating decks, no dead air (AD-2/AD-7)
+- FR-4.2: Epic 4 — Session persists across kill/restart (AD-5/AD-12)
+- FR-4.3: Epic 4 — Android Auto media app: own icon, hands-free start/stop (AD-17/AD-24)
+- FR-5.1: DEFERRED post-MVP — YT third-deck panel (Fold7 accessibility bridge)
+- FR-5.2: DEFERRED post-MVP — YT track-end handoff to local set
+- FR-5.3: DEFERRED post-MVP — Windows YT companion parity, non-blocking
+
+## Epic List
+
+### Epic 1: Music Library & Filtering
+Grant a folder; browse, filter by Genre/Artist/Album/Year (+ include-all), and pick from your local library.
+**FRs covered:** FR-1.1, FR-1.2, FR-1.3
+
+### Epic 2: Decks & DJ Control Surface
+Play any tune on two decks and drive it with familiar DJ controls — EQ, tempo slider, speed-bump, jog, crossfader, master volume — folded or unfolded.
+**FRs covered:** FR-2.1, FR-2.2, FR-2.3, FR-2.4, FR-2.5, FR-1.4
+
+### Epic 3: Hands-Free Auto-Mix Engine
+Set the stage; the app beat-matches, phrase-aligns, and crossfades indefinitely.
+**FRs covered:** FR-3.1, FR-3.2, FR-3.3, FR-3.4, FR-3.5, FR-3.6, FR-4.1
+
+### Epic 4: Sessions, Android Auto & Parity
+Kill the app, get in the car; the set resumes hands-free from the car screen.
+**FRs covered:** FR-4.2, FR-4.3
+
+<!-- Post-MVP: FR-5.1–5.3 (YT Music companion) — DEFERRED per Architecture Deferred table -->
+
+## Epic 1: Music Library & Filtering
+
+Grant a folder; browse, filter by Genre/Artist/Album/Year (+ include-all), and pick from your local library.
+
+### Story 1.1: App skeleton boots on both targets
+
+As a user,
+I want the OCBP Auto Mixer app to build and launch on both my Android Fold7 and Windows 11 PC,
+So that everything built later runs identically on each.
+
+**Acceptance Criteria:**
+
+**Given** a greenfield Kotlin Multiplatform project with the pinned stack (Kotlin 2.4.10, Compose Multiplatform 1.11.1, SQLDelight 2.3.2),
+**When** the project builds for both targets,
+**Then** the Android APK and the Windows desktop app both compile and launch showing an empty app window.
+**And** the module split is exactly `composeApp` / `sharedCore` / `platformAudio` (AD-18), `sharedCore` compiles as pure zero-platform Kotlin, and no module reaches across its level.
+**And** the kotlinx.serialization runtime is pinned to the version that ships with Kotlin 2.4.10 (lockstep verified by a build spike) and the dependency layering matches the Structural Seed.
+
+### Story 1.2: Grant a folder and ingest the library
+
+As a user,
+I want to grant the app a folder and have my audio files indexed,
+So that the app can show me what's in my library (FR-1.1).
+
+**Acceptance Criteria:**
+
+**Given** a fresh install with an empty library,
+**When** I choose to add a library folder,
+**Then** Android opens the SAF tree picker and Windows opens a folder dialog pre-seeded at the user's Music known-folder.
+**And** after granting, Android takes a persistable URI permission (`takePersistableUriPermission`) so the grant survives restart (AD-22).
+**And** the app proposes creating a managed folder named `OCBP Auto Mixer Files` (configurable default) inside the granted location — I may decline and keep my existing folder structure.
+**And** the ingest port yields audio file URIs and the metadata layer indexes them into the SQLDelight `tracks`/`tags` tables (only the tables this story needs), resolving `content://` URIs via `ContentResolver` on demand — never as plain file paths.
+**And** on Android the created managed folder inherits the persistable-URI grant; on Windows it is created on confirmation.
+**And** the granted tree is fully indexed whether or not the managed folder was created.
+
+### Story 1.3: Browse the library
+
+As a user,
+I want to see my indexed tracks listed with title and artist,
+So that I can find what I want to play.
+
+**Acceptance Criteria:**
+
+**Given** a library with indexed tracks,
+**When** I open the Library screen,
+**Then** all tracks are listed from SQL (no re-scan), sorted by artist then title.
+**And** each row shows the track title in `ink-primary`, meta in `ink-secondary`, a hairline divider, and a ≥48dp tap target (UX-DR18).
+**And** an empty library shows the ingest prompt state (UX-DR24) rather than a blank list.
+
+### Story 1.4: Filter by Genre, Artist, Album, Year + include-all
+
+As a user,
+I want to filter my library by existing MP3 tags,
+So that I can narrow down what to play (FR-1.2, FR-1.3).
+
+**Acceptance Criteria:**
+
+**Given** an indexed library with tagged tracks,
+**When** I select a Genre/Artist/Album/Year filter chip,
+**Then** the list filters via plain SQL against the `tags` table and multiple chips combine as AND (AD-11).
+**And** the include-all chip clears all active filters (FR-1.3).
+**And** filters with no matches show an empty-results state displaying the active filter, with include-all as the escape (UX-DR24).
+**And** filter chips use the `filter-chip` tokens (`surface-raised` selected, `sm` rounded, ≥48dp) (UX-DR18).
+
+### Story 1.5: Unlinked folders, removed files and malformed tags
+
+As a user,
+I want the app to stay honest when a folder is unlinked, a file disappears, or a tag is broken,
+So that my library is never silently corrupted or lost (AD-22).
+
+**Acceptance Criteria:**
+
+**Given** a granted folder that has been revoked or has become unreadable,
+**When** the app restores or opens the library,
+**Then** the dead/revoked URI is flagged for re-grant with clear microcopy ("This folder was unlinked — tap to re-grant access.") and is never silently dropped.
+**And** re-granting the same folder is idempotent — no duplicate rows.
+**Given** a file that was removed from the granted tree,
+**When** the next ingest/open runs,
+**Then** its row is tombstoned (kept, flagged missing), never deleted mid-session.
+**Given** a file with a malformed or hostile MP3 tag,
+**When** its metadata is read,
+**Then** reads fail closed — bounds-checked, parse errors logged and the row skipped — never a crash on the ingest path (Vex's hardening, hobby-scope).
+
+### Story 1.6: Configure the library folder
+
+As a user,
+I want to view and rename my library's managed folder,
+So that my files live under a name I choose (default `OCBP Auto Mixer Files`).
+
+**Acceptance Criteria:**
+
+**Given** a configured library,
+**When** I open Settings,
+**Then** I see the current library location and the managed-folder name, and can edit the name.
+**And** an invalid name (empty, or containing characters the platform rejects) is rejected with a clear message.
+**And** saving the new name renames the existing managed folder where the platform allows (Android `DocumentFile.renameTo` under the grant / Windows filesystem) and always updates the stored label, with no re-grant required.
+**And** the chosen name is persisted and applied to folders created on future ingests.
+
+## Epic 2: Decks & DJ Control Surface
+
+Play any tune on two decks and drive it with familiar DJ controls — EQ, tempo slider, speed-bump, jog, crossfader, master volume — folded or unfolded.
+
+### Story 2.1: Master frame clock + lock-free audio discipline
+
+As a user,
+I want the app to have a stable, glitch-free audio backbone,
+So that playback and later automation are built on disciplined timing.
+
+**Acceptance Criteria:**
+
+**Given** the audio graph initialized on both targets,
+**When** the render callback runs,
+**Then** the master frame clock advances as a monotonic frame counter driven only by the audio callback (and tests) — never wall-clock (AD-20).
+**And** the pull-based render graph reads the latest committed MixerState snapshot and pre-decoded ring buffers — it never blocks, never allocates, never calls platform APIs, and never originates a target (AD-14, AD-2).
+**And** output is anchored at 48 kHz with a fixed-buffer strategy (Oboe low-latency API 27+, OpenSL ES fallback on 23–26; WASAPI fixed buffer on desktop) (AD-15).
+**And** continuous sustained output (test signal) runs for 20 minutes with zero logged underruns on both targets.
+
+### Story 2.2: Analysis build spike + Analyzer interface
+
+As a user,
+I want one analysis lane defined up front,
+So that BPM/key/beat-grid detection is built once and shared by everything later.
+
+**Acceptance Criteria:**
+
+**Given** the build spike,
+**When** the key + beat-grid library choice is exercised on both targets,
+**Then** a KMP-viable library is pinned that builds and runs detection on both Android ART and the desktop JVM (AD-10).
+**And** a single `Analyzer` interface + detection-port contract is defined — BPM via SoundTouch estimation (AD-16), key + beat-grid via the pinned native kernels through `platformAudio`'s detection port — with a versioned output schema.
+**And** the versioned sidecar cache schema (analysis version, phrase points, waveform overview) is created in the sidecar store (AD-9) — only the tables/fields this story needs.
+**And** the contract states that Epic 3 consumes this interface and never opens its own decode-ahead ring or sidecar writer.
+
+### Story 2.3: Play a track on Deck 1
+
+As a user,
+I want to load a track from my library onto a deck and play/pause/stop it,
+So that I can hear my music through the mixer.
+
+**Acceptance Criteria:**
+
+**Given** an indexed library track,
+**When** I load it onto Deck 1,
+**Then** the decode-ahead lane feeds per-deck decode ring buffers (MediaCodec/MediaExtractor Android; JavaSound + JLayer desktop) ahead of the audio callback (AD-13, AD-23).
+**And** the callback pulls decoded float frames at 48 kHz and never decodes itself (AD-13, AD-14).
+**And** play/pause/stop transport works on Deck 1, with state flowing through the command pipeline into the reducer.
+**And** an underrun emits silence while the clock keeps advancing (no replan, no hold) and is logged (AD-13).
+**And** "decodable on this target" is honored — a track the running target cannot decode shows a clear message and is not loaded (AD-23).
+
+### Story 2.4: BPM/key on load — tag read, detect, write back
+
+As a user,
+I want BPM and key known the moment a track loads,
+So that tempo matching and harmonic picking work later (FR-1.4).
+
+**Acceptance Criteria:**
+
+**Given** a track with BPM/key MP3 tags present,
+**When** it loads,
+**Then** the values are read from the tag and no detection runs — the load is instant (AD-8, NFR-3).
+**Given** a track missing BPM or key tags,
+**When** it loads,
+**Then** detection runs once through the `Analyzer` in the background (deferred/lazy), the load never blocks, and a loading state is shown until analysis lands (AD-8).
+**And** results persist back into the MP3 tag via jaudiotagger (both targets) and derived data to the versioned sidecar (AD-9).
+**And** a repeat load of the same track is instant — reads the tag, no re-detection (NFR-3).
+**And** the write-back feeds the single `Analyzer` lane — no second, ad-hoc detection pipeline.
+
+### Story 2.5: MixerState + command pipeline + reducer
+
+As a user,
+I want one source of truth for the whole mixer,
+So that controls and automation never disagree.
+
+**Acceptance Criteria:**
+
+**Given** any user input or automation event,
+**When** it is emitted as a command into the action pipeline,
+**Then** a single reducer applies it to the one authoritative MixerState (AD-3).
+**And** the UI is a pure projection of MixerState — reads state, emits commands, never mutates directly (AD-3).
+**And** the audio graph consumes the latest committed snapshot through the lock-free boundary (AD-14) and the UI reflects the same state — bidirectional true-state holds by construction.
+**And** MixerState carries deck state, per-deck EQ/volume/gain, crossfader, tempo/jog phase, and per-control automation-engaged flags (seeding AD-4, AD-21).
+
+### Story 2.6: Deck layout — unfolded two-deck + folded single-deck view states
+
+As a user,
+I want my decks laid out the way a DJ expects, folded or unfolded,
+So that I can mix on my phone or my PC the same way (FR-2.1, NFR-2).
+
+**Acceptance Criteria:**
+
+**Given** the app on either target,
+**When** the unfolded view shows,
+**Then** two equal deck columns render side-by-side, each a vertical strip holding EQ, tempo, jog, progress, sync (UX-DR6, UX-DR19).
+**And** on the Fold7 the folded state (physical fold + landscape) shows a single usable deck; on Windows both states are selectable and folded auto-selects landscape (AD-19).
+**And** folded controls stay ≥48dp and the folded view has no library browser (UX-DR20).
+**And** layouts use the spacing, typography, and shape tokens throughout, with flat tonal layering only — no drop shadows, the automation glow is the only light source (UX-DR1–5).
+
+### Story 2.7: EQ, master volume & automation true-state
+
+As a user,
+I want per-deck bass/mid/treble EQ and a master volume that always show true state,
+So that whoever moves a control, the surface agrees (FR-2.3).
+
+**Acceptance Criteria:**
+
+**Given** a deck,
+**When** I move a band,
+**Then** the band's value flows through the pipeline and the fader reflects the new state (AD-3, UX-DR7).
+**And** automation can move the EQ the same way; whoever moves it, the surface shows the result — bidirectional true-state (FR-2.3).
+**And** a user touch aborts that band's automation; after 3s of no adjustment, automation re-engages and ramps from the current value, never an instant jump (AD-4); the automation-glow marks the driven band (UX-DR17).
+**And** master volume is user-only — automation never writes it and it never wears the glow (AD-21, UX-DR10).
+**And** the per-deck gain node exists in the render graph (between EQ and mixer) to carry future transition envelopes, with no new user-facing gain knob (AD-21).
+
+### Story 2.8: Tempo, speed-bump, jog & sync indicator
+
+As a user,
+I want per-deck tempo control that auto-locks and can be overridden like a CDJ,
+So that I can correct sync without fighting the automation (FR-2.5).
+
+**Acceptance Criteria:**
+
+**Given** a playing deck,
+**When** a second track is loaded,
+**Then** its tempo auto-locks to the playing deck's BPM.
+**And** the CDJ-style tempo slider moves tempo; speed-bump buttons apply a small delta and the slider reflects the bumped value — they never disagree (UX-DR8, UX-DR9).
+**And** jog controls nudge phase only — playback BPM unchanged; tap = small nudge, tap-and-hold = repeated correction; the jog never aborts BPM-lock/tempo automation (AD-4, UX-DR11).
+**And** the sync indicator shows lock state (`accent-active` locked / `ink-secondary` unlocked) with the current BPM in `display` numerals (UX-DR13).
+**And** drag-to-jump tempo is not implemented — tempo changes via slider and speed-bump only (UX-DR22).
+
+### Story 2.9: Crossfader, progress line & transport
+
+As a user,
+I want a crossfader, a progress line with time, and transport buttons,
+So that I can shape the mix and see where each track is (FR-2.2, FR-2.4).
+
+**Acceptance Criteria:**
+
+**Given** the unfolded view,
+**When** I look at the bottom bar,
+**Then** the crossfader is visible by default; on the folded view it hides when idle, swipe-up from the bottom recalls it, and it auto-hides after a generous delay (FR-2.4).
+**And** the crossfader never wears the automation glow — automation drives per-deck gain, not the crossfader (AD-21).
+**And** each deck shows the fixed 4px progress line filling left→right above the jog — line end = track end — with current/total time in `display` numerals (FR-2.2, UX-DR12).
+**And** transport buttons (≥48dp round) provide play/pause/stop with skip as a sibling button (UX-DR16).
+**And** TalkBack labels include role + state, including automation-engaged, and focus order is Deck 1 → Deck 2 → master → crossfader → transport (UX-DR23).
+
+## Epic 3: Hands-Free Auto-Mix Engine
+
+Set the stage; the app beat-matches, phrase-aligns, and crossfades indefinitely.
+**FRs covered:** FR-3.1, FR-3.2, FR-3.3, FR-3.4, FR-3.5, FR-3.6, FR-4.1
+
+### Story 3.1: Harmonic + BPM picker
+
+As a user,
+I want the engine to choose the best next track from my library,
+So that consecutive tracks sit within BPM range and sit harmonically on the Camelot wheel (FR-3.3).
+
+**Acceptance Criteria:**
+
+**Given** the candidate pool (library rows meeting the active filters, minus no-repeat exclusions, minus non-decodable-on-this-target tracks),
+**When** the picker scores candidates for the playing track,
+**Then** a candidate is scored `best` when its BPM sits within ±8–10% of the playing BPM **and** its key is harmonically compatible per the Camelot Harmonic Wheel — same key, ±1 number with same letter, or same number with opposite letter.
+**And** a candidate in range whose key does not harmonically fit is still eligible, ranked below every harmonic match.
+**And** when no harmonic candidate fits at all, the picker falls back to BPM + no-repeat (AD-7).
+**And** the picker never selects the currently playing track and never violates the no-repeat pool (AD-6/AD-7).
+**And** all scoring inputs and the winning pick are recorded in a decision record for the MixPlan (AD-6).
+
+### Story 3.2: Beat grid + bar/phase scheduling
+
+As a user,
+I want every mix decision aligned to the music's bars and phase,
+So that transitions land on beat-grid and bar boundaries, not mid-bar (FR-3.1, FR-3.2).
+
+**Acceptance Criteria:**
+
+**Given** a track analyzed through the `Analyzer` (Story 2.2 contract),
+**When** the engine schedules any target on it,
+**Then** it reads the beat grid + bar-phase from the versioned sidecar (AD-9) — the engine never opens its own decode-ahead ring or sidecar writer.
+**And** the master frame clock converts musical positions (bar/beat/phase) into frame-position targets using the committed tempo (AD-20) — never wall-clock.
+**And** MVP scope is BPM + key + beat grid + bar-phase only; phrase/structure detection is not required (AD-10).
+**And** a track lacking sidecar data is treated as analysis-pending and is not scheduled on until analysis lands (AD-8).
+
+### Story 3.3: MixPlan + commit gating + survival
+
+As a user,
+I want the engine to commit to a next track with a recorded, replayable decision,
+So that I can see why any pick happened and the set survives weak candidates (AD-6, AD-7).
+
+**Acceptance Criteria:**
+
+**Given** a pending mix cycle,
+**When** the picker returns a candidate,
+**Then** the engine commits only candidates that are fully analyzed; an un-analyzed candidate is never committed (AD-8).
+**And** commit waits a bounded time for the nearest completing analysis, surfacing a loading state meanwhile (AD-8).
+**And** every commit is recorded as a MixPlan artifact — candidate pool → filter no-repeat/pool → score harmonic+BPM → choose best → commit — inspectable, serializable, replayable, persisted (AD-6).
+**And** when no good match exists, the engine softens stepwise (widen BPM tolerance, then key tolerance) and picks the least-bad candidate; the currently playing track is never the fallback (AD-7).
+**And** a fully exhausted pool shows the pool-exhausted state (UX-DR24) rather than dead air or a re-pick of the current track.
+
+### Story 3.4: Transition scheduling + volume envelope
+
+As a user,
+I want mixes that start on a bar, crossfade in/out smoothly, and honor my chosen mix window,
+So that I can leave the app running and the transitions sound intentional (FR-3.4, FR-3.5).
+
+**Acceptance Criteria:**
+
+**Given** a committed next track,
+**When** the mix window approaches,
+**Then** the transition is scheduled to start on a bar at a bar-phase aligned to the playing pattern (FR-3.4, AD-20).
+**And** the volume envelope runs through the per-deck gain node (between EQ and mixer): incoming low → near parity → outgoing fade (FR-3.4, AD-21); the crossfader control is not moved by automation (AD-21).
+**And** the default mix window is 8 bars (~10–12s at 174 BPM) (FR-3.5).
+**And** fade-length buttons live-adjust the pattern for upcoming transitions — the change applies to future transitions, never retroactively (FR-3.5, UX-DR15).
+**And** the UI shows "Next track in 8 bars" style microcopy ahead of the transition (UX-DR25).
+
+### Story 3.5: Continuous auto-DJ loop
+
+As a user,
+I want the auto-DJ to keep alternating decks without dead air,
+So that the set runs indefinitely with no manual nudging (FR-4.1).
+
+**Acceptance Criteria:**
+
+**Given** the auto-DJ engaged,
+**When** a transition completes,
+**Then** the control thread immediately begins the next mix cycle — pick → schedule → transition — on the opposite deck, with no dead air between tracks (FR-4.1, AD-2).
+**And** all timing is frame-position driven by the master clock; the control thread is event-driven, never polling on a cadence (AD-20).
+**And** the loop keeps running across user adjustments (EQ/tempo/jog) since user input wins per control without cancelling the cycle (AD-4).
+
+### Story 3.6: Override support — skip the pick or force a track
+
+As a user,
+I want to take control when I disagree with the engine,
+So that I can skip its choice or force a specific track to play now (FR-3.6).
+
+**Acceptance Criteria:**
+
+**Given** a committed or scheduled next track,
+**When** I press skip,
+**Then** the engine discards the pick and re-picks at the next bar boundary (FR-3.6).
+**And** when skip lands mid-transition, the envelope is aborted and the re-pick happens at the next bar boundary (AD-17).
+**And** when I force a specific track, that track plays now regardless of the picker's score, and it is recorded as an override in the MixPlan (FR-3.6, AD-6).
+**And** the forced/skipped track updates the no-repeat pool so the same track is not immediately re-picked (AD-6).
+
+### Story 3.7: Versioned MixerState + MixPlan serialization contract
+
+As a user,
+I want the engine's state and decisions serializable to a stable, versioned schema,
+So that a later session restore resumes at the same musical point (FR-4.2 groundwork, AD-5).
+
+**Acceptance Criteria:**
+
+**Given** the full engine state (MixerState + MixPlan timeline + per-control automation-engaged flags),
+**When** it is serialized,
+**Then** it round-trips losslessly through kotlinx.serialization with the runtime pinned to the Kotlin 2.4.10 lockstep (Story 1.1) (AD-12).
+**And** the schema carries the epoch re-anchor contract: progress is stored as time-in-current-track + mix-timeline position, never an absolute frame count (AD-5).
+**And** the serialized contract is versioned and treated as frozen — Epic 4's restore logic compiles against this schema and this schema does not change silently (AD-5).
+**And** the schema is covered by round-trip tests including mid-transition snapshots (AD-5).
+
+## Epic 4: Sessions, Android Auto & Parity
+
+Kill the app, get in the car; the set resumes hands-free from the car screen.
+**FRs covered:** FR-4.2, FR-4.3
+
+### Story 4.1: Session save/restore with epoch re-anchor
+
+As a user,
+I want my mix session to come back exactly where it left off,
+So that killing the app never loses my set (FR-4.2).
+
+**Acceptance Criteria:**
+
+**Given** an active session (decks playing, queue, filters, automation state),
+**When** the app is killed and reopened,
+**Then** the session is restored from the persisted MixerState + MixPlan timeline and auto-continues (AD-5, UX-DR24).
+**And** progress is stored as time-in-current-track + mix-timeline position, never an absolute frame count; on restore the clock resets to frame 0 and the position maps back onto the fresh timeline (AD-5).
+**And** a mid-transition snapshot restores to resume at the same musical point of the transition (AD-5, Story 3.7 contract).
+**And** a restored session whose folder URI is dead/revoked is flagged for re-grant ("This folder was unlinked — tap to re-grant access."), never silently dropped (AD-22).
+**And** a cold open with no prior session shows the library pick flow — no one-tap "mix everything" (UX-DR24).
+
+### Story 4.2: Media foreground service + background continuity
+
+As a user,
+I want the mix to keep running when I leave the app or the screen locks,
+So that the set continues in the background and from standby (NFR-4, FR-4.2).
+
+**Acceptance Criteria:**
+
+**Given** a session playing,
+**When** the app moves to background or the device enters standby,
+**Then** the set continues under a media foreground service of type `mediaPlayback` (AD-24), with no dead air.
+**And** a media notification shows now-playing with play/pause/skip transport that drives the same command pipeline (AD-3, AD-17).
+**And** Android 13+ requests `POST_NOTIFICATIONS`; Android 14+ declares `FOREGROUND_SERVICE_MEDIA_PLAYBACK`; minSdk 23 is respected (AD-24).
+**And** the mix session persists and restores even if the foreground service is killed and recreated by the system (FR-4.2, AD-5).
+
+### Story 4.3: Android Auto media projection
+
+As a user,
+I want to start and stop my set hands-free from the car screen,
+So that the app appears in the car's media launcher like any other media app (FR-4.3).
+
+**Acceptance Criteria:**
+
+**Given** the app installed on an Android Auto head unit,
+**When** the car's media launcher opens,
+**Then** the app registers as a media app via a Media3 `MediaSessionService` and appears with its own icon, like YT Music's (FR-4.3, AD-17).
+**And** the car screen projects the same MixerState — now-playing (track/artist/time), progress, play/pause/skip/stop — through the same command pipeline; there is no second engine or state (AD-17, UX-DR21).
+**And** skip on the car equals advance-now (same command as phone skip); a mid-transition skip aborts the envelope and re-picks at the next bar boundary (AD-17).
+**And** stop equals pause (resumable); "New set" is deliberately secondary (UX-DR21).
+**And** the car screen shows no library, EQ, or crossfader — it is a pure projection (UX-DR21).
+
+### Story 4.4: Cross-target parity gate
+
+As a user,
+I want identical behavior on my Fold7 and my Windows 11 PC,
+So that everything I learn on one target works on the other (NFR-1, AD-19).
+
+**Acceptance Criteria:**
+
+**Given** the full feature set implemented on both targets,
+**When** the parity acceptance run executes on Windows 11 and the Fold7,
+**Then** library ingest/browse/filter, deck transport, EQ/tempo/jog/crossfader, and auto-mix behavior behave identically on both targets (NFR-1).
+**And** both view states work on both targets — two-deck unfolded, and single-deck folded landscape on the Fold7 / selectable folded on Windows (AD-19).
+**And** the Android Auto skip path and the phone skip path produce the same outcome (AD-17).
+**And** any parity gap found is fixed in `sharedCore` first (single source of behavior), never papered over with a platform branch (AD-3, AD-18).
+
+

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Debug-build-only manifest fragment: AGP merges this in for debug variants only, so
+         AudioEngineSoakActivity (Story 2.1 build-spike verification harness) never registers
+         as a launchable component in a release build - not launcher-reachable either way (no
+         intent-filter, so it never appears in the launcher/app drawer). Invoked explicitly via
+         `adb shell am start -n com.ocbpautomixer.app/.AudioEngineSoakActivity`. exported="true"
+         only so adb (an external caller) can launch it directly for verification.
+         Remove once Story 2.5/2.6 supersedes it. -->
+    <application>
+        <activity
+            android:name=".AudioEngineSoakActivity"
+            android:exported="true" />
+    </application>
+
+</manifest>
