@@ -28,6 +28,7 @@ jaudiotagger = { module = "net.jthink:jaudiotagger", version = "3.0.1" }
 oboe-android = { module = "com.google.oboe:oboe", version.ref = "oboe" }
 jlayer = { module = "javazoom:jlayer", version = "1.0.1" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinxCoroutines" }
+kotlinx-coroutines-swing = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-swing", version.ref = "kotlinxCoroutines" }
 
 [plugins]
 kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

@@ -49,6 +49,9 @@ kotlin {
             dependencies {
                 implementation(compose.desktop.currentOs)
                 implementation(libs.sqldelight.sqlite.driver)
+                // Desktop Dispatchers.Main (AWT/Swing EDT) — Compose Desktop does not pull
+                // kotlinx-coroutines-swing transitively; App.kt's common code hops to Main.
+                implementation(libs.kotlinx.coroutines.swing)
                 // Story 2.3: main.kt constructs the concrete DesktopAudioEngine + DesktopDecodePort.
                 implementation(project(":platformAudio"))
             }

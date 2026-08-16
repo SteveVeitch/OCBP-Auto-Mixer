@@ -72,12 +72,11 @@ private const val SPEED_BUMP_DELTA = 0.01f
  * automation glow, no command dispatch. Real interactivity for EQ/tempo/jog/progress is Stories
  * 2.7/2.8/2.9's job (see the story's Dev Notes scope guard).
  *
- * [isLive] distinguishes Deck 1 (a real `Deck` wired behind `MixerController`, Story 2.5) from
- * Deck 2 (a [DeckState] seed with no live audio engine yet) — [onLoad]/[onPlayPause]/[onStop]
- * must only ever be wired to something real when `isLive` is true; the caller passes no-ops
- * otherwise. Calling `MixerController` with [DeckId.DECK_2] would throw (no live `Deck` exists
- * for it yet — see Story 2.5/2.6's Dev Notes), so a non-live [DeckColumn] never renders any of
- * the transport controls, only a disabled-ink placeholder line.
+ * [isLive] distinguishes a deck with a real `Deck` wired behind `MixerController` from a mere
+ * [DeckState] seed — [onLoad]/[onPlayPause]/[onStop] must only ever be wired to something real
+ * when `isLive` is true. Since Story 2.10 both [DeckId.DECK_1] and [DeckId.DECK_2] are live, so
+ * every real call site passes `isLive = true`; the non-live branch (a disabled-ink placeholder
+ * instead of the transport row) remains so a future seed-only deck still renders honestly.
  */
 @Composable
 fun DeckColumn(

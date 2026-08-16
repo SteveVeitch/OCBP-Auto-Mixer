@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <vector>
@@ -14,10 +15,13 @@ namespace ocbp {
 // has data ready.
 class RingBufferStub {
 public:
-    // Fills `mono` with `numFrames` samples of a sine wave at the given
-    // amplitude/frequency, advancing `phase` in place. Returns true if data
-    // was available (always true for this synthetic stub).
-    bool tryRead(float *mono, int32_t numFrames, double &phase, float amplitude, double phaseIncrement) const;
+    // Fills `interleaved` with `numFrames` frames of a sine wave at the given
+    // amplitude/frequency, duplicating each sample across `channels` channels
+    // (Story 2.10: writes directly in interleaved-stereo form so the tone path
+    // needs no separate mono intermediate on the real-time stack). Advances
+    // `phase` in place. Returns true if data was available (always true for
+    // this synthetic stub).
+    bool tryRead(float *interleaved, int32_t numFrames, double &phase, float amplitude, double phaseIncrement, int32_t channels) const;
 };
 
 // Lock-free single-producer/single-consumer ring buffer of interleaved
@@ -52,16 +56,25 @@ private:
 // Owns:
 //   - the master frame clock (AD-20): a monotonic frame counter advanced only
 //     inside onAudioReady, never by any other thread.
-//   - a synthetic test-signal generator (sine wave via RingBufferStub) and,
-//     as of Story 2.3, a real decode-ahead DecodeRingBuffer - selected by
-//     [useDecodedTrackSource]/[clearDecodedTrackSource], defaulting to the
-//     test tone so the Story 2.1 diagnostic harness keeps working unchanged.
+//   - a synthetic test-signal generator (sine wave via RingBufferStub) and, as
+//     of Story 2.3, per-deck decode-ahead DecodeRingBuffers - the test tone is
+//     used only while NO deck has its decoded source engaged (Story 2.1's soak
+//     harness keeps working unchanged); otherwise every engaged deck's ring is
+//     read and the results are mixed together (Story 2.10 two-deck support).
+//
+// Story 2.10: the four decoded-source control methods are deck-scoped by an
+// integer deck index (0/1, from Kotlin's DeckId -> 0/1 mapping), each with its
+// own ring buffer and per-deck active/paused flags, so deck 1 and deck 2 can
+// both be live at once and one can be paused/cleared without touching the
+// other. [kMaxDecks] is 2 - exactly the product's two physical deck slots.
 //
 // AD-14 discipline: onAudioReady never allocates, never blocks, never calls a
 // JNI/platform API. It only performs atomic loads of control-published values
 // and writes samples into the buffer Oboe already allocated for this callback.
 class OboeEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStreamErrorCallback {
 public:
+    static constexpr int32_t kMaxDecks = 2;
+
     OboeEngine();
 
     oboe::Result start();
@@ -73,14 +86,15 @@ public:
     // produce an out-of-range/clipped-by-wraparound sample downstream.
     void setTestSignal(float amplitude, float frequencyHz);
 
-    // Control/IO-thread call (Story 2.3): pushes decoded stereo frames into
-    // the real-time ring buffer. Returns frames actually accepted.
-    int32_t pushDecodedFrames(const float *frames, int32_t count);
-    void useDecodedTrackSource();
-    void clearDecodedTrackSource();
+    // Control/IO-thread calls (Story 2.3, deck-scoped Story 2.10): [deckIndex] selects which
+    // deck's ring/flag to act on (clamped to the valid range defensively - a stray index must
+    // never index out of bounds). pushDecodedFrames returns frames actually accepted.
+    int32_t pushDecodedFrames(int32_t deckIndex, const float *frames, int32_t count);
+    void useDecodedTrackSource(int32_t deckIndex);
+    void clearDecodedTrackSource(int32_t deckIndex);
     // Story 2.3 review: pauses/resumes without draining the ring - resume continues exactly
     // where playback left off (Task 3's "PAUSED/STOPPED feed silence" requirement).
-    void setDecodedSourcePaused(bool paused);
+    void setDecodedSourcePaused(int32_t deckIndex, bool paused);
 
     int64_t frameCount() const;
     int64_t underrunCount() const;
@@ -92,6 +106,9 @@ public:
     void onErrorAfterClose(oboe::AudioStream *stream, oboe::Result error) override;
 
 private:
+    /** Story 2.10: bounds-guards the deck index from the JNI/Kotlin layer (a stray value must clamp, never index out of bounds). */
+    int32_t clampedDeckIndex(int32_t deckIndex) const;
+
     std::shared_ptr<oboe::AudioStream> mStream;
     std::atomic<float> mAmplitude{0.0f};
     std::atomic<float> mFrequencyHz{0.0f};
@@ -109,10 +126,11 @@ private:
     // the plain-field version safe in practice.
     std::atomic<int32_t> mSampleRate{48000};
     std::atomic<bool> mUsingLowLatency{false};
-    std::atomic<bool> mUsingDecodedTrackSource{false};
-    std::atomic<bool> mDecodedSourcePaused{false};
+    // Story 2.10: per-deck source state - each deck engages/pauses independently.
+    std::array<std::atomic<bool>, kMaxDecks> mUsingDecodedTrackSource{};
+    std::array<std::atomic<bool>, kMaxDecks> mDecodedSourcePaused{};
     RingBufferStub mRingBufferStub;
-    DecodeRingBuffer mDecodeRingBuffer;
+    std::array<DecodeRingBuffer, kMaxDecks> mDecodeRingBuffers;
 };
 
 } // namespace ocbp

@@ -125,6 +125,10 @@ fun App(
     val mixerState by mixerController.state.collectAsState()
     val deck1State = mixerState.decks.getValue(DeckId.DECK_1)
     val deck2State = mixerState.decks.getValue(DeckId.DECK_2)
+    // Story 2.10 (AC-1): which deck the Library load flow targets — set by the deck's own Load
+    // button before navigating to the Library screen, consumed by onTrackTap (dispatch + new-load
+    // check) and LibraryScreen's now-playing highlight. Defaults to Deck 1 (the pre-2.10 behavior).
+    var loadTargetDeck by remember { mutableStateOf(DeckId.DECK_1) }
     // Story 2.6 (AD-19): Mixer is the default/root screen; Library is reached from it via the
     // deck's "Load" affordance and returned from either automatically (after a track loads) or
     // via LibraryScreen's own "Back to Mixer" button.
@@ -145,25 +149,23 @@ fun App(
             // the concrete type they expect for their platform (matches Story 1.2's precedent).
             if (track.uri.startsWith("content://")) AudioSource.ContentUri(track.uri) else it
         }
+        // Story 2.10 (AC-1): the Library load flow targets whichever deck asked for it — dispatch
+        // and the "new load" navigation check both compare against loadTargetDeck's state.
+        val targetState = when (loadTargetDeck) {
+            DeckId.DECK_1 -> deck1State
+            DeckId.DECK_2 -> deck2State
+        }
         // review, code review 2026-08-15: only navigate back to Mixer when a genuinely NEW track
         // is being loaded — re-tapping the already-loaded track is a pure play/pause toggle
         // (MixerController.onTrackTap's own first check) and must not yank the user out of the
         // Library screen while they're just toggling playback mid-browse.
-        val isNewLoad = deck1State.nowPlayingTrackId != track.id
-        mixerController.onTrackTap(DeckId.DECK_1, track.id, track.title, source)
+        val isNewLoad = targetState.nowPlayingTrackId != track.id
+        mixerController.onTrackTap(loadTargetDeck, track.id, track.title, source)
         if (isNewLoad) {
             // Story 2.6 (EXPERIENCE.md IA: "Library browser reached from Mixer -> load Deck 1/2"):
             // return to the deck the user just loaded.
             screen = AppScreen.MIXER
         }
-    }
-
-    fun onPlayPause() {
-        mixerController.onPlayPause(DeckId.DECK_1)
-    }
-
-    fun onStopDeck() {
-        mixerController.onStop(DeckId.DECK_1)
     }
 
     // Startup grant verification + open-time tombstone sweep (AC-1/AC-3, AD-22): a revoked or dead
@@ -344,13 +346,28 @@ fun App(
                         onViewStateSelect = { userSelectedViewState = it },
                         deck1 = deck1State,
                         deck2 = deck2State,
-                        // review, code review 2026-08-15: guarded on tracksLoaded — the Library
-                        // branch's own first condition (`!tracksLoaded -> Unit`) renders a blank
-                        // screen with no way back to Mixer; navigating there before the initial
-                        // library query completes would trap the user on that blank screen.
-                        onLoadDeck1 = { if (tracksLoaded) screen = AppScreen.LIBRARY },
-                        onPlayPauseDeck1 = ::onPlayPause,
-                        onStopDeck1 = ::onStopDeck,
+                        // Story 2.10 (AC-1): the Load button records WHICH deck asked for the load,
+                        // then navigates to the Library screen; onTrackTap dispatches the picked
+                        // track to that deck. Guarded on tracksLoaded as before (code review
+                        // 2026-08-15: never navigate to a blank, unreachable Library screen).
+                        onLoadDeck1 = {
+                            if (tracksLoaded) {
+                                loadTargetDeck = DeckId.DECK_1
+                                screen = AppScreen.LIBRARY
+                            }
+                        },
+                        onLoadDeck2 = {
+                            if (tracksLoaded) {
+                                loadTargetDeck = DeckId.DECK_2
+                                screen = AppScreen.LIBRARY
+                            }
+                        },
+                        // Story 2.10 (per-deck routing decision): each column's transport targets
+                        // its OWN deck — never loadTargetDeck (that would make Deck 1's Play/Stop
+                        // toggle Deck 2 after a Deck-2 load). The shared onPlayPause/onStopDeck
+                        // helpers were removed in favor of these explicit per-deck lambdas.
+                        onPlayPauseDeck1 = { mixerController.onPlayPause(DeckId.DECK_1) },
+                        onStopDeck1 = { mixerController.onStop(DeckId.DECK_1) },
                         // Story 2.9 AC-4 scope decision: Skip's real "advance-now" behavior needs
                         // Epic 3's picker/MixPlan/queue (Story 3.6) - none of which exist yet
                         // (confirmed absent from Command.kt/MixerReducer.kt). This is a real,
@@ -361,6 +378,14 @@ fun App(
                         onTempoChangedDeck1 = { value -> mixerController.onTempoChanged(DeckId.DECK_1, value) },
                         onSpeedBumpDeck1 = { delta -> mixerController.onSpeedBump(DeckId.DECK_1, delta) },
                         onJogNudgeDeck1 = { delta -> mixerController.onJogNudge(DeckId.DECK_1, delta) },
+                        onPlayPauseDeck2 = { mixerController.onPlayPause(DeckId.DECK_2) },
+                        onStopDeck2 = { mixerController.onStop(DeckId.DECK_2) },
+                        // Same documented skip no-op as Deck 1 (Story 3.6 owns real skip).
+                        onSkipDeck2 = {},
+                        onEqChangedDeck2 = { band, value -> mixerController.onEqChanged(DeckId.DECK_2, band, value) },
+                        onTempoChangedDeck2 = { value -> mixerController.onTempoChanged(DeckId.DECK_2, value) },
+                        onSpeedBumpDeck2 = { delta -> mixerController.onSpeedBump(DeckId.DECK_2, delta) },
+                        onJogNudgeDeck2 = { delta -> mixerController.onJogNudge(DeckId.DECK_2, delta) },
                         masterVolume = mixerState.masterVolume,
                         onMasterVolumeChanged = mixerController::onMasterVolumeChanged,
                         crossfader = mixerState.crossfader,
@@ -457,7 +482,12 @@ fun App(
                         onAddLibrary = ::pickAndStage,
                         onOpenSettings = { showSettings = true },
                         onBackToMixer = { screen = AppScreen.MIXER },
-                        nowPlayingTrackId = deck1State.nowPlayingTrackId,
+                        // Story 2.10 (AC-1): the now-playing highlight follows the deck the load
+                        // flow is targeting — not a hardcoded Deck 1.
+                        nowPlayingTrackId = when (loadTargetDeck) {
+                            DeckId.DECK_1 -> deck1State.nowPlayingTrackId
+                            DeckId.DECK_2 -> deck2State.nowPlayingTrackId
+                        },
                         onTrackTap = ::onTrackTap,
                     )
                 }

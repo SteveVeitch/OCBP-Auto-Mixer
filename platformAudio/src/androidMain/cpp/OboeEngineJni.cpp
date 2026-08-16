@@ -4,9 +4,10 @@
 
 namespace {
 
-// Single-engine singleton: this project has exactly one output sink and one deck so far (no
-// multi-deck routing yet - that lands when Epic 2's later stories add a second deck). A
-// handle-based multi-instance design would be over-engineering until that's actually needed.
+// Single-engine singleton: this project has exactly one output sink (deck routing happens
+// INSIDE the engine via the deckIndex parameter - see OboeEngine::kMaxDecks). A handle-based
+// multi-engine design would be over-engineering; the deck index keeps the process-wide engine
+// single while the two decks route into their own per-deck rings (Story 2.10).
 ocbp::OboeEngine *engineInstance() {
     static ocbp::OboeEngine instance;
     return &instance;
@@ -57,7 +58,7 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeIsUsingLowLatencyPath(JNIEnv 
 }
 
 JNIEXPORT jint JNICALL
-Java_com_ocbpautomixer_audio_OboeAudioEngine_nativePushDecodedFrames(JNIEnv *env, jobject, jfloatArray frames, jint count) {
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativePushDecodedFrames(JNIEnv *env, jobject, jint deckIndex, jfloatArray frames, jint count) {
     // Review, code review 2026-08-15: clamp count against the actual array length so a caller
     // bug can never make the native side read past the JNI buffer.
     const jsize arrayLength = env->GetArrayLength(frames);
@@ -66,24 +67,24 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativePushDecodedFrames(JNIEnv *env
     if (safeCount <= 0) return 0;
     jfloat *elements = env->GetFloatArrayElements(frames, nullptr);
     if (elements == nullptr) return 0;
-    const jint accepted = static_cast<jint>(engineInstance()->pushDecodedFrames(elements, safeCount));
+    const jint accepted = static_cast<jint>(engineInstance()->pushDecodedFrames(deckIndex, elements, safeCount));
     env->ReleaseFloatArrayElements(frames, elements, JNI_ABORT);
     return accepted;
 }
 
 JNIEXPORT void JNICALL
-Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeUseDecodedTrackSource(JNIEnv *, jobject) {
-    engineInstance()->useDecodedTrackSource();
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeUseDecodedTrackSource(JNIEnv *, jobject, jint deckIndex) {
+    engineInstance()->useDecodedTrackSource(deckIndex);
 }
 
 JNIEXPORT void JNICALL
-Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeClearDecodedTrackSource(JNIEnv *, jobject) {
-    engineInstance()->clearDecodedTrackSource();
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeClearDecodedTrackSource(JNIEnv *, jobject, jint deckIndex) {
+    engineInstance()->clearDecodedTrackSource(deckIndex);
 }
 
 JNIEXPORT void JNICALL
-Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetDecodedSourcePaused(JNIEnv *, jobject, jboolean paused) {
-    engineInstance()->setDecodedSourcePaused(paused);
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetDecodedSourcePaused(JNIEnv *, jobject, jint deckIndex, jboolean paused) {
+    engineInstance()->setDecodedSourcePaused(deckIndex, paused);
 }
 
 } // extern "C"

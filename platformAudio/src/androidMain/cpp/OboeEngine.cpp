@@ -52,9 +52,12 @@ void writeToSink(float *out, const float *stereo, int32_t numFrames, int channel
 }
 } // namespace
 
-bool RingBufferStub::tryRead(float *mono, int32_t numFrames, double &phase, float amplitude, double phaseIncrement) const {
+bool RingBufferStub::tryRead(float *interleaved, int32_t numFrames, double &phase, float amplitude, double phaseIncrement, int32_t channels) const {
     for (int32_t i = 0; i < numFrames; ++i) {
-        mono[i] = amplitude > 0.0f ? static_cast<float>(amplitude * std::sin(phase)) : 0.0f;
+        const float sample = amplitude > 0.0f ? static_cast<float>(amplitude * std::sin(phase)) : 0.0f;
+        for (int32_t c = 0; c < channels; ++c) {
+            interleaved[static_cast<size_t>(i) * channels + c] = sample;
+        }
         phase += phaseIncrement;
         if (phase >= kTwoPi) {
             phase -= kTwoPi;
@@ -110,7 +113,14 @@ void DecodeRingBuffer::clear() {
     mReadIndex.store(mWriteIndex.load(std::memory_order_acquire), std::memory_order_release);
 }
 
-OboeEngine::OboeEngine() : mDecodeRingBuffer(kDecodeRingCapacityFrames, kChannels) {}
+OboeEngine::OboeEngine()
+        : mDecodeRingBuffers{{DecodeRingBuffer(kDecodeRingCapacityFrames, kChannels), DecodeRingBuffer(kDecodeRingCapacityFrames, kChannels)}} {}
+
+int32_t OboeEngine::clampedDeckIndex(int32_t deckIndex) const {
+    if (deckIndex < 0) return 0;
+    if (deckIndex >= kMaxDecks) return kMaxDecks - 1;
+    return deckIndex;
+}
 
 oboe::Result OboeEngine::start() {
     // Guard against silently overwriting/leaking an already-open stream if
@@ -171,8 +181,12 @@ void OboeEngine::stop() {
     mFrameCount.store(0, std::memory_order_relaxed);
     mStubUnderrunCount.store(0, std::memory_order_relaxed);
     mPhase = 0.0;
-    mDecodeRingBuffer.clear();
-    mDecodedSourcePaused.store(false, std::memory_order_relaxed);
+    // Story 2.10: clear every deck's ring and reset its pause flag (the "in use" flags are
+    // deliberately left untouched, matching pre-Story-2.10 stop() semantics).
+    for (int32_t deck = 0; deck < kMaxDecks; ++deck) {
+        mDecodeRingBuffers[static_cast<size_t>(deck)].clear();
+        mDecodedSourcePaused[static_cast<size_t>(deck)].store(false, std::memory_order_relaxed);
+    }
 }
 
 void OboeEngine::setTestSignal(float amplitude, float frequencyHz) {
@@ -182,22 +196,24 @@ void OboeEngine::setTestSignal(float amplitude, float frequencyHz) {
     mFrequencyHz.store(std::max(frequencyHz, 0.0f), std::memory_order_relaxed);
 }
 
-int32_t OboeEngine::pushDecodedFrames(const float *frames, int32_t count) {
-    return mDecodeRingBuffer.tryWrite(frames, count);
+int32_t OboeEngine::pushDecodedFrames(int32_t deckIndex, const float *frames, int32_t count) {
+    const size_t deck = static_cast<size_t>(clampedDeckIndex(deckIndex));
+    return mDecodeRingBuffers[deck].tryWrite(frames, count);
 }
 
-void OboeEngine::useDecodedTrackSource() {
-    mUsingDecodedTrackSource.store(true, std::memory_order_relaxed);
+void OboeEngine::useDecodedTrackSource(int32_t deckIndex) {
+    mUsingDecodedTrackSource[static_cast<size_t>(clampedDeckIndex(deckIndex))].store(true, std::memory_order_relaxed);
 }
 
-void OboeEngine::clearDecodedTrackSource() {
-    mUsingDecodedTrackSource.store(false, std::memory_order_relaxed);
-    mDecodedSourcePaused.store(false, std::memory_order_relaxed);
-    mDecodeRingBuffer.clear();
+void OboeEngine::clearDecodedTrackSource(int32_t deckIndex) {
+    const size_t deck = static_cast<size_t>(clampedDeckIndex(deckIndex));
+    mUsingDecodedTrackSource[deck].store(false, std::memory_order_relaxed);
+    mDecodedSourcePaused[deck].store(false, std::memory_order_relaxed);
+    mDecodeRingBuffers[deck].clear();
 }
 
-void OboeEngine::setDecodedSourcePaused(bool paused) {
-    mDecodedSourcePaused.store(paused, std::memory_order_relaxed);
+void OboeEngine::setDecodedSourcePaused(int32_t deckIndex, bool paused) {
+    mDecodedSourcePaused[static_cast<size_t>(clampedDeckIndex(deckIndex))].store(paused, std::memory_order_relaxed);
 }
 
 int64_t OboeEngine::frameCount() const {
@@ -233,45 +249,76 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
     const int32_t framesThisCallback = numFrames <= kMaxFramesPerCallback ? numFrames : kMaxFramesPerCallback;
 
     // Render-graph pull, matching the spine's node order: source (test tone
-    // or Story 2.3's real decode ring) -> EQ (pass-through) -> gain
-    // (pass-through) -> sink. Fixed-size stack buffer - no heap allocation on
-    // the hot path (AD-14).
+    // or Story 2.3's real decode rings) -> EQ (pass-through) -> gain
+    // (pass-through) -> sink. Fixed-size stack buffers - no heap allocation on
+    // the hot path (AD-14). The two-deck mix uses `scratch` for the second
+    // sounding deck; the test-tone path needs no separate intermediate at all
+    // (RingBufferStub writes interleaved directly), so the callback's peak
+    // stack is stereo + scratch = 64 KB regardless of which path runs.
     float stereo[kMaxFramesPerCallback * kChannels];
+    float scratch[kMaxFramesPerCallback * kChannels];
     bool hasData;
 
-    if (mUsingDecodedTrackSource.load(std::memory_order_relaxed)) {
-        if (mDecodedSourcePaused.load(std::memory_order_relaxed)) {
-            // Task 3 (review, code review 2026-08-15): paused feeds silence WITHOUT draining
-            // the ring buffer, so resuming continues exactly where playback left off with zero
-            // data loss (unlike clearDecodedTrackSource's discard).
-            std::fill(stereo, stereo + static_cast<size_t>(framesThisCallback) * kChannels, 0.0f);
-            hasData = true; // deliberate silence, not starvation - not an underrun
-        } else {
-            const int32_t framesRead = mDecodeRingBuffer.tryRead(stereo, framesThisCallback);
-            if (framesRead < framesThisCallback) {
-                // Underrun policy (AD-13): silence-fill the remainder, keep the
-                // clock advancing (below), count it off the hot path (a relaxed
-                // atomic increment is not a blocking call - AD-14 forbids a log
-                // call here; a control-thread poller reads underrunCount() and
-                // logs deltas instead, see OboeAudioEngine's underrun watcher).
-                std::fill(stereo + static_cast<size_t>(framesRead) * kChannels,
-                          stereo + static_cast<size_t>(framesThisCallback) * kChannels, 0.0f);
-                mStubUnderrunCount.fetch_add(1, std::memory_order_relaxed);
-            }
-            hasData = framesRead > 0;
+    // Story 2.10: decoded mode is engaged if ANY deck has its source switched on; the test tone
+    // is only used while no deck is loaded at all (so Story 2.1's soak harness still gets its
+    // tone, and a second deck can come and go without disturbing a playing first deck).
+    bool usingDecoded = false;
+    for (int32_t deck = 0; deck < kMaxDecks; ++deck) {
+        if (mUsingDecodedTrackSource[static_cast<size_t>(deck)].load(std::memory_order_relaxed)) {
+            usingDecoded = true;
+            break;
         }
+    }
+
+    if (usingDecoded) {
+        // Mix every deck whose decoded source is engaged. Each deck reads from its own ring; a
+        // paused deck feeds silence WITHOUT draining (resume continues exactly where it left
+        // off, Task 3 review semantics). The first sounding deck reads into the pre-zeroed
+        // `stereo`; any subsequent sounding deck reads into `scratch` and sums. Two decks can
+        // legitimately sum past +/-1.0, so the mix is clamped to the valid range at the sum.
+        bool anySounding = false;
+        bool anyPartialRead = false;
+        std::fill(stereo, stereo + static_cast<size_t>(framesThisCallback) * kChannels, 0.0f);
+        for (int32_t deck = 0; deck < kMaxDecks; ++deck) {
+            if (!mUsingDecodedTrackSource[static_cast<size_t>(deck)].load(std::memory_order_relaxed)) {
+                continue; // deck not loaded at all - contributes nothing
+            }
+            if (mDecodedSourcePaused[static_cast<size_t>(deck)].load(std::memory_order_relaxed)) {
+                continue; // deliberate silence for THIS deck - no drain, never an underrun
+            }
+            float *target = anySounding ? scratch : stereo;
+            anySounding = true;
+            const int32_t framesRead = mDecodeRingBuffers[static_cast<size_t>(deck)].tryRead(target, framesThisCallback);
+            if (framesRead < framesThisCallback) {
+                // Underrun policy (AD-13) for THIS deck: silence-fill the remainder, keep the
+                // clock advancing (below), count it off the hot path (a relaxed atomic increment
+                // is not a blocking call - a control-thread poller logs deltas instead, see
+                // OboeAudioEngine's underrun watcher).
+                std::fill(target + static_cast<size_t>(framesRead) * kChannels,
+                          target + static_cast<size_t>(framesThisCallback) * kChannels, 0.0f);
+                anyPartialRead = true;
+            }
+            if (target == scratch) {
+                for (size_t i = 0; i < static_cast<size_t>(framesThisCallback) * kChannels; ++i) {
+                    const float summed = stereo[i] + scratch[i];
+                    stereo[i] = summed > 1.0f ? 1.0f : (summed < -1.0f ? -1.0f : summed);
+                }
+            }
+        }
+        if (anyPartialRead) {
+            mStubUnderrunCount.fetch_add(1, std::memory_order_relaxed);
+        }
+        // hasData=true whenever at least one deck is sounding; all-decks-paused is deliberate
+        // silence, NOT starvation, so it never counts as an underrun (the sink's zero-fill is
+        // redundant there - `stereo` is already all zeros).
+        hasData = anySounding;
     } else {
         const float amplitude = mAmplitude.load(std::memory_order_relaxed);
         const float frequency = mFrequencyHz.load(std::memory_order_relaxed);
         const double phaseIncrement = frequency > 0.0f
                 ? (kTwoPi * static_cast<double>(frequency) / static_cast<double>(mSampleRate.load(std::memory_order_relaxed)))
                 : 0.0;
-        float mono[kMaxFramesPerCallback];
-        hasData = mRingBufferStub.tryRead(mono, framesThisCallback, mPhase, amplitude, phaseIncrement);
-        for (int32_t i = 0; i < framesThisCallback; ++i) {
-            stereo[i * kChannels] = mono[i];
-            stereo[i * kChannels + 1] = mono[i];
-        }
+        hasData = mRingBufferStub.tryRead(stereo, framesThisCallback, mPhase, amplitude, phaseIncrement, kChannels);
         if (!hasData) {
             mStubUnderrunCount.fetch_add(1, std::memory_order_relaxed);
         }

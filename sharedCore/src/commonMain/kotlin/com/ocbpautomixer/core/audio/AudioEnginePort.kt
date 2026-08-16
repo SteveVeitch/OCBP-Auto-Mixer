@@ -1,5 +1,7 @@
 package com.ocbpautomixer.core.audio
 
+import com.ocbpautomixer.core.core.DeckId
+
 /**
  * Seed placeholder for the render graph's committed state.
  *
@@ -58,20 +60,28 @@ interface AudioEnginePort {
      * the number of FRAMES actually accepted (may be less than [count] if the ring is full - the
      * caller must retry the remainder, never block here). Never call from the real-time audio
      * thread itself - this is a control/IO-thread-side write into the ring the audio thread reads.
+     *
+     * Story 2.10: [deckId] routes the frames into that deck's own per-deck ring buffer - each
+     * deck feeds an independent ring, and the render callback mixes all active decks together
+     * (deck-agnostic [Deck] stays unchanged; the composition root binds the deck's identity when
+     * it wires [Deck.pushFrames] to this port).
      */
-    fun pushDecodedFrames(frames: FloatArray, count: Int): Int
+    fun pushDecodedFrames(deckId: DeckId, frames: FloatArray, count: Int): Int
 
-    /** Switches the real-time sink to play back pushed decoded frames instead of the Story 2.1 test tone (or silence). */
-    fun useDecodedTrackSource()
+    /** Story 2.10: [deckId] scopes the source switch to that deck's ring - each deck toggles independently, deck 1 and deck 2 can both be live at once. */
+    fun useDecodedTrackSource(deckId: DeckId)
 
-    /** Switches the real-time sink back to silence/test-tone mode and discards any buffered decoded frames. */
-    fun clearDecodedTrackSource()
+    /** Story 2.10: [deckId] scopes the clear to that deck's ring - discards that deck's buffered decoded frames and switches it back to silence/test-tone mode. */
+    fun clearDecodedTrackSource(deckId: DeckId)
 
     /**
      * Story 2.3 review: pauses/resumes the decoded-track source without discarding buffered
      * frames. While paused, the real-time sink emits silence and does NOT drain the ring buffer -
      * unlike [clearDecodedTrackSource], resuming continues exactly where playback left off with
      * zero data loss (Task 3's "PAUSED/STOPPED feed silence" requirement).
+     *
+     * Story 2.10: [deckId] scopes the pause to that deck - one deck can be paused while the other
+     * keeps sounding.
      */
-    fun setDecodedSourcePaused(paused: Boolean)
+    fun setDecodedSourcePaused(deckId: DeckId, paused: Boolean)
 }

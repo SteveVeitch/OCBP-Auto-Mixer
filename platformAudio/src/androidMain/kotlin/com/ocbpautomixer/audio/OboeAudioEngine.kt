@@ -4,6 +4,7 @@ import android.util.Log
 import com.ocbpautomixer.core.audio.AudioEnginePort
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.audio.SnapshotHolder
+import com.ocbpautomixer.core.core.DeckId
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "OboeAudioEngine"
@@ -62,18 +63,19 @@ class OboeAudioEngine : AudioEnginePort {
 
     override fun underrunCount(): Long = nativeGetUnderrunCount()
 
-    override fun pushDecodedFrames(frames: FloatArray, count: Int): Int = nativePushDecodedFrames(frames, count)
+    override fun pushDecodedFrames(deckId: DeckId, frames: FloatArray, count: Int): Int =
+        nativePushDecodedFrames(deckId.deckIndex(), frames, count)
 
-    override fun useDecodedTrackSource() {
-        nativeUseDecodedTrackSource()
+    override fun useDecodedTrackSource(deckId: DeckId) {
+        nativeUseDecodedTrackSource(deckId.deckIndex())
     }
 
-    override fun clearDecodedTrackSource() {
-        nativeClearDecodedTrackSource()
+    override fun clearDecodedTrackSource(deckId: DeckId) {
+        nativeClearDecodedTrackSource(deckId.deckIndex())
     }
 
-    override fun setDecodedSourcePaused(paused: Boolean) {
-        nativeSetDecodedSourcePaused(paused)
+    override fun setDecodedSourcePaused(deckId: DeckId, paused: Boolean) {
+        nativeSetDecodedSourcePaused(deckId.deckIndex(), paused)
     }
 
     private fun underrunWatcherLoop() {
@@ -101,10 +103,16 @@ class OboeAudioEngine : AudioEnginePort {
     private external fun nativeGetSampleRate(): Int
     private external fun nativeGetFramesPerBurst(): Int
     private external fun nativeIsUsingLowLatencyPath(): Boolean
-    private external fun nativePushDecodedFrames(frames: FloatArray, count: Int): Int
-    private external fun nativeUseDecodedTrackSource()
-    private external fun nativeClearDecodedTrackSource()
-    private external fun nativeSetDecodedSourcePaused(paused: Boolean)
+    private external fun nativePushDecodedFrames(deckIndex: Int, frames: FloatArray, count: Int): Int
+    private external fun nativeUseDecodedTrackSource(deckIndex: Int)
+    private external fun nativeClearDecodedTrackSource(deckIndex: Int)
+    private external fun nativeSetDecodedSourcePaused(deckIndex: Int, paused: Boolean)
+
+    /** Story 2.10: maps a [DeckId] to the native per-deck index (DECK_1 -> 0, DECK_2 -> 1). */
+    private fun DeckId.deckIndex(): Int = when (this) {
+        DeckId.DECK_1 -> 0
+        DeckId.DECK_2 -> 1
+    }
 
     companion object {
         init {

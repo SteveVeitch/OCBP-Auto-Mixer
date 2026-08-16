@@ -66,10 +66,14 @@ fun main() = application {
         // Story 2.5 (AD-3): Deck 1 + MixerController are now constructed here (moved out of
         // App.kt) — MixerController owns all the real side effects behind the command pipeline;
         // App.kt only reads its MixerState projection and emits commands.
-        val deck = remember { Deck(decodePort) { frames, count -> audioEngine.pushDecodedFrames(frames, count) } }
+        // Story 2.10: BOTH decks are live. Each Deck's pushFrames lambda binds its DeckId so the
+        // engine routes frames into that deck's own per-deck ring — deck-agnostic `Deck` itself
+        // stays unchanged.
+        val deck1 = remember { Deck(decodePort) { frames, count -> audioEngine.pushDecodedFrames(DeckId.DECK_1, frames, count) } }
+        val deck2 = remember { Deck(decodePort) { frames, count -> audioEngine.pushDecodedFrames(DeckId.DECK_2, frames, count) } }
         val mixerController = remember {
             MixerController(
-                decks = mapOf(DeckId.DECK_1 to deck),
+                decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2),
                 audioEnginePort = audioEngine,
                 trackAnalysisResolver = trackAnalysisResolver,
             )

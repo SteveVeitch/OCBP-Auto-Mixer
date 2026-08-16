@@ -48,25 +48,42 @@ private class FakeDecodePort(private val decodable: Boolean = true, private val 
 }
 
 private class FakeAudioEnginePort : AudioEnginePort {
-    var paused = false
-        private set
-    var usingDecodedSource = false
-        private set
+    // Story 2.10: per-deck bookkeeping - two decks can be independently active/paused, and tests
+    // can assert that a command was routed to exactly the right deck.
+    private val activeDecks = mutableSetOf<DeckId>()
+    private val pausedDecks = mutableSetOf<DeckId>()
+    // Story 2.10: a per-call log so the deck-routing tests can assert each engine call's deckId
+    // AND its order (e.g. clear -> use -> unpause on load), not just the aggregate state above.
+    private val calls = mutableListOf<String>()
+
+    fun activeDecks(): Set<DeckId> = activeDecks.toSet()
+    fun isPaused(deckId: DeckId): Boolean = deckId in pausedDecks
+    fun recordedCalls(): List<String> = calls.toList()
+    fun resetRecording() {
+        calls.clear()
+    }
 
     override fun start() = Unit
     override fun stop() = Unit
     override fun publish(snapshot: RenderSnapshot) = Unit
     override fun currentFrame(): Long = 0L
     override fun underrunCount(): Long = 0L
-    override fun pushDecodedFrames(frames: FloatArray, count: Int): Int = count
-    override fun useDecodedTrackSource() {
-        usingDecodedSource = true
+    override fun pushDecodedFrames(deckId: DeckId, frames: FloatArray, count: Int): Int {
+        calls.add("pushDecodedFrames($deckId)")
+        return count
     }
-    override fun clearDecodedTrackSource() {
-        usingDecodedSource = false
+    override fun useDecodedTrackSource(deckId: DeckId) {
+        calls.add("useDecodedTrackSource($deckId)")
+        activeDecks.add(deckId)
     }
-    override fun setDecodedSourcePaused(paused: Boolean) {
-        this.paused = paused
+    override fun clearDecodedTrackSource(deckId: DeckId) {
+        calls.add("clearDecodedTrackSource($deckId)")
+        activeDecks.remove(deckId)
+        pausedDecks.remove(deckId)
+    }
+    override fun setDecodedSourcePaused(deckId: DeckId, paused: Boolean) {
+        calls.add("setDecodedSourcePaused($deckId, $paused)")
+        if (paused) pausedDecks.add(deckId) else pausedDecks.remove(deckId)
     }
 }
 
@@ -150,6 +167,35 @@ class MixerControllerTest {
             automationResumeDelayMs = automationResumeDelayMs,
         )
         return Triple(controller, deck, tagWriter)
+    }
+
+    /**
+     * Story 2.10: a controller with BOTH decks wired live behind it, plus the recording engine
+     * fake in scope so deck-routing tests can assert exactly which deckId each engine call carried.
+     */
+    private class TwoDeckFixture(
+        val controller: MixerController,
+        val audioEnginePort: FakeAudioEnginePort,
+    )
+
+    private fun newTwoDeckController(totalFrames: Int = 5_000_000): TwoDeckFixture {
+        val decodePort = FakeDecodePort(totalFrames = totalFrames)
+        val deck1 = Deck(decodePort) { _, count -> count }
+        val deck2 = Deck(decodePort) { _, count -> count }
+        val audioEnginePort = FakeAudioEnginePort()
+        val resolver = TrackAnalysisResolver(
+            decodePort = decodePort,
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = AnalysisRepository(inMemoryDatabase()),
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+        val controller = MixerController(
+            decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2),
+            audioEnginePort = audioEnginePort,
+            trackAnalysisResolver = resolver,
+        )
+        return TwoDeckFixture(controller, audioEnginePort)
     }
 
     @Test
@@ -492,5 +538,76 @@ class MixerControllerTest {
         val synced = controller.state.value.decks.getValue(DeckId.DECK_1)
         assertEquals(deck.totalFrames, synced.totalFrames)
         assertTrue(synced.positionFrames >= 0L)
+    }
+
+    @Test
+    fun `onTrackTap on DECK_2 routes clear-use-unpause engine calls with DECK_2 and leaves DECK_1 untouched (Story 2_10)`() {
+        val fixture = newTwoDeckController()
+
+        fixture.controller.onTrackTap(DeckId.DECK_2, trackId = 1L, title = "Track Two", source = source("a"))
+        waitUntil { fixture.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING }
+
+        // The load's engine calls happen in the controller's documented clear -> use -> unpause
+        // order, and EVERY one carries DECK_2 — Deck 1 never saw a single call.
+        assertEquals(
+            listOf(
+                "clearDecodedTrackSource(DECK_2)",
+                "useDecodedTrackSource(DECK_2)",
+                "setDecodedSourcePaused(DECK_2, false)",
+            ),
+            fixture.audioEnginePort.recordedCalls(),
+        )
+        assertEquals(setOf(DeckId.DECK_2), fixture.audioEnginePort.activeDecks())
+        assertEquals(false, fixture.audioEnginePort.isPaused(DeckId.DECK_2))
+        assertEquals(DeckTransportState.PLAYING, fixture.controller.state.value.decks.getValue(DeckId.DECK_2).transportState)
+    }
+
+    @Test
+    fun `onStop on DECK_1 clears only DECK_1's source and never touches DECK_2 (Story 2_10)`() {
+        val fixture = newTwoDeckController()
+        fixture.controller.onTrackTap(DeckId.DECK_1, 1L, "A", source("a"))
+        waitUntil { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
+        fixture.controller.onTrackTap(DeckId.DECK_2, 2L, "B", source("b"))
+        waitUntil { fixture.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING }
+        fixture.audioEnginePort.resetRecording()
+
+        fixture.controller.onStop(DeckId.DECK_1)
+        waitUntil { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED }
+
+        assertEquals(
+            setOf(DeckId.DECK_2),
+            fixture.audioEnginePort.activeDecks(),
+            "stopping Deck 1 must never clear Deck 2's source",
+        )
+        assertEquals(false, fixture.audioEnginePort.isPaused(DeckId.DECK_1))
+        assertTrue(fixture.audioEnginePort.recordedCalls().contains("clearDecodedTrackSource(DECK_1)"))
+        assertTrue(
+            fixture.audioEnginePort.recordedCalls().none { it.contains("DECK_2") },
+            "no engine call for DECK_2 may fire while stopping DECK_1",
+        )
+    }
+
+    @Test
+    fun `onPlayPause on DECK_2 pauses only DECK_2 - DECK_1 stays playing (Story 2_10)`() {
+        val fixture = newTwoDeckController()
+        fixture.controller.onTrackTap(DeckId.DECK_1, 1L, "A", source("a"))
+        waitUntil { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
+        fixture.controller.onTrackTap(DeckId.DECK_2, 2L, "B", source("b"))
+        waitUntil { fixture.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING }
+        fixture.audioEnginePort.resetRecording()
+
+        fixture.controller.onPlayPause(DeckId.DECK_2)
+        waitUntil { fixture.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PAUSED }
+
+        assertEquals(
+            DeckTransportState.PLAYING,
+            fixture.controller.state.value.decks.getValue(DeckId.DECK_1).transportState,
+            "pausing Deck 2 must never touch Deck 1's transport",
+        )
+        assertEquals(true, fixture.audioEnginePort.isPaused(DeckId.DECK_2))
+        assertEquals(false, fixture.audioEnginePort.isPaused(DeckId.DECK_1))
+        // Pausing keeps the deck's source selected (active) — only its pause flag flips.
+        assertEquals(setOf(DeckId.DECK_1, DeckId.DECK_2), fixture.audioEnginePort.activeDecks())
+        assertEquals(listOf("setDecodedSourcePaused(DECK_2, true)"), fixture.audioEnginePort.recordedCalls())
     }
 }

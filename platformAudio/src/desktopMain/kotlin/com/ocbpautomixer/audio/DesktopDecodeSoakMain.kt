@@ -1,6 +1,7 @@
 package com.ocbpautomixer.audio
 
 import com.ocbpautomixer.core.audio.Deck
+import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.metadata.AudioSource
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -27,11 +28,13 @@ fun main(args: Array<String>) {
 
     val engine = DesktopAudioEngine()
     val decodePort = DesktopDecodePort()
-    val deck = Deck(decodePort) { frames, count -> engine.pushDecodedFrames(frames, count) }
+    // Story 2.10: deck-scoped pushFrames - the soak exercises deck 1 (the identical single-deck
+    // semantics as before Story 2.10's two-deck mix).
+    val deck = Deck(decodePort) { frames, count -> engine.pushDecodedFrames(DeckId.DECK_1, frames, count) }
 
     Runtime.getRuntime().addShutdownHook(Thread {
         deck.stop()
-        engine.clearDecodedTrackSource()
+        engine.clearDecodedTrackSource(DeckId.DECK_1)
         engine.stop()
     })
 
@@ -39,7 +42,7 @@ fun main(args: Array<String>) {
     val source = AudioSource.FilePath(uri = tempFile.absolutePath, path = tempFile.absolutePath)
     check(deck.canLoad(source)) { "expected the generated WAV fixture to be decodable" }
     deck.load(source)
-    engine.useDecodedTrackSource()
+    engine.useDecodedTrackSource(DeckId.DECK_1)
     deck.play()
     println("Playing. Running for ${durationSeconds}s (with a pause/resume check partway through)...")
 
@@ -60,12 +63,12 @@ fun main(args: Array<String>) {
             pausedTested = true
             println("t=${elapsedSeconds}s: pausing for 3s to verify silence-without-drain...")
             deck.pause()
-            engine.setDecodedSourcePaused(true)
+            engine.setDecodedSourcePaused(DeckId.DECK_1, true)
             val underrunsBeforePause = engine.underrunCount()
             Thread.sleep(3_000)
             val underrunsAfterPause = engine.underrunCount()
             println("t=${elapsedSeconds}s: underruns before pause=$underrunsBeforePause after 3s paused=$underrunsAfterPause")
-            engine.setDecodedSourcePaused(false)
+            engine.setDecodedSourcePaused(DeckId.DECK_1, false)
             deck.play()
             println("t=${elapsedSeconds}s: resumed.")
         }
@@ -79,7 +82,7 @@ fun main(args: Array<String>) {
     val finalFrames = engine.currentFrame()
     val finalUnderruns = engine.underrunCount()
     deck.stop()
-    engine.clearDecodedTrackSource()
+    engine.clearDecodedTrackSource(DeckId.DECK_1)
     engine.stop()
     tempFile.delete()
     println("Decode soak stopped. Total frames=$finalFrames underrunCount=$finalUnderruns durationSeconds=$durationSeconds")

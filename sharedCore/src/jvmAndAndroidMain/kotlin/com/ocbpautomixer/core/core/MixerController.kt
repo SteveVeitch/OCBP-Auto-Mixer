@@ -34,9 +34,10 @@ import kotlinx.coroutines.withContext
  * `withContext(Dispatchers.Main) { ... }` purely because it mutated Compose `mutableStateOf` vars
  * directly.
  *
- * Only [DeckId.DECK_1] has a live [Deck] instance wired in via [decks] today (composed by
- * `MainActivity.kt`/`main.kt`) — [DeckId.DECK_2]'s [DeckState] entry in [MixerState] stays at its
- * idle default until a future story constructs a second live [Deck] and adds it to the [decks] map.
+ * Story 2.10: both [DeckId.DECK_1] and [DeckId.DECK_2] have live [Deck] instances wired in via
+ * [decks] (composed by `MainActivity.kt`/`main.kt`) — each deck's transport commands are scoped
+ * by [deckId] all the way down to the deck-scoped [AudioEnginePort] calls, so two decks can be
+ * playing simultaneously and pause/stop one without touching the other.
  */
 class MixerController(
     private val decks: Map<DeckId, Deck>,
@@ -134,15 +135,15 @@ class MixerController(
         // deck.load()/deck.play() calls interleave on the same Deck instance.
         loadJobs[deckId]?.cancel()
         loadJobs[deckId] = scope.launch {
-            audioEnginePort.clearDecodedTrackSource()
+            audioEnginePort.clearDecodedTrackSource(deckId)
             deck.load(source)
             val loadError = deck.lastError
             if (loadError != null) {
                 store.dispatch(Command.DeckMessage(deckId, loadError))
                 return@launch
             }
-            audioEnginePort.useDecodedTrackSource()
-            audioEnginePort.setDecodedSourcePaused(false)
+            audioEnginePort.useDecodedTrackSource(deckId)
+            audioEnginePort.setDecodedSourcePaused(deckId, false)
             deck.play()
             store.dispatch(Command.DeckTrackLoaded(deckId, trackId, title))
             store.dispatch(Command.DeckPlaying(deckId))
@@ -176,10 +177,10 @@ class MixerController(
         val playing = store.state.value.decks[deckId]?.transportState == DeckTransportState.PLAYING
         if (playing) {
             deck.pause()
-            audioEnginePort.setDecodedSourcePaused(true)
+            audioEnginePort.setDecodedSourcePaused(deckId, true)
             store.dispatch(Command.DeckPaused(deckId))
         } else {
-            audioEnginePort.setDecodedSourcePaused(false)
+            audioEnginePort.setDecodedSourcePaused(deckId, false)
             deck.play()
             store.dispatch(Command.DeckPlaying(deckId))
         }
@@ -197,7 +198,7 @@ class MixerController(
         cancelPhaseResumeJobs(deckId)
         scope.launch {
             deck.stop()
-            audioEnginePort.clearDecodedTrackSource()
+            audioEnginePort.clearDecodedTrackSource(deckId)
             store.dispatch(Command.DeckStopped(deckId))
         }
     }

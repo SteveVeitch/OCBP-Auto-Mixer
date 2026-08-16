@@ -59,10 +59,11 @@ private const val SwipeUpRevealThresholdPx = -120f
 private const val SwipeUpOriginBottomFraction = 0.85f
 
 /**
- * The unfolded two-deck / folded single-deck screen (Story 2.6/2.7/2.9, AC-1..AC-5, AD-19). Only
- * Deck 1's callbacks are real ([onLoadDeck1]/[onPlayPauseDeck1]/[onStopDeck1]/[onEqChangedDeck1])
- * — Deck 2's [DeckColumn] is always constructed with `isLive = false` and a no-op `onEqChanged`
- * (see [DeckColumn]'s KDoc; a live Deck 2 is a future story's job).
+ * The unfolded two-deck / folded single-deck screen (Story 2.6/2.7/2.9/2.10, AC-1..AC-5, AD-19).
+ * Both decks are fully live (Story 2.10, AC-1): Deck 1 and Deck 2 each have real callbacks —
+ * [onLoadDeck1]/[onPlayPauseDeck1]/[onStopDeck1]/[onEqChangedDeck1]/... and their Deck 2 mirrors
+ * — routing to `MixerController` for their own `DeckId`. [onSkipDeck1]/[onSkipDeck2] are
+ * honestly-documented no-ops (Story 3.6 owns real skip, same scope decision as Story 2.9 AC-4).
  *
  * Flat tonal layering only (AC-4, UX-DR5) — no `Modifier.shadow`/Material `elevation` anywhere
  * here.
@@ -82,6 +83,14 @@ fun MixerScreen(
     onTempoChangedDeck1: (Float) -> Unit,
     onSpeedBumpDeck1: (Float) -> Unit,
     onJogNudgeDeck1: (Float) -> Unit,
+    onLoadDeck2: () -> Unit,
+    onPlayPauseDeck2: () -> Unit,
+    onStopDeck2: () -> Unit,
+    onSkipDeck2: () -> Unit,
+    onEqChangedDeck2: (EqBand, Float) -> Unit,
+    onTempoChangedDeck2: (Float) -> Unit,
+    onSpeedBumpDeck2: (Float) -> Unit,
+    onJogNudgeDeck2: (Float) -> Unit,
     masterVolume: Float,
     onMasterVolumeChanged: (Float) -> Unit,
     crossfader: Float,
@@ -119,15 +128,17 @@ fun MixerScreen(
                     DeckColumn(
                         deckId = DeckId.DECK_2,
                         state = deck2,
-                        isLive = false,
-                        onLoad = {},
-                        onPlayPause = {},
-                        onStop = {},
-                        onSkip = {},
-                        onEqChanged = { _, _ -> },
-                        onTempoChanged = {},
-                        onSpeedBump = {},
-                        onJogNudge = {},
+                        // Story 2.10 (AC-1): Deck 2 is now a real live deck — real callbacks, all
+                        // routing to MixerController for DECK_2 (Skip stays a documented no-op).
+                        isLive = true,
+                        onLoad = onLoadDeck2,
+                        onPlayPause = onPlayPauseDeck2,
+                        onStop = onStopDeck2,
+                        onSkip = onSkipDeck2,
+                        onEqChanged = onEqChangedDeck2,
+                        onTempoChanged = onTempoChangedDeck2,
+                        onSpeedBump = onSpeedBumpDeck2,
+                        onJogNudge = onJogNudgeDeck2,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -146,8 +157,10 @@ fun MixerScreen(
                 }
             }
 
-            // Folded (AC-2/AC-3): always Deck 1 — the only usable deck that exists this story —
-            // filling the frame. No Load-to-Library navigation reachable while folded (AC-3's "no
+            // Folded (AC-2/AC-3, Story 2.10): always Deck 1 filling the frame. Both decks are live
+            // this story — the single-deck folded layout is a deliberate UX decision (UX-DR20's
+            // folded content list is one deck, and the folded view has no library browser), not a
+            // wiring limit. No Load-to-Library navigation reachable while folded (AC-3's "no
             // library browser"): DeckColumn's shell is view-state-agnostic (Task 2), so MixerScreen
             // itself supplies a no-op onLoad here rather than coupling DeckColumn to navigation policy.
             // Master volume is deliberately NOT rendered here - UX-DR20's folded-content list

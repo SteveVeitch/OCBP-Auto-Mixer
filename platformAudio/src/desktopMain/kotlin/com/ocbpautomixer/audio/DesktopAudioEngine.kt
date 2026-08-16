@@ -3,8 +3,10 @@ package com.ocbpautomixer.audio
 import com.ocbpautomixer.core.audio.AudioEnginePort
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.audio.SnapshotHolder
+import com.ocbpautomixer.core.core.DeckId
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.EnumMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.sound.sampled.AudioFormat
@@ -13,6 +15,10 @@ import javax.sound.sampled.DataLine
 import javax.sound.sampled.SourceDataLine
 import kotlin.math.PI
 import kotlin.math.sin
+
+/** ~3s of decode-ahead headroom at 48 kHz (Story 2.3) - comfortably outpaces steady-state playback
+ *  consumption. File-scope so the top-level [DeckSource] holder can size its own ring. */
+private const val DECODE_RING_CAPACITY_FRAMES = 48_000 * 3
 
 /**
  * A trivial stand-in for the real per-deck decode-ahead ring buffer (Story 2.1's test-tone
@@ -38,8 +44,20 @@ private class RingBufferStub {
 }
 
 /**
+ * One deck's decoded-source state (Story 2.10): its own ring buffer plus per-deck
+ * engaged/paused flags, so deck 1 and deck 2 can both be live at once and one can be
+ * paused/cleared without touching the other. [tryWrite]/[tryRead] are the same lock-free
+ * single-producer/single-consumer discipline as before, now scoped per deck.
+ */
+private class DeckSource {
+    val decodeRingBuffer = DecodeRingBuffer(capacityFrames = DECODE_RING_CAPACITY_FRAMES)
+    @Volatile var usingDecodedTrackSource = false
+    @Volatile var decodedSourcePaused = false
+}
+
+/**
  * Desktop real-time output engine (Story 2.1 build spike; Story 2.3 adds real per-deck decoded
- * playback).
+ * playback; Story 2.10 makes decoded playback per-deck so two decks mix).
  *
  * There is no OS-driven audio callback on the javax.sound.sampled path, so a
  * dedicated writer thread plays the role AD-14/AD-20 assign to "the audio
@@ -56,11 +74,12 @@ private class RingBufferStub {
  * stop-then-start sequence issued from different callers could race the prior
  * writer thread's shutdown against a new line/thread being created concurrently.
  *
- * **Active source (Story 2.3):** the render loop reads from either the Story 2.1 test-tone
- * [RingBufferStub] or the real [DecodeRingBuffer] a [com.ocbpautomixer.core.audio.Deck] feeds via
- * [pushDecodedFrames], selected by [useDecodedTrackSource]/[clearDecodedTrackSource]. Defaults to
- * the test-tone source so the existing `AudioEngineSoakActivity`/`DesktopAudioEngineSoakMain`
- * harnesses keep working unchanged.
+ * **Active sources (Story 2.10):** each deck has its own [DeckSource] selected by
+ * [useDecodedTrackSource]/[clearDecodedTrackSource]/[setDecodedSourcePaused] on that deck. The
+ * render loop mixes every engaged deck (see [mixDeckChunk]) or falls back to the Story 2.1
+ * test-tone [RingBufferStub] only while NO deck is engaged - so the existing
+ * `AudioEngineSoakActivity`/`DesktopAudioEngineSoakMain` harnesses keep working unchanged, and
+ * a second deck can come and go without disturbing a playing first deck.
  */
 class DesktopAudioEngine : AudioEnginePort {
     private val snapshotHolder = SnapshotHolder()
@@ -68,9 +87,9 @@ class DesktopAudioEngine : AudioEnginePort {
     private val underrunCounter = AtomicLong(0)
     private val running = AtomicBoolean(false)
     private val ringBufferStub = RingBufferStub()
-    private val decodeRingBuffer = DecodeRingBuffer(capacityFrames = DECODE_RING_CAPACITY_FRAMES)
-    @Volatile private var usingDecodedTrackSource = false
-    @Volatile private var decodedSourcePaused = false
+    private val deckSources = EnumMap<DeckId, DeckSource>(DeckId::class.java).also { map ->
+        DeckId.entries.forEach { map[it] = DeckSource() }
+    }
 
     private var line: SourceDataLine? = null
     private var writerThread: Thread? = null
@@ -90,7 +109,7 @@ class DesktopAudioEngine : AudioEnginePort {
             frameCounter.set(0)
             underrunCounter.set(0)
             ringBufferStub.reset()
-            decodeRingBuffer.clear()
+            deckSources.values.forEach { it.decodeRingBuffer.clear() }
 
             // Pre-fill the entire fixed buffer with silence BEFORE starting playback, so the
             // writer thread has a full runway and never races the OS mixer for the first few
@@ -147,20 +166,72 @@ class DesktopAudioEngine : AudioEnginePort {
 
     override fun underrunCount(): Long = underrunCounter.get()
 
-    override fun pushDecodedFrames(frames: FloatArray, count: Int): Int = decodeRingBuffer.tryWrite(frames, count)
+    override fun pushDecodedFrames(deckId: DeckId, frames: FloatArray, count: Int): Int =
+        deckSources.getValue(deckId).decodeRingBuffer.tryWrite(frames, count)
 
-    override fun useDecodedTrackSource() {
-        usingDecodedTrackSource = true
+    override fun useDecodedTrackSource(deckId: DeckId) {
+        deckSources.getValue(deckId).usingDecodedTrackSource = true
     }
 
-    override fun clearDecodedTrackSource() {
-        usingDecodedTrackSource = false
-        decodedSourcePaused = false
-        decodeRingBuffer.clear()
+    override fun clearDecodedTrackSource(deckId: DeckId) {
+        val source = deckSources.getValue(deckId)
+        source.usingDecodedTrackSource = false
+        source.decodedSourcePaused = false
+        source.decodeRingBuffer.clear()
     }
 
-    override fun setDecodedSourcePaused(paused: Boolean) {
-        decodedSourcePaused = paused
+    override fun setDecodedSourcePaused(deckId: DeckId, paused: Boolean) {
+        deckSources.getValue(deckId).decodedSourcePaused = paused
+    }
+
+    /** Story 2.10: true while at least one deck has its decoded source engaged - the render loop
+     *  then mixes decks instead of falling back to the Story 2.1 test tone. */
+    private fun anyDeckUsingDecodedSource(): Boolean =
+        deckSources.values.any { it.usingDecodedTrackSource }
+
+    // Story 2.10: fixed pre-allocated scratch for the second sounding deck inside mixDeckChunk.
+    // Owned by the (single) writer thread when the engine is running, and by whichever test
+    // thread calls mixDeckChunk directly otherwise - never shared concurrently.
+    private val mixScratch = FloatArray(CHUNK_FRAMES * CHANNELS)
+
+    /**
+     * Story 2.10: mixes every deck whose decoded source is engaged into [stereo] (pre-zeroed by
+     * this method). Returns true if at least one deck sounded - all-decks-paused is deliberate
+     * silence, NOT starvation, so it is never counted as an underrun. The first sounding deck
+     * reads straight into [stereo]; the second sounding deck reads into [mixScratch] and sums,
+     * with the summed mix clamped to the valid sample range (two decks can legitimately sum past
+     * +/-1.0). Any deck that reads only partial frames is silence-filled and counted as one
+     * underrun (AD-13: keep the clock advancing, never replan/hold).
+     *
+     * `internal` (not private) so desktopTest can drive the mix deterministically without an
+     * audio device - same-module test source sets share internal visibility. [numFrames] is
+     * clamped defensively to [CHUNK_FRAMES] so a stray caller can never overflow [mixScratch].
+     */
+    internal fun mixDeckChunk(stereo: FloatArray, numFrames: Int): Boolean {
+        val frames = minOf(numFrames, CHUNK_FRAMES)
+        var anySounding = false
+        var anyPartialRead = false
+        java.util.Arrays.fill(stereo, 0, frames * CHANNELS, 0f)
+        for (deckId in DeckId.entries) {
+            val source = deckSources[deckId] ?: continue
+            if (!source.usingDecodedTrackSource) continue
+            if (source.decodedSourcePaused) continue
+            val target = if (anySounding) mixScratch else stereo
+            anySounding = true
+            val framesRead = source.decodeRingBuffer.tryRead(target, frames)
+            if (framesRead < frames) {
+                java.util.Arrays.fill(target, framesRead * CHANNELS, frames * CHANNELS, 0f)
+                anyPartialRead = true
+            }
+            if (target === mixScratch) {
+                for (i in 0 until frames * CHANNELS) {
+                    val summed = stereo[i] + mixScratch[i]
+                    stereo[i] = if (summed > 1f) 1f else if (summed < -1f) -1f else summed
+                }
+            }
+        }
+        if (anyPartialRead) underrunCounter.incrementAndGet()
+        return anySounding
     }
 
     /** Opens a fixed-buffer [SourceDataLine] at 48 kHz stereo, preferring PCM_FLOAT and
@@ -247,26 +318,11 @@ class DesktopAudioEngine : AudioEnginePort {
             }
             firstIteration = false
 
-            val hasData = if (usingDecodedTrackSource) {
-                if (decodedSourcePaused) {
-                    // Task 3 (review, code review 2026-08-15): paused feeds silence WITHOUT
-                    // draining the ring buffer, so resuming continues exactly where playback
-                    // left off with zero data loss (unlike clearDecodedTrackSource's discard).
-                    for (i in 0 until CHUNK_FRAMES * CHANNELS) stereo[i] = 0f
-                    true // not an underrun - this is deliberate silence, not starvation
-                } else {
-                    val framesRead = decodeRingBuffer.tryRead(stereo, CHUNK_FRAMES)
-                    if (framesRead < CHUNK_FRAMES) {
-                        // Partial/zero read = underrun (AD-13): silence-fill the remainder, keep the
-                        // clock advancing (below), never replan/hold. Counted here (a plain
-                        // increment, not blocking); logged off this thread by the underrun
-                        // watcher below (AD-14-adjacent discipline - avoid I/O on the thread
-                        // that also owns the bounded-blocking SourceDataLine write).
-                        for (i in framesRead * CHANNELS until CHUNK_FRAMES * CHANNELS) stereo[i] = 0f
-                        underrunCounter.incrementAndGet()
-                    }
-                    framesRead > 0
-                }
+            val hasData = if (anyDeckUsingDecodedSource()) {
+                // Story 2.10: mix all engaged decks. All-decks-paused returns true (deliberate
+                // silence) so the sink does not re-zero `stereo` - which is already all zeros in
+                // that case - and never counts it as an underrun.
+                mixDeckChunk(stereo, CHUNK_FRAMES)
             } else {
                 val snapshot = snapshotHolder.current()
                 // Clamp defensively at the point of consumption: an out-of-range
@@ -314,8 +370,6 @@ class DesktopAudioEngine : AudioEnginePort {
         /** ~80ms fixed buffer (deliberately generous for a non-realtime-scheduled JVM thread). */
         const val FIXED_BUFFER_FRAMES = CHUNK_FRAMES * 8
         const val JOIN_TIMEOUT_MS = 2_000L
-        /** ~3s of decode-ahead headroom at 48 kHz (Story 2.3) - comfortably outpaces steady-state playback consumption. */
-        const val DECODE_RING_CAPACITY_FRAMES = SAMPLE_RATE * 3
         const val UNDERRUN_WATCH_INTERVAL_MS = 250L
     }
 }
