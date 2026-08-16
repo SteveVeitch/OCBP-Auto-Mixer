@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-08-16 (2-9 → done)
+last_updated: 2026-08-16 (epic-2-retrospective → done)
 project: OCBP Auto Mixer
 project_key: NOKEY
 tracking_system: file-system
@@ -67,7 +67,7 @@ development_status:
   2-7-eq-master-volume-automation-true-state: done
   2-8-tempo-speed-bump-jog-sync-indicator: done
   2-9-crossfader-progress-line-transport: done
-  epic-2-retrospective: optional
+  epic-2-retrospective: done
 
   epic-3: backlog
   3-1-harmonic-bpm-picker: backlog
@@ -97,5 +97,29 @@ action_items:
     status: open
   - epic: 1
     action: "Investigate the adb input tap gap on top-app-bar TextButtons in ocbp_fold, or formally adopt the uiautomator/screenshot fallback as the standing E2E method"
+    owner: "Amelia (Dev)"
+    status: done
+  - epic: 2
+    action: "Unify the two schema-migration mechanisms onto one path — now Prep G of the pre-Epic-3 readiness phase; resolve before Epic 4 session restore traverses the boundary"
+    owner: "Amelia (Dev)"
+    status: open
+  - epic: 2
+    action: "androidTest/Robolectric decision — revisit at Epic 3 kickoff given continuous unattended operation on the zero-automated-coverage Oboe/JNI backbone"
+    owner: "Murat (Test) / Amelia (Dev)"
+    status: open
+  - epic: 2
+    action: "Adopt checkbox discipline — no task marked [x] without recorded evidence (2.1/2.2/2.3 asserted-done pattern); kept as reviewer cross-check"
+    owner: "Amelia (Dev)"
+    status: open
+  - epic: 2
+    action: "Stand up the 7-gap readiness prep phase as stories (Prep A-G) before Story 3.1; register in sprint-status; create via bmad-create-story"
+    owner: "Amelia (Dev)"
+    status: open
+  - epic: 2
+    action: "Reframe Epic 3 stories 3.1 (BPM source), 3.2 (AD-20 frame targets), 3.3 (no-repeat/pool + commit-gating), 3.4 (gain node + envelope) to build on prep foundations"
+    owner: "Winston (Arch) + Alice (PM)"
+    status: open
+  - epic: 2
+    action: "Add adb emu fold/unfold cold-boot recovery to the standing E2E method notes (black-frame hazard from 2.6/2.9)"
     owner: "Amelia (Dev)"
     status: open
