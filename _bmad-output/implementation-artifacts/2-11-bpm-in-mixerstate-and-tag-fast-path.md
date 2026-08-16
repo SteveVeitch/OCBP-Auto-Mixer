@@ -4,7 +4,7 @@ baseline_commit: 153f98c
 
 # Story 2.11: BPM in MixerState + beat-grid tag fast-path (Prep B)
 
-Status: ready-for-dev
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -25,58 +25,58 @@ so that the sync indicator reads a real number instead of "--" and Epic 3's pick
 
 ## Tasks / Subtasks
 
-- [ ] Task 1: `sharedCore` — single BPM-downsampled-grid derivation (AC: 4, 5)
-  - [ ] `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/analysis/BeatGrid.kt` (UPDATE) — add a `companion object { fun fromBpm(bpm: Float, sampleRate: Int, startFrame: Long = 0L): BeatGrid }` carrying the exact guard + rounding semantics moved verbatim from `KotlinDetectionPort.computeBeatGrid` (`platformAudio/src/commonMain/kotlin/com/ocbpautomixer/audio/detect/KotlinDetectionPort.kt:20-27`): `if (bpm <= 0f || sampleRate <= 0) return BeatGrid(startFrame, 0L)`; `intervalFrames = kotlin.math.round((60.0 / bpm) * sampleRate).toLong()` (round, not truncate — the 2026-08-15 review fix). KDoc: this is THE single AD-10 BPM-downsampled-grid derivation, shared by the detection lane and the tag fast-path so both produce identical grids for the same BPM.
-  - [ ] `platformAudio/src/commonMain/kotlin/com/ocbpautomixer/audio/detect/KotlinDetectionPort.kt` (UPDATE) — `computeBeatGrid` delegates: `override fun computeBeatGrid(bpm, sampleRate, startFrame) = BeatGrid.fromBpm(bpm, sampleRate, startFrame)`. Behavior identical; the guard + rounding now live in exactly one place.
-  - [ ] Test — `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/analysis/BeatGridTest.kt` (CREATE): `fromBpm(128f, 48_000)` → `BeatGrid(0, 22_500)`; rounding-not-truncation case (`fromBpm(137f, 48_000)` → `intervalFrames = 21_022`, not 21_021); guard cases (`bpm <= 0f`, `sampleRate <= 0`) → `intervalFrames = 0L` with `startFrame` passthrough; `startFrame` passthrough on the happy path.
+- [x] Task 1: `sharedCore` — single BPM-downsampled-grid derivation (AC: 4, 5)
+  - [x] `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/analysis/BeatGrid.kt` (UPDATE) — add a `companion object { fun fromBpm(bpm: Float, sampleRate: Int, startFrame: Long = 0L): BeatGrid }` carrying the exact guard + rounding semantics moved verbatim from `KotlinDetectionPort.computeBeatGrid` (`platformAudio/src/commonMain/kotlin/com/ocbpautomixer/audio/detect/KotlinDetectionPort.kt:20-27`): `if (bpm <= 0f || sampleRate <= 0) return BeatGrid(startFrame, 0L)`; `intervalFrames = kotlin.math.round((60.0 / bpm) * sampleRate).toLong()` (round, not truncate — the 2026-08-15 review fix). KDoc: this is THE single AD-10 BPM-downsampled-grid derivation, shared by the detection lane and the tag fast-path so both produce identical grids for the same BPM.
+  - [x] `platformAudio/src/commonMain/kotlin/com/ocbpautomixer/audio/detect/KotlinDetectionPort.kt` (UPDATE) — `computeBeatGrid` delegates: `override fun computeBeatGrid(bpm, sampleRate, startFrame) = BeatGrid.fromBpm(bpm, sampleRate, startFrame)`. Behavior identical; the guard + rounding now live in exactly one place.
+  - [x] Test — `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/analysis/BeatGridTest.kt` (CREATE): `fromBpm(128f, 48_000)` → `BeatGrid(0, 22_500)`; rounding-not-truncation case (`fromBpm(137f, 48_000)` → `intervalFrames = 21_022`, not 21_021); guard cases (`bpm <= 0f`, `sampleRate <= 0`) → `intervalFrames = 0L` with `startFrame` passthrough; `startFrame` passthrough on the happy path.
 
-- [ ] Task 2: `sharedCore` — `DeckState` gains bpm + beatGrid (AC: 1)
-  - [ ] `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/DeckState.kt` (UPDATE) — append two defaulted fields after `totalFrames` (`:34`): `val bpm: Float? = null` and `val beatGrid: BeatGrid? = null`, with KDoc (the currently-loaded track's resolved analysis; `null` until the analysis lane resolves; cleared on load/stop/EOS). Import `com.ocbpautomixer.core.analysis.BeatGrid` — same-module `core.core` → `core.analysis` reference (precedent: `MixerController` already imports `TrackAnalysisResolver` from `core.analysis`); NOT an AD-18 crossing.
-  - [ ] Verify by inspection: every existing `DeckState(id = ...)` default-equality assertion (`MixerStateTest.kt:25,44-45`, `MixerReducerTest.kt:146,193-194,282-283`, `MixerControllerTest.kt:415-416,522-523`) still passes — new fields default to `null`.
+- [x] Task 2: `sharedCore` — `DeckState` gains bpm + beatGrid (AC: 1)
+  - [x] `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/DeckState.kt` (UPDATE) — append two defaulted fields after `totalFrames` (`:34`): `val bpm: Float? = null` and `val beatGrid: BeatGrid? = null`, with KDoc (the currently-loaded track's resolved analysis; `null` until the analysis lane resolves; cleared on load/stop/EOS). Import `com.ocbpautomixer.core.analysis.BeatGrid` — same-module `core.core` → `core.analysis` reference (precedent: `MixerController` already imports `TrackAnalysisResolver` from `core.analysis`); NOT an AD-18 crossing.
+  - [x] Verify by inspection: every existing `DeckState(id = ...)` default-equality assertion (`MixerStateTest.kt:25,44-45`, `MixerReducerTest.kt:146,193-194,282-283`, `MixerControllerTest.kt:415-416,522-523`) still passes — new fields default to `null` (confirmed: full `:sharedCore:jvmTest` green, 178 tests).
 
-- [ ] Task 3: `sharedCore` — `DeckAnalysisResolved` command (AC: 2)
-  - [ ] `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/Command.kt` (UPDATE) — add `data class DeckAnalysisResolved(val deckId: DeckId, val trackId: Long, val bpm: Float?, val beatGrid: BeatGrid?) : Command` (import `com.ocbpautomixer.core.analysis.BeatGrid`). KDoc: carries one track's resolved analysis into `DeckState`; dispatched by `MixerController` for BOTH the `Instant` and `Detected` resolution paths; the reducer no-ops it when `trackId` no longer matches the deck's loaded track (stale-analysis guard — a late completion after stop/track-switch/EOS can never write a wrong BPM). Deliberately does NOT carry `musicalKey` (see Dev Notes scope boundary).
+- [x] Task 3: `sharedCore` — `DeckAnalysisResolved` command (AC: 2)
+  - [x] `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/Command.kt` (UPDATE) — add `data class DeckAnalysisResolved(val deckId: DeckId, val trackId: Long, val bpm: Float?, val beatGrid: BeatGrid?) : Command` (import `com.ocbpautomixer.core.analysis.BeatGrid`). KDoc: carries one track's resolved analysis into `DeckState`; dispatched by `MixerController` for BOTH the `Instant` and `Detected` resolution paths; the reducer no-ops it when `trackId` no longer matches the deck's loaded track (stale-analysis guard — a late completion after stop/track-switch/EOS can never write a wrong BPM). Deliberately does NOT carry `musicalKey` (see Dev Notes scope boundary).
 
-- [ ] Task 4: `sharedCore` — reducer (AC: 1, 2)
-  - [ ] `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/MixerReducer.kt` (UPDATE) —
+- [x] Task 4: `sharedCore` — reducer (AC: 1, 2)
+  - [x] `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/MixerReducer.kt` (UPDATE) —
     - `DeckTrackLoaded` branch (`:29-33`): also reset `bpm = null, beatGrid = null` (fresh track starts analysis-less).
     - `DeckStopped` branch (`:39-44`): also clear `bpm = null, beatGrid = null`.
     - `DeckTransportSynced` EOS-clear (`:60-62`): also clear `bpm = null, beatGrid = null`.
     - New `DeckAnalysisResolved` branch: `if (deck.nowPlayingTrackId == command.trackId) deck.copy(bpm = command.bpm, beatGrid = command.beatGrid) else deck` (unconditional write when the track still matches — a `null` bpm honestly clears, mirroring `DeckAnalysisFinished`'s existing guard style).
     - `deckIdOrNull()` (`:120-136`): add `is Command.DeckAnalysisResolved -> deckId`.
 
-- [ ] Task 5: `sharedCore` — `MixerController` analysis-lane dispatch (AC: 2)
-  - [ ] `sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt` (UPDATE) — the analysis child coroutine (`:156-170`): replace the `if (resolution is NeedsDetection)` shape with an exhaustive `when (resolution)` over the four `TrackAnalysisResolver.Resolution` variants:
+- [x] Task 5: `sharedCore` — `MixerController` analysis-lane dispatch (AC: 2)
+  - [x] `sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt` (UPDATE) — the analysis child coroutine (`:156-170`): replace the `if (resolution is NeedsDetection)` shape with an exhaustive `when (resolution)` over the four `TrackAnalysisResolver.Resolution` variants:
     - `Instant` → `store.dispatch(Command.DeckAnalysisResolved(deckId, trackId, resolution.result.bpm, resolution.result.beatGrid))`.
     - `NeedsDetection` → keep the `ANALYZING_MESSAGE` dispatch and `withContext(Dispatchers.IO) { detectAndPersist }`; if the result is `Detected`, dispatch `DeckAnalysisResolved` (with `detected.result.bpm/beatGrid`) **then** the existing `DeckAnalysisFinished`; if `Failed`, dispatch only `DeckAnalysisFinished(succeeded = false)`.
     - `Detected`/`Failed` are unreachable from `resolve()` (only `Instant`/`NeedsDetection` are returned) — add `Unit` arms for exhaustive-`when` completeness with a comment.
-  - [ ] Preserve exactly: the `ANALYZING_MESSAGE`, `DeckAnalysisFinished`'s succeeded-flag semantics, and structured-child cancellation on track-switch/stop (the child's cancellation is the primary stale-dispatch defense; the reducer's `trackId` guard is the belt-and-suspenders layer that also covers EOS, which does NOT cancel the child).
+  - [x] Preserve exactly: the `ANALYZING_MESSAGE`, `DeckAnalysisFinished`'s succeeded-flag semantics, and structured-child cancellation on track-switch/stop (the child's cancellation is the primary stale-dispatch defense; the reducer's `trackId` guard is the belt-and-suspenders layer that also covers EOS, which does NOT cancel the child).
 
-- [ ] Task 6: `sharedCore` — tag fast-path grid + sidecar backfill (AC: 4, 5)
-  - [ ] `sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/analysis/TrackAnalysisResolver.kt` (UPDATE) —
+- [x] Task 6: `sharedCore` — tag fast-path grid + sidecar backfill (AC: 4, 5)
+  - [x] `sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/analysis/TrackAnalysisResolver.kt` (UPDATE) —
     - Sidecar-hit path (`:78-80`): after the current-version gate, if `cached.bpm != null && cached.beatGrid == null` (a Story-2.4 tag-fast-path row) → build `val backfilled = cached.copy(beatGrid = BeatGrid.fromBpm(cached.bpm, OUTPUT_SAMPLE_RATE))`, `runCatching { analysisRepository.saveAnalysis(trackId, backfilled) }`, return `Resolution.Instant(backfilled)`; otherwise return `Resolution.Instant(cached)` unchanged. Update the gate KDoc to document the self-heal.
     - Tag-hit path (`:91-104`): replace `beatGrid = null` with `beatGrid = BeatGrid.fromBpm(tagBpm, OUTPUT_SAMPLE_RATE)`. Update the now-wrong comment (the "a beat grid needs decoded frames" claim): AD-10's degradation path defines the grid as a pure function of BPM + sample rate — no decode needed — and `BeatGrid.fromBpm` at `OUTPUT_SAMPLE_RATE` (48 kHz, `:183`, the AD-15 anchor the analysis lane already uses) yields exactly what `Analyzer.analyze` computes for the same BPM.
-  - [ ] Do **not** touch `Analyzer.kt` or `DetectionPort.kt` signatures; do **not** bump `AnalysisResult.CURRENT_VERSION`; do **not** change `detectAndPersist` (`:115-133`).
+  - [x] Do **not** touch `Analyzer.kt` or `DetectionPort.kt` signatures; do **not** bump `AnalysisResult.CURRENT_VERSION`; do **not** change `detectAndPersist` (`:115-133`).
 
-- [ ] Task 7: `composeApp` — real sync indicator readout (AC: 3)
-  - [ ] `composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/DeckColumn.kt` (UPDATE) — `SyncIndicator` (`:137-147`): `text = state.bpm?.let { kotlin.math.round(it).toInt().toString() } ?: "--"` (round, not truncate — same `kotlin.math.round` convention the `TempoSlider` readout uses, Story 2.8's review fix); `contentDescription = "$deckLabel sync indicator, $bpmText BPM, " + if (locked) "locked" else "unlocked"` (the BPM value makes the readout machine-verifiable via uiautomator dump on-device). Lock-state color logic stays driven by `ControlId.TEMPO`.
-  - [ ] Update the component KDoc (`:127-135`): remove the "Deliberately keeps the '--' placeholder text — no field on `DeckState`/`MixerState` carries a per-track BPM number today" claim; document that `DeckState.bpm` (Story 2.11 / Prep B) feeds the readout, and keep the lock-state-proxy wording.
+- [x] Task 7: `composeApp` — real sync indicator readout (AC: 3)
+  - [x] `composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/DeckColumn.kt` (UPDATE) — `SyncIndicator` (`:137-147`): `text = state.bpm?.let { kotlin.math.round(it).toInt().toString() } ?: "--"` (round, not truncate — same `kotlin.math.round` convention the `TempoSlider` readout uses, Story 2.8's review fix); `contentDescription = "$deckLabel sync indicator, $bpmText BPM, " + if (locked) "locked" else "unlocked"` (the BPM value makes the readout machine-verifiable via uiautomator dump on-device). Lock-state color logic stays driven by `ControlId.TEMPO`.
+  - [x] Update the component KDoc (`:127-135`): remove the "Deliberately keeps the '--' placeholder text — no field on `DeckState`/`MixerState` carries a per-track BPM number today" claim; document that `DeckState.bpm` (Story 2.11 / Prep B) feeds the readout, and keep the lock-state-proxy wording.
 
-- [ ] Task 8: Tests + verification (AC: all)
-  - [ ] `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixerReducerTest.kt` (UPDATE): `DeckAnalysisResolved` writes bpm/beatGrid onto the deck; `DeckAnalysisResolved` no-ops when `trackId` ≠ the deck's `nowPlayingTrackId` (stale guard); `DeckTrackLoaded` resets a previously-set bpm/beatGrid to null; `DeckStopped` clears them; `DeckTransportSynced` EOS clears them with the now-playing identity.
-  - [ ] `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixerControllerTest.kt` (UPDATE):
+- [x] Task 8: Tests + verification (AC: all)
+  - [x] `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixerReducerTest.kt` (UPDATE): `DeckAnalysisResolved` writes bpm/beatGrid onto the deck; `DeckAnalysisResolved` no-ops when `trackId` ≠ the deck's `nowPlayingTrackId` (stale guard); `DeckTrackLoaded` resets a previously-set bpm/beatGrid to null; `DeckStopped` clears them; `DeckTransportSynced` EOS clears them with the now-playing identity.
+  - [x] `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixerControllerTest.kt` (UPDATE):
     - Add a `tagExtractor` parameter to `newController` (`:145-170`, default `FakeTagExtractor(TagReadResult.Ok(null))`). Test: a tag-sourced source (`Ok(TrackTags(bpm = 128f, musicalKey = "8A"))`) lands `DeckState.bpm == 128f` and `DeckState.beatGrid == BeatGrid.fromBpm(128f, 48_000)` after `onTrackTap` (the Instant path is no longer discarded; use the existing `waitUntil` idiom).
     - Test: the detected path lands `DeckState.bpm == 128f` and `DeckState.beatGrid == BeatGrid(0, 1000)` (the `FakeDetectionPort`'s fixed `computeBeatGrid`, `:106-107`) after `onTrackTap`.
     - Extend the existing stop test (`:227-238`) / `stop leaves the deck's state clean` (`:301-324`) to assert `bpm == null` after stop — the same cooperative-cancellation note applies: the reducer's `trackId` guard is what keeps a late stale dispatch from resurrecting a BPM.
-  - [ ] `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/analysis/TrackAnalysisResolverTest.kt` (UPDATE):
+  - [x] `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/analysis/TrackAnalysisResolverTest.kt` (UPDATE):
     - Fix the AC-1 tag-hit test's cached-result assertion (`:141-145`, currently `AnalysisResult(..., 128f, "8A", null)`) → the derived grid `BeatGrid(0, 22_500)`; also assert `resolution.result.beatGrid` is non-null with that value.
     - New: a CURRENT_VERSION sidecar row with bpm + null grid is backfilled — `resolve()` returns `Instant` with `beatGrid = BeatGrid.fromBpm(bpm, 48_000)` AND the repository row now carries the grid (assert via `loadAnalysis`).
     - New: a CURRENT_VERSION sidecar row already carrying a grid is returned unchanged (no re-derivation, no rewrite — assert `loadAnalysis` still equals the original).
     - New: a CURRENT_VERSION sidecar row with bpm null + grid null stays as-is (nothing to derive).
-    - Existing AC-4 sidecar-hit test (`:97-118`) still passes (backfill only touches the repository, never the tag or detection — `callCount` assertions hold); verify.
-  - [ ] `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/analysis/BeatGridTest.kt` (CREATE — Task 1).
-  - [ ] Full regression, both targets: `:sharedCore:jvmTest`, `:platformAudio:desktopTest`, `:platformAudio:testDebugUnitTest`, `:platformAudio:assembleDebug`, `:composeApp:assembleDebug`, `:composeApp:compileKotlinDesktop`, `:composeApp:desktopTest` — all green.
-  - [ ] Desktop manual + `ocbp_fold` on-device pass: load a tagged fixture → sync indicator shows the real BPM (uiautomator dump `content-desc` "... sync indicator, <n> BPM, ..."); load an untagged fixture → `--` while analyzing, then the detected BPM; Stop → `--`; verify no `Exception`/`FATAL`/`ANR` in logcat.
+    - Existing AC-4 sidecar-hit test (`:97-118`) still passes (backfill only touches the repository, never the tag or detection — `callCount` assertions hold); verified.
+  - [x] `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/analysis/BeatGridTest.kt` (CREATE — Task 1).
+  - [x] Full regression, both targets: `:sharedCore:jvmTest`, `:platformAudio:desktopTest`, `:platformAudio:testDebugUnitTest`, `:platformAudio:assembleDebug`, `:composeApp:assembleDebug`, `:composeApp:compileKotlinDesktop`, `:composeApp:desktopTest` — all green.
+  - [x] Desktop manual + `ocbp_fold` on-device pass: load a tagged fixture → sync indicator shows the real BPM (uiautomator dump `content-desc` "... sync indicator, <n> BPM, ..."); load an untagged fixture → `--` while analyzing, then the detected BPM; Stop → `--`; verify no `Exception`/`FATAL`/`ANR` in logcat.
 
 **Build order:** Task 1 (independent) → Task 6 (needs 1); Tasks 2 and 3 (independent) → Task 4 (needs 2 + 3); Task 5 (needs 3; independent of 1/6); Task 7 (needs 2). Tasks 5/6/7 can run in parallel. Task 8 last.
 
@@ -127,14 +127,66 @@ so that the sync indicator reads a real number instead of "--" and Epic 3's pick
 - [Source: `sharedCore/src/commonMain/sqldelight/com/ocbpautomixer/core/metadata/Analysis.sq` + `metadata/AnalysisRepository.kt` — sidecar already stores bpm/beat-grid columns; no schema change]
 - [Source: `_bmad-output/implementation-artifacts/2-4-bpm-key-on-load-tag-read-detect-write-back.md` — AC-5 single-lane discipline; `2-8-tempo-speed-bump-jog-sync-indicator.md` — AC-4 sync readout + `kotlin.math.round` convention]
 
+### Review Findings
+
+- [x] [Review][Defer] Detected-path BPM is never plausibility-gated before entering `DeckState`/the sync readout and the sidecar — `MixerController.kt:175-179` dispatches `DeckAnalysisResolved` with `detected.result.bpm` unconditionally, and `detectAndPersist` (`TrackAnalysisResolver.kt:139`) persists the raw `analyzer.analyze` result to the sidecar unconditionally. `Analyzer.analyze` accepts any positive BPM, so a nonsense positive detection (unusual/atonal audio) renders as a real BPM and is cached at `CURRENT_VERSION` forever (the tag path IS gated at `TrackAnalysisResolver.kt:106`). — deferred: fix touches Story 2.4's deliberate persistence/sidecar-gate designs, out of 2.11's scope boundary; correct placement needs its own story
+
+- [x] [Review][Patch] KDoc "The only command that ever writes [DeckState.bpm]/[DeckState.beatGrid]" is contradicted by the reducer's own resets (DeckTrackLoaded/DeckStopped/EOS also write/clear them) — reworded to "the only command that carries a *resolved* value" [Command.kt:61, DeckState.kt]
+- [x] [Review][Patch] Delegation seam untested: `KotlinDetectionPort.computeBeatGrid` (now a pure delegate to `BeatGrid.fromBpm`) has no test — added `KotlinDetectionPortTest` (commonTest) pinning the delegation on the happy path and the fail-closed guard [KotlinDetectionPort.kt]
+- [x] [Review][Patch] `BeatGrid.fromBpm`'s guard misses NaN/±Infinity — guard tightened to `!(bpm > 0f)` + NaN/Infinity test cases added [BeatGrid.kt:31]
+- [x] [Review][Patch] Sidecar backfill derives/persists a grid from an un-gated legacy bpm — backfill now gated on `isPlausibleBpm()`; hostile-legacy-row test added [TrackAnalysisResolver.kt:87-90]
+- [x] [Review][Patch] a11y: TalkBack reads "-- BPM" when no BPM is resolved — spoken readout now "no BPM resolved", visible text keeps "--" [DeckColumn.kt:147]
+- [x] [Review][Patch] `resolve()`'s method KDoc says it "only ever touches the sidecar (a local SQL read)" but the backfill path now performs a sidecar write — KDoc reworded [TrackAnalysisResolver.kt:66-70]
+
+- [x] [Review][Defer] `DeckAnalysisFinished` remains trackId-unguarded — a stale `NeedsDetection` child surviving cancellation can still clobber a newer track's status message via the `ANALYZING_MESSAGE` check [MixerController.kt:180-185] — deferred, pre-existing
+
 ## Dev Agent Record
 
 ### Agent Model Used
 
-<!-- Filled by dev-story. -->
+opencode/big-pickle (Kotlin 2.4.10, Compose Multiplatform 1.11.1, SQLDelight 2.3.2, Oboe 1.10.0, SoundTouch 2.4.1 stack)
 
 ### Debug Log References
 
+- `:sharedCore:jvmTest` — 178 tests pass (incl. new `DeckAnalysisResolved` groups, tag-sourced + detected-path `MixerControllerTest` cases, `TrackAnalysisResolverTest` backfill + derived-grid assertions, `BeatGridTest`).
+- Initial `MixerControllerTest` run: 2 `waitUntil` timeouts on the detected-path tests — root cause the paced 10s detect window (~3.5s wall-clock) exceeding the 3s default `waitUntil`; fixed with `waitUntil(timeoutMs = 10_000)`.
+- Full regression green: `:platformAudio:desktopTest`, `:platformAudio:testDebugUnitTest`, `:platformAudio:assembleDebug`, `:composeApp:assembleDebug`, `:composeApp:compileKotlinDesktop`, `:composeApp:desktopTest` — all `BUILD SUCCESSFUL`.
+- Benign build note: D8 `WARNING: Unexpected error during rewriting of Kotlin metadata for class 'TrackAnalysisResolver$Resolution$Instant'` — pre-existing class, build continues (also present on prior story builds).
+- On-device (`ocbp_fold` AVD): SQL `SELECT` of `analysis` table + uiautomator dump `content-desc="Deck 1 sync indicator, <n> BPM, unlocked"` per checklist item; `adb logcat` app-pid scan → zero `Exception`/`FATAL`/`ANR`.
+
 ### Completion Notes List
 
+1. **Task 1 — single grid derivation.** `BeatGrid.fromBpm(bpm, sampleRate, startFrame=0L)` added to `BeatGrid.kt` with the guard + rounding semantics moved verbatim from `KotlinDetectionPort.computeBeatGrid` (round, not truncate); the port now delegates to it, so the detection lane and the tag fast-path produce identical grids for the same BPM (AD-10).
+2. **Task 2 — DeckState bpm/beatGrid.** Two defaulted nullable fields appended after `totalFrames`; `null` until the analysis lane resolves; all existing default-equality assertions still pass (no AD-18 crossing — same-module `core.core` → `core.analysis` reference).
+3. **Task 3 — DeckAnalysisResolved command.** Carries bpm + beatGrid + trackId; dispatched by `MixerController` for both `Instant` and `Detected` resolution paths; reducer no-ops on a stale `trackId` (guard covers stop/track-switch/EOS). Deliberately excludes `musicalKey` (scope boundary).
+4. **Task 4 — reducer.** `DeckTrackLoaded`/`DeckStopped`/`DeckTransportSynced`(EOS) all clear bpm/beatGrid; the new `DeckAnalysisResolved` branch writes only when the track still matches; `deckIdOrNull()` extended.
+5. **Task 5 — controller dispatch.** Exhaustive `when(resolution)`: `Instant` → `DeckAnalysisResolved`; `NeedsDetection` → existing analyzing-message + `detectAndPersist`, then `DeckAnalysisResolved` + `DeckAnalysisFinished(succeeded=true)` on `Detected`, or only `DeckAnalysisFinished(succeeded=false)` on `Failed`; `Detected`/`Failed` `Unit` arms for exhaustive completeness (unreachable from `resolve()`). Structured-child cancellation preserved as the primary stale-defense; reducer guard is the belt-and-suspenders layer.
+6. **Task 6 — tag fast-path grid + sidecar backfill.** Tag-hit path now derives `beatGrid = BeatGrid.fromBpm(tagBpm, OUTPUT_SAMPLE_RATE)` (48 kHz — the AD-15 anchor the analysis lane already uses); the sidecar-hit path self-heals CURRENT_VERSION rows that have bpm but a null grid (a Story-2.4 tag-fast-path row) by backfilling the derived grid and persisting it. `Analyzer`/`DetectionPort` signatures untouched; no `CURRENT_VERSION` bump; `detectAndPersist` unchanged.
+7. **Task 7 — sync readout.** `SyncIndicator` now renders `round(bpm)` (or `--`); `content-desc` includes the value so on-device verification is machine-checkable; KDoc updated (old "placeholder only" claim removed).
+8. **Task 8 — tests + verification.** All unit tests added/updated and green; 7-target regression green. Desktop manual + on-device pass on `ocbp_fold` AVD completed with evidence:
+   - **AC-5 backfill live:** loading `long-fixture.wav` from its legacy sidecar row (bpm 200.0, key 8A, grid null) → sync indicator `200 BPM` immediately; sidecar row updated to grid `(0, 14400)` (= 60/200×48000) with no version bump.
+   - **Tag fast-path (fixture):** after deleting track 7's sidecar row, reload → `200 BPM` instantly (46-byte `id3` chunk at end of long-fixture.wav read) → new sidecar row `7|1|200.0|8A|0|14400` with the derived grid.
+   - **Tag fast-path (real MP3):** after deleting track 11's sidecar row, reloading `1. TURNO - UAV ONLINE (BONUS LEVELS).mp3` → `122 BPM` instantly with no "Detecting" message → new sidecar row `11|1|122.0|7B|0|23607` (grid = round(60/122×48000) = 23607). The device file itself was pulled and parsed: it carries an ID3v2.2 tag with frames `TBP`="122" and `TKE`="7B" — direct proof the app wrote BPM+key back into the real MP3 after detection.
+   - **Untagged → detected BPM:** loading the untagged Turno MP3 → `-- BPM` + "Detecting BPM/key." at `0:05 / 2:33` → `122 BPM` by `0:22 / 2:33`; sidecar row `11|1|122.44898223877|7B|0|23520` (raw detected value). `Test Tone` (1s WAV) caught the `--`-while-analyzing window but never completes detection — the known Story-2.4 short-fixture limitation; the real MP3 supplied the clean detected-BPM proof.
+   - **Stop → `--`** reconfirmed three times.
+   - **logcat:** app-pid scan across the whole session — zero `Exception`/`FATAL`/`ANR`.
+   - Note: the 8 Turno MP3s + detect-fixture.wav were also added to the emulator library at the user's request (re-ingest via SAF re-pick; 16 tracks indexed) — a follow-on exercise, not part of Story 2.11's ACs, and it exercised the ingest path with real content.
+
 ### File List
+
+- `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/analysis/BeatGrid.kt` — CHANGED — `BeatGrid.fromBpm(bpm, sampleRate, startFrame)` companion (single AD-10 grid derivation).
+- `platformAudio/src/commonMain/kotlin/com/ocbpautomixer/audio/detect/KotlinDetectionPort.kt` — CHANGED — `computeBeatGrid` delegates to `BeatGrid.fromBpm`.
+- `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/DeckState.kt` — CHANGED — `bpm: Float?`, `beatGrid: BeatGrid?` fields.
+- `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/Command.kt` — CHANGED — `DeckAnalysisResolved(deckId, trackId, bpm, beatGrid)` command.
+- `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/MixerReducer.kt` — CHANGED — bpm/beatGrid resets on load/stop/EOS; `DeckAnalysisResolved` branch with stale-trackId guard; `deckIdOrNull` case.
+- `sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt` — CHANGED — exhaustive resolution `when`; `Instant`/`Detected` dispatch `DeckAnalysisResolved`.
+- `sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/analysis/TrackAnalysisResolver.kt` — CHANGED — tag-hit path derives grid at `OUTPUT_SAMPLE_RATE`; sidecar-hit path backfills null grids for CURRENT_VERSION rows (self-heal, no bump).
+- `composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/DeckColumn.kt` — CHANGED — `SyncIndicator` renders `round(bpm)`; content-desc carries the value.
+- `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/analysis/BeatGridTest.kt` — CREATED — Task 1 grid tests.
+- `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixerReducerTest.kt` — CHANGED — `DeckAnalysisResolved` + reset test groups.
+- `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixerControllerTest.kt` — CHANGED — `tagExtractor` param; tag-sourced + detected-path BPM/grid tests; stop-clear assertion.
+- `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/analysis/TrackAnalysisResolverTest.kt` — CHANGED — derived-grid assertions; backfill/unchanged/as-is sidecar tests.
+
+## Change Log
+
+- 2026-08-16 — Dev (opencode/big-pickle): Story 2.11 implemented and verified. All 8 tasks complete; 178 jvmTests + 7 build/test targets green; on-device `ocbp_fold` pass proves AC-1 (bpm/grid in DeckState), AC-2 (both lanes dispatch into state), AC-3 (sync readout shows real BPM / `--`), AC-4 (tag fast-path derives grid, real-MP3 proof), AC-5 (sidecar self-heal backfill without version bump). Status → review.

@@ -17,12 +17,9 @@ class KotlinDetectionPort : DetectionPort {
     override fun detectKey(samples: FloatArray, sampleRate: Int): String? =
         KeyDetector.detectKey(samples, sampleRate)
 
-    override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid {
-        if (bpm <= 0f || sampleRate <= 0) return BeatGrid(startFrame = startFrame, intervalFrames = 0L)
-        // Round rather than truncate (review, code review 2026-08-15): truncation biases every
-        // beat interval slightly short in the same direction, compounding into measurable grid
-        // drift over a multi-minute track.
-        val intervalFrames = kotlin.math.round((60.0 / bpm) * sampleRate).toLong()
-        return BeatGrid(startFrame = startFrame, intervalFrames = intervalFrames)
-    }
+    // Story 2.11 (Prep B): delegates to BeatGrid.fromBpm — THE single AD-10 derivation, shared with
+    // TrackAnalysisResolver's tag fast-path so detection- and tag-sourced grids are byte-identical
+    // for the same BPM. The guard + rounding live in exactly one place now.
+    override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
+        BeatGrid.fromBpm(bpm, sampleRate, startFrame)
 }

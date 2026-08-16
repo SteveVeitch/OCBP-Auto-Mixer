@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-08-16 (2-11 ready-for-dev)
+last_updated: 2026-08-16 (2-13 done)
 project: OCBP Auto Mixer
 project_key: NOKEY
 tracking_system: file-system
@@ -73,9 +73,9 @@ development_status:
   # (Prep A-G) closing the readiness gaps before Story 3.1 starts. Extends Epic 2 (stays
   # in-progress until the prep phase is done).
   2-10-live-second-deck-and-config-survival: done
-  2-11-bpm-in-mixerstate-and-tag-fast-path: ready-for-dev
-  2-12-playability-fail-fast-gate: backlog
-  2-13-ad20-frame-position-targets: backlog
+  2-11-bpm-in-mixerstate-and-tag-fast-path: done
+  2-12-playability-fail-fast-gate: done
+  2-13-ad20-frame-position-targets: done
   2-14-norepeat-pool-and-commit-gating: backlog
   2-15-tempo-audio-consumer-spike: backlog
   2-16-schema-migration-unification: backlog

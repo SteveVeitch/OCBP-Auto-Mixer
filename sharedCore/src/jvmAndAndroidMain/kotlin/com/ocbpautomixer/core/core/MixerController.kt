@@ -155,17 +155,42 @@ class MixerController(
             // track automatically, with no separate analysis-job map needed.
             launch {
                 val resolution = trackAnalysisResolver.resolve(trackId, source)
-                if (resolution is TrackAnalysisResolver.Resolution.NeedsDetection) {
-                    store.dispatch(Command.DeckMessage(deckId, Command.ANALYZING_MESSAGE))
-                    val detected = withContext(Dispatchers.IO) {
-                        trackAnalysisResolver.detectAndPersist(trackId, source)
+                // Story 2.11 (Prep B): exhaustive `when` over all four Resolution variants — the
+                // `Instant` result (sidecar or tag hit) is no longer silently discarded; it now
+                // lands the resolved BPM/grid on the deck via DeckAnalysisResolved. The reducer's
+                // trackId guard is the belt-and-suspenders stale-dispatch defense on top of this
+                // child's structured cancellation.
+                when (resolution) {
+                    is TrackAnalysisResolver.Resolution.Instant -> {
+                        store.dispatch(
+                            Command.DeckAnalysisResolved(deckId, trackId, resolution.result.bpm, resolution.result.beatGrid),
+                        )
                     }
-                    store.dispatch(
-                        Command.DeckAnalysisFinished(
-                            deckId = deckId,
-                            succeeded = detected !is TrackAnalysisResolver.Resolution.Failed,
-                        ),
-                    )
+
+                    is TrackAnalysisResolver.Resolution.NeedsDetection -> {
+                        store.dispatch(Command.DeckMessage(deckId, Command.ANALYZING_MESSAGE))
+                        val detected = withContext(Dispatchers.IO) {
+                            trackAnalysisResolver.detectAndPersist(trackId, source)
+                        }
+                        if (detected is TrackAnalysisResolver.Resolution.Detected) {
+                            store.dispatch(
+                                Command.DeckAnalysisResolved(deckId, trackId, detected.result.bpm, detected.result.beatGrid),
+                            )
+                        }
+                        store.dispatch(
+                            Command.DeckAnalysisFinished(
+                                deckId = deckId,
+                                succeeded = detected !is TrackAnalysisResolver.Resolution.Failed,
+                            ),
+                        )
+                    }
+
+                    // Unreachable from resolve() — it only ever returns Instant or NeedsDetection;
+                    // Detected/Failed are the detectAndPersist lane's results. Arms kept for
+                    // exhaustive-`when` completeness.
+                    is TrackAnalysisResolver.Resolution.Detected,
+                    is TrackAnalysisResolver.Resolution.Failed,
+                    -> Unit
                 }
             }
         }

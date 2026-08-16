@@ -135,4 +135,96 @@ class DesktopAudioEngineTest {
         assertEquals(listOf(0f, 0f, 0f, 0f), out.toList())
         assertEquals(0L, engine.underrunCount(), "all-paused is deliberate silence, never starvation")
     }
+
+    // --- Story 2.13 (Prep D, AD-20): true render-side audible position ---
+
+    @Test
+    fun `audiblePositionFrames defaults to 0 for a deck that was never engaged or loaded`() {
+        val engine = DesktopAudioEngine()
+        assertEquals(0L, engine.audiblePositionFrames(DeckId.DECK_1))
+        assertEquals(0L, engine.audiblePositionFrames(DeckId.DECK_2))
+    }
+
+    @Test
+    fun `audiblePositionFrames advances by exactly the frames read on a full read`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushStereo(engine, DeckId.DECK_1, 0.1f, 0.1f, 0.2f, 0.2f, 0.3f, 0.3f)
+
+        assertEquals(0L, engine.audiblePositionFrames(DeckId.DECK_1), "nothing consumed yet")
+
+        val out = FloatArray(4)
+        assertTrue(engine.mixDeckChunk(out, 2))
+        assertEquals(2L, engine.audiblePositionFrames(DeckId.DECK_1), "a full 2-frame read must advance by exactly 2")
+
+        val out2 = FloatArray(2)
+        assertTrue(engine.mixDeckChunk(out2, 1))
+        assertEquals(3L, engine.audiblePositionFrames(DeckId.DECK_1), "cumulative across multiple mix cycles")
+    }
+
+    @Test
+    fun `a partial read (underrun) advances audiblePositionFrames by only the frames genuinely read`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushStereo(engine, DeckId.DECK_1, 0.5f, 0.5f) // only 1 frame available
+
+        val out = FloatArray(4) // requests 2 frames - the ring only has 1
+        assertTrue(engine.mixDeckChunk(out, 2))
+        assertEquals(1L, engine.underrunCount())
+        assertEquals(
+            1L,
+            engine.audiblePositionFrames(DeckId.DECK_1),
+            "underrun-honest: the missing frame's silence must never count as consumed audio",
+        )
+    }
+
+    @Test
+    fun `a paused deck's audiblePositionFrames does not advance, and resumes advancing from the same value`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushStereo(engine, DeckId.DECK_1, 0.1f, 0.1f, 0.2f, 0.2f, 0.3f, 0.3f, 0.4f, 0.4f)
+
+        val out = FloatArray(4)
+        assertTrue(engine.mixDeckChunk(out, 2))
+        assertEquals(2L, engine.audiblePositionFrames(DeckId.DECK_1))
+
+        engine.setDecodedSourcePaused(DeckId.DECK_1, true)
+        val pausedOut = FloatArray(4)
+        assertEquals(false, engine.mixDeckChunk(pausedOut, 2), "a paused deck contributes nothing")
+        assertEquals(2L, engine.audiblePositionFrames(DeckId.DECK_1), "paused must freeze the position, not advance it")
+
+        engine.setDecodedSourcePaused(DeckId.DECK_1, false)
+        val resumedOut = FloatArray(4)
+        assertTrue(engine.mixDeckChunk(resumedOut, 2))
+        assertEquals(4L, engine.audiblePositionFrames(DeckId.DECK_1), "resume continues advancing from the same value")
+    }
+
+    @Test
+    fun `clearDecodedTrackSource resets audiblePositionFrames to 0`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushStereo(engine, DeckId.DECK_1, 0.1f, 0.1f, 0.2f, 0.2f)
+
+        val out = FloatArray(4)
+        assertTrue(engine.mixDeckChunk(out, 2))
+        assertEquals(2L, engine.audiblePositionFrames(DeckId.DECK_1))
+
+        engine.clearDecodedTrackSource(DeckId.DECK_1)
+        assertEquals(0L, engine.audiblePositionFrames(DeckId.DECK_1), "a cleared deck must never carry over a stale position")
+    }
+
+    @Test
+    fun `two decks mixing simultaneously track their own audiblePositionFrames independently`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        engine.useDecodedTrackSource(DeckId.DECK_2)
+        pushStereo(engine, DeckId.DECK_1, 0.1f, 0.1f, 0.2f, 0.2f)
+        pushStereo(engine, DeckId.DECK_2, 0.5f, 0.5f) // deck 2 only has 1 frame - will underrun on the 2-frame mix
+
+        val out = FloatArray(4)
+        assertTrue(engine.mixDeckChunk(out, 2))
+
+        assertEquals(2L, engine.audiblePositionFrames(DeckId.DECK_1), "deck 1 had a full 2-frame read")
+        assertEquals(1L, engine.audiblePositionFrames(DeckId.DECK_2), "deck 2's partial read must not be inflated by deck 1's activity")
+    }
 }

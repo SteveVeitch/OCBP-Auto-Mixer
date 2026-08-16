@@ -30,6 +30,10 @@ object MixerReducer {
                 nowPlayingTrackId = command.trackId,
                 nowPlayingTitle = command.title,
                 statusMessage = "",
+                // Story 2.11 (Prep B): a fresh track starts analysis-less — a previous track's
+                // resolved BPM/grid must never leak onto the newly-loaded one.
+                bpm = null,
+                beatGrid = null,
             )
 
             is Command.DeckPlaying -> deck.copy(transportState = DeckTransportState.PLAYING)
@@ -41,6 +45,8 @@ object MixerReducer {
                 nowPlayingTrackId = null,
                 nowPlayingTitle = null,
                 statusMessage = "",
+                bpm = null,
+                beatGrid = null,
             )
 
             is Command.DeckMessage -> deck.copy(statusMessage = command.message)
@@ -58,7 +64,14 @@ object MixerReducer {
                     totalFrames = command.totalFrames,
                 )
                 if (command.isAtEndOfStream && next.nowPlayingTrackId != null) {
-                    next = next.copy(nowPlayingTrackId = null, nowPlayingTitle = null)
+                    next = next.copy(
+                        nowPlayingTrackId = null,
+                        nowPlayingTitle = null,
+                        // Story 2.11 (Prep B): natural end-of-stream also clears the resolved
+                        // BPM/grid — the deck no longer carries any track.
+                        bpm = null,
+                        beatGrid = null,
+                    )
                 }
                 if (command.lastError != null) {
                     next = next.copy(statusMessage = command.lastError)
@@ -74,6 +87,21 @@ object MixerReducer {
                     deck.copy(
                         statusMessage = if (command.succeeded) "" else Command.ANALYSIS_FAILED_MESSAGE,
                     )
+                } else {
+                    deck
+                }
+            }
+
+            is Command.DeckAnalysisResolved -> {
+                // Story 2.11 (Prep B) stale guard: only writes when the command's trackId is still
+                // the deck's loaded track — a late arrival after track-switch/stop (cooperative
+                // cancellation can't interrupt a blocking detectAndPersist mid-decode) or natural
+                // end-of-stream (which does NOT cancel the analysis child at all) must never write
+                // a BPM/grid onto a deck carrying no track or a different one. A matching trackId
+                // writes unconditionally — a null bpm/beatGrid honestly clears (a track whose
+                // analysis genuinely returned no BPM leaves them null, AC-1).
+                if (deck.nowPlayingTrackId == command.trackId) {
+                    deck.copy(bpm = command.bpm, beatGrid = command.beatGrid)
                 } else {
                     deck
                 }
@@ -125,6 +153,7 @@ object MixerReducer {
         is Command.DeckMessage -> deckId
         is Command.DeckTransportSynced -> deckId
         is Command.DeckAnalysisFinished -> deckId
+        is Command.DeckAnalysisResolved -> deckId
         is Command.DeckEqChanged -> deckId
         is Command.EqAutomationResumed -> deckId
         is Command.MasterVolumeChanged -> null

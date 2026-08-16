@@ -53,6 +53,18 @@ private class DeckSource {
     val decodeRingBuffer = DecodeRingBuffer(capacityFrames = DECODE_RING_CAPACITY_FRAMES)
     @Volatile var usingDecodedTrackSource = false
     @Volatile var decodedSourcePaused = false
+
+    /**
+     * Story 2.13 (Prep D, AD-20): true render-side audible position — frames actually read out
+     * of [decodeRingBuffer] by [DesktopAudioEngine.mixDeckChunk] for real output, in 48 kHz
+     * frames. Distinct from `Deck.positionFrames` (a decode-ahead proxy advanced at ring-*write*
+     * time, running measurably ahead of this value by up to the ring's ~3s capacity) and from
+     * [DesktopAudioEngine.currentFrame] (a single global engine-uptime counter, not per-deck).
+     * Advanced ONLY inside [DesktopAudioEngine.mixDeckChunk] (the writer thread), by exactly the
+     * frames genuinely read — a partial/underrun read advances this by the short-read count only,
+     * never the full chunk size (underrun-honest: real silence is not simulated track progress).
+     */
+    val audibleFramesConsumed = AtomicLong(0)
 }
 
 /**
@@ -109,7 +121,15 @@ class DesktopAudioEngine : AudioEnginePort {
             frameCounter.set(0)
             underrunCounter.set(0)
             ringBufferStub.reset()
-            deckSources.values.forEach { it.decodeRingBuffer.clear() }
+            deckSources.values.forEach {
+                it.decodeRingBuffer.clear()
+                // Review, code review 2026-08-16: a full engine stop/restart must reset every
+                // deck's audible position too, matching Android's OboeEngine::stop() (which
+                // resets mAudibleFramesConsumed alongside its own ring clear) - without this a
+                // stale value could survive a restart with no intervening clearDecodedTrackSource
+                // call, a platform-parity gap the code review caught.
+                it.audibleFramesConsumed.set(0)
+            }
 
             // Pre-fill the entire fixed buffer with silence BEFORE starting playback, so the
             // writer thread has a full runway and never races the OS mixer for the first few
@@ -166,6 +186,10 @@ class DesktopAudioEngine : AudioEnginePort {
 
     override fun underrunCount(): Long = underrunCounter.get()
 
+    /** Story 2.13 (Prep D, AD-20): see [DeckSource.audibleFramesConsumed]'s own KDoc for the
+     *  exact semantics this getter exposes through the port. */
+    override fun audiblePositionFrames(deckId: DeckId): Long = deckSources.getValue(deckId).audibleFramesConsumed.get()
+
     override fun pushDecodedFrames(deckId: DeckId, frames: FloatArray, count: Int): Int =
         deckSources.getValue(deckId).decodeRingBuffer.tryWrite(frames, count)
 
@@ -178,6 +202,9 @@ class DesktopAudioEngine : AudioEnginePort {
         source.usingDecodedTrackSource = false
         source.decodedSourcePaused = false
         source.decodeRingBuffer.clear()
+        // Story 2.13: a fresh load (or an explicit clear) must never carry over a stale audible
+        // position from whatever track this deck previously played.
+        source.audibleFramesConsumed.set(0)
     }
 
     override fun setDecodedSourcePaused(deckId: DeckId, paused: Boolean) {
@@ -219,6 +246,10 @@ class DesktopAudioEngine : AudioEnginePort {
             val target = if (anySounding) mixScratch else stereo
             anySounding = true
             val framesRead = source.decodeRingBuffer.tryRead(target, frames)
+            // Story 2.13 (Prep D, AD-20): the ONLY place this deck's audible position advances -
+            // by framesRead (frames genuinely consumed), never by `frames` (the requested chunk
+            // size), so a partial/underrun read never claims audio that was not really there.
+            source.audibleFramesConsumed.addAndGet(framesRead.toLong())
             if (framesRead < frames) {
                 java.util.Arrays.fill(target, framesRead * CHANNELS, frames * CHANNELS, 0f)
                 anyPartialRead = true

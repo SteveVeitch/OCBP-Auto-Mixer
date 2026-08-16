@@ -1,5 +1,6 @@
 package com.ocbpautomixer.core.core
 
+import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.audio.DeckTransportState
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -138,6 +139,73 @@ class MixerReducerTest {
 
         val finished = MixerReducer.reduce(state, Command.DeckAnalysisFinished(DeckId.DECK_1, succeeded = true))
         assertEquals("Playback stopped.", finished.decks.getValue(DeckId.DECK_1).statusMessage, "must not clobber an unrelated message change")
+    }
+
+    @Test
+    fun `DeckAnalysisResolved writes bpm and beatGrid onto the deck when the track still matches`() {
+        val loaded = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, trackId = 42L, title = "T"))
+        val grid = BeatGrid(startFrame = 0L, intervalFrames = 22_500L)
+        val resolved = MixerReducer.reduce(loaded, Command.DeckAnalysisResolved(DeckId.DECK_1, trackId = 42L, bpm = 128f, beatGrid = grid))
+        val deck = resolved.decks.getValue(DeckId.DECK_1)
+        assertEquals(128f, deck.bpm)
+        assertEquals(grid, deck.beatGrid)
+    }
+
+    @Test
+    fun `DeckAnalysisResolved with a null bpm and grid honestly clears the deck's resolved analysis`() {
+        val loaded = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, trackId = 42L, title = "T"))
+        val withBpm = MixerReducer.reduce(loaded, Command.DeckAnalysisResolved(DeckId.DECK_1, 42L, 128f, BeatGrid(0L, 22_500L)))
+        assertEquals(128f, withBpm.decks.getValue(DeckId.DECK_1).bpm)
+
+        val cleared = MixerReducer.reduce(withBpm, Command.DeckAnalysisResolved(DeckId.DECK_1, 42L, null, null))
+        assertEquals(null, cleared.decks.getValue(DeckId.DECK_1).bpm)
+        assertEquals(null, cleared.decks.getValue(DeckId.DECK_1).beatGrid)
+    }
+
+    @Test
+    fun `DeckAnalysisResolved for a track that is no longer loaded is a no-op (stale guard)`() {
+        val loaded = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, trackId = 42L, title = "T"))
+        val stale = MixerReducer.reduce(loaded, Command.DeckAnalysisResolved(DeckId.DECK_1, trackId = 999L, bpm = 128f, beatGrid = BeatGrid(0L, 22_500L)))
+        val deck = stale.decks.getValue(DeckId.DECK_1)
+        assertEquals(null, deck.bpm, "a stale result for a different track must never write a BPM")
+        assertEquals(null, deck.beatGrid)
+        assertEquals(42L, deck.nowPlayingTrackId, "the loaded track must be untouched")
+    }
+
+    @Test
+    fun `DeckTrackLoaded resets a previously resolved bpm and beatGrid to null`() {
+        var state = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, 42L, "T"))
+        state = MixerReducer.reduce(state, Command.DeckAnalysisResolved(DeckId.DECK_1, 42L, 128f, BeatGrid(0L, 22_500L)))
+        assertEquals(128f, state.decks.getValue(DeckId.DECK_1).bpm)
+
+        state = MixerReducer.reduce(state, Command.DeckTrackLoaded(DeckId.DECK_1, 43L, "T2"))
+        val deck = state.decks.getValue(DeckId.DECK_1)
+        assertEquals(null, deck.bpm, "a fresh track starts analysis-less")
+        assertEquals(null, deck.beatGrid)
+    }
+
+    @Test
+    fun `DeckStopped clears bpm and beatGrid`() {
+        var state = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, 42L, "T"))
+        state = MixerReducer.reduce(state, Command.DeckAnalysisResolved(DeckId.DECK_1, 42L, 128f, BeatGrid(0L, 22_500L)))
+        val stopped = MixerReducer.reduce(state, Command.DeckStopped(DeckId.DECK_1))
+        val deck = stopped.decks.getValue(DeckId.DECK_1)
+        assertEquals(null, deck.bpm)
+        assertEquals(null, deck.beatGrid)
+    }
+
+    @Test
+    fun `DeckTransportSynced at end-of-stream clears bpm and beatGrid alongside the now-playing identity`() {
+        var state = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, 42L, "T"))
+        state = MixerReducer.reduce(state, Command.DeckAnalysisResolved(DeckId.DECK_1, 42L, 128f, BeatGrid(0L, 22_500L)))
+        val synced = MixerReducer.reduce(
+            state,
+            Command.DeckTransportSynced(DeckId.DECK_1, DeckTransportState.STOPPED, lastError = null, isAtEndOfStream = true),
+        )
+        val deck = synced.decks.getValue(DeckId.DECK_1)
+        assertEquals(null, deck.nowPlayingTrackId)
+        assertEquals(null, deck.bpm, "end-of-stream must clear the resolved BPM")
+        assertEquals(null, deck.beatGrid)
     }
 
     @Test

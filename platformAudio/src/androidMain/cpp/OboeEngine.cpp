@@ -186,6 +186,7 @@ void OboeEngine::stop() {
     for (int32_t deck = 0; deck < kMaxDecks; ++deck) {
         mDecodeRingBuffers[static_cast<size_t>(deck)].clear();
         mDecodedSourcePaused[static_cast<size_t>(deck)].store(false, std::memory_order_relaxed);
+        mAudibleFramesConsumed[static_cast<size_t>(deck)].store(0, std::memory_order_relaxed);
     }
 }
 
@@ -210,6 +211,9 @@ void OboeEngine::clearDecodedTrackSource(int32_t deckIndex) {
     mUsingDecodedTrackSource[deck].store(false, std::memory_order_relaxed);
     mDecodedSourcePaused[deck].store(false, std::memory_order_relaxed);
     mDecodeRingBuffers[deck].clear();
+    // Story 2.13: a fresh load (or an explicit clear) must never carry over a stale audible
+    // position from whatever track this deck previously played.
+    mAudibleFramesConsumed[deck].store(0, std::memory_order_relaxed);
 }
 
 void OboeEngine::setDecodedSourcePaused(int32_t deckIndex, bool paused) {
@@ -218,6 +222,10 @@ void OboeEngine::setDecodedSourcePaused(int32_t deckIndex, bool paused) {
 
 int64_t OboeEngine::frameCount() const {
     return mFrameCount.load(std::memory_order_relaxed);
+}
+
+int64_t OboeEngine::audiblePositionFrames(int32_t deckIndex) const {
+    return mAudibleFramesConsumed[static_cast<size_t>(clampedDeckIndex(deckIndex))].load(std::memory_order_relaxed);
 }
 
 int64_t OboeEngine::underrunCount() const {
@@ -289,6 +297,10 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
             float *target = anySounding ? scratch : stereo;
             anySounding = true;
             const int32_t framesRead = mDecodeRingBuffers[static_cast<size_t>(deck)].tryRead(target, framesThisCallback);
+            // Story 2.13 (Prep D, AD-20): the ONLY place this deck's audible position advances -
+            // by framesRead (frames genuinely consumed), never framesThisCallback, so a
+            // partial/underrun read never claims audio that was not really there.
+            mAudibleFramesConsumed[static_cast<size_t>(deck)].fetch_add(framesRead, std::memory_order_relaxed);
             if (framesRead < framesThisCallback) {
                 // Underrun policy (AD-13) for THIS deck: silence-fill the remainder, keep the
                 // clock advancing (below), count it off the hot path (a relaxed atomic increment

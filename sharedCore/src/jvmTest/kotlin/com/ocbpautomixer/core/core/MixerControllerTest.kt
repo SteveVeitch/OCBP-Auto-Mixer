@@ -17,6 +17,7 @@ import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.TagExtractor
 import com.ocbpautomixer.core.metadata.TagReadResult
 import com.ocbpautomixer.core.metadata.TagWriter
+import com.ocbpautomixer.core.metadata.TrackTags
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -68,6 +69,10 @@ private class FakeAudioEnginePort : AudioEnginePort {
     override fun publish(snapshot: RenderSnapshot) = Unit
     override fun currentFrame(): Long = 0L
     override fun underrunCount(): Long = 0L
+    // Story 2.13: no jvmTest in this file exercises audible-position tracking - a fixed 0L is
+    // sufficient (mirrors currentFrame()'s existing fake shape); real per-deck consumption is
+    // proven at the platformAudio layer (DesktopAudioEngineTest), not here.
+    override fun audiblePositionFrames(deckId: DeckId): Long = 0L
     override fun pushDecodedFrames(deckId: DeckId, frames: FloatArray, count: Int): Int {
         calls.add("pushDecodedFrames($deckId)")
         return count
@@ -149,6 +154,7 @@ class MixerControllerTest {
         tagWriter: FakeTagWriter = FakeTagWriter(),
         database: AppDatabase = inMemoryDatabase(),
         automationResumeDelayMs: Long = 3_000L,
+        tagExtractor: TagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
     ): Triple<MixerController, Deck, FakeTagWriter> {
         val decodePort = FakeDecodePort(totalFrames = totalFrames)
         val deck = Deck(decodePort) { _, count -> count }
@@ -157,7 +163,7 @@ class MixerControllerTest {
             decodePort = decodePort,
             analyzer = Analyzer(FakeDetectionPort(bpm, key)),
             analysisRepository = AnalysisRepository(database),
-            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagExtractor = tagExtractor,
             tagWriter = tagWriter,
         )
         val controller = MixerController(
@@ -224,10 +230,14 @@ class MixerControllerTest {
     }
 
     @Test
-    fun `stop clears the deck's now-playing identity and transport state`() {
+    fun `stop clears the deck's now-playing identity, transport state, and resolved BPM`() {
         val (controller, _, _) = newController()
         controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
         waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
+        // Story 2.11: wait for the analysis lane to land a real BPM first, so the assertion below
+        // proves stop actually clears a previously-resolved value (not just a never-set one). The
+        // detected path decodes a paced 10s window (~3.5s wall-clock) — hence the generous timeout.
+        waitUntil(timeoutMs = 10_000) { controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
 
         controller.onStop(DeckId.DECK_1)
 
@@ -235,6 +245,38 @@ class MixerControllerTest {
         val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
         assertEquals(null, deck.nowPlayingTrackId)
         assertEquals(null, deck.nowPlayingTitle)
+        assertEquals(null, deck.bpm, "Story 2.11: stop must clear the resolved BPM")
+        assertEquals(null, deck.beatGrid, "Story 2.11: stop must clear the resolved beat grid")
+    }
+
+    @Test
+    fun `Story 2_11 - a tag-sourced track lands its BPM and derived grid on DeckState (the Instant path is no longer discarded)`() {
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 128f, musicalKey = "8A")))
+        val (controller, _, _) = newController(tagExtractor = tagExtractor)
+
+        controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "Track One", source = source("a"))
+
+        waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
+        val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals(128f, deck.bpm)
+        // The tag fast-path derives the grid through the single shared derivation at the analysis
+        // lane's 48 kHz anchor — BeatGrid.fromBpm(128f, 48_000) = interval 22_500.
+        assertEquals(BeatGrid.fromBpm(bpm = 128f, sampleRate = 48_000), deck.beatGrid)
+    }
+
+    @Test
+    fun `Story 2_11 - a detected track lands its BPM and grid on DeckState after the analysis lane completes`() {
+        val (controller, _, _) = newController()
+
+        controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "Track One", source = source("a"))
+
+        // The detected path decodes a paced 10s analysis window (~3.5s wall-clock) — generous timeout.
+        waitUntil(timeoutMs = 10_000) { controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
+        val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals(128f, deck.bpm)
+        // Analyzer.analyze asks the detection port for the grid; the FakeDetectionPort's fixed
+        // computeBeatGrid returns BeatGrid(startFrame, 1000L) with the default startFrame 0.
+        assertEquals(BeatGrid(startFrame = 0L, intervalFrames = 1000L), deck.beatGrid)
     }
 
     @Test
@@ -321,6 +363,10 @@ class MixerControllerTest {
         assertEquals(DeckTransportState.STOPPED, deck.transportState, "a stale analysis completion must never resurrect transport state")
         assertEquals(null, deck.nowPlayingTrackId, "a stale analysis completion must never resurrect the now-playing identity")
         assertEquals("", deck.statusMessage, "a stale analysis completion must never reintroduce a status message after stop cleared it")
+        // Story 2.11: the reducer's trackId guard (nowPlayingTrackId is null after stop) must also
+        // keep a late DeckAnalysisResolved dispatch from resurrecting a BPM/grid.
+        assertEquals(null, deck.bpm, "a stale analysis completion must never resurrect the resolved BPM")
+        assertEquals(null, deck.beatGrid, "a stale analysis completion must never resurrect the resolved beat grid")
     }
 
     @Test
@@ -529,7 +575,12 @@ class MixerControllerTest {
         controller.start()
 
         controller.onTrackTap(DeckId.DECK_1, 1L, "Track One", source("a"))
-        waitUntil { deck.transportState == DeckTransportState.PLAYING }
+        // Story 2.12 (Prep C): every load() now spawns and joins a real background thread (bounded
+        // load-open) - under the full suite's aggregate thread pressure this pushes the previously
+        // tight 3s default right to its edge; a generous explicit bound removes that flakiness
+        // without weakening what this test actually verifies (same pattern as Story 2.11's
+        // detected-path tests bumping their own waitUntil for an analogous reason).
+        waitUntil(timeoutMs = 8_000) { deck.transportState == DeckTransportState.PLAYING }
 
         // Give the polling loop (200ms interval) at least one real tick to observe the live deck.
         waitUntil(timeoutMs = 2_000) {

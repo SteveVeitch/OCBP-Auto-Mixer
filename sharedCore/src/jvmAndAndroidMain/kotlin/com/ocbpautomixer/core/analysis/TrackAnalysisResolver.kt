@@ -65,9 +65,10 @@ class TrackAnalysisResolver(
 
     /**
      * Fast, synchronous path (AC-1/AC-4) — safe to call inline (no decode, no background thread
-     * needed) since it only ever touches the sidecar (a local SQL read) and, at most, one tag read
-     * (a local/cached-copy jaudiotagger read — the same cost the existing ingest-time tag read
-     * already pays, not a new expensive operation).
+     * needed) since it never opens a decoder or runs detection: at most one tag read (a
+     * local/cached-copy jaudiotagger read — the same cost the existing ingest-time tag read
+     * already pays) plus, on the Story-2.11 backfill path, a sidecar grid backfill (a local SQL
+     * write that self-heals legacy CURRENT_VERSION rows).
      */
     fun resolve(trackId: Long, source: AudioSource): Resolution {
         val cached = runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()
@@ -76,7 +77,24 @@ class TrackAnalysisResolver(
         // re-trigger detection on every single load forever; the version alone is the record of
         // "analysis already ran," independent of what it found.
         if (cached != null && cached.analysisVersion == AnalysisResult.CURRENT_VERSION) {
-            return Resolution.Instant(cached)
+            // Story 2.11 (Prep B) self-heal: a Story-2.4 tag fast-path row carries a bpm but a
+            // null grid (the old path never decoded audio, so it could not derive one). AD-10's
+            // degradation path defines the grid as a pure function of BPM + sample rate — no decode
+            // needed — so backfill the derived grid in place and persist it. This resolves the
+            // CURRENT_VERSION beatGrid gap WITHOUT a global re-analysis version bump: the row keeps
+            // its version, is now grid-bearing, and every later load takes the plain
+            // `Instant(cached)` return below. Rows already carrying a grid, with no bpm to derive
+            // from, or (code review 2026-08-16) carrying a non-plausible bpm are returned unchanged
+            // and never rewritten — the same `isPlausibleBpm` gate the tag path already trusts, so
+            // a hostile pre-gate legacy value can never be cemented as an authoritative grid.
+            val resolved = if (cached.bpm != null && cached.bpm.isPlausibleBpm() && cached.beatGrid == null) {
+                val backfilled = cached.copy(beatGrid = BeatGrid.fromBpm(cached.bpm, OUTPUT_SAMPLE_RATE))
+                runCatching { analysisRepository.saveAnalysis(trackId, backfilled) }
+                backfilled
+            } else {
+                cached
+            }
+            return Resolution.Instant(resolved)
         }
 
         val tagRead = runCatching { tagExtractor.extract(source) }.getOrNull()
@@ -93,11 +111,15 @@ class TrackAnalysisResolver(
                 analysisVersion = AnalysisResult.CURRENT_VERSION,
                 bpm = tagBpm,
                 musicalKey = tagKey,
-                // AC-1's tag fast-path never decodes audio, so a beat grid (which needs decoded
-                // frames per Analyzer.analyze's own computation) is not available here — Story
-                // 3.2 ("Beat grid + bar/phase scheduling") owns filling this gap if/when Epic 3
-                // needs a beat grid unconditionally for a tag-sourced track.
-                beatGrid = null,
+                // Story 2.11 (Prep B): AD-10's degradation path defines the beat grid as a pure
+                // function of BPM + sample rate — `BeatGrid.fromBpm` at the 48 kHz anchor the
+                // analysis lane already hands `Analyzer.analyze` — so the tag fast-path derives the
+                // grid directly with no audio decode. `KotlinDetectionPort.computeBeatGrid` (which
+                // `Analyzer.analyze` calls for a detected BPM) delegates to the same function, so a
+                // tag-sourced grid is byte-identical to what detection would compute for the same
+                // BPM — one derivation, no second ad-hoc lane (Story 2.4's AC-5, extended to the
+                // grid). Never null here: a plausible tag BPM always yields a valid grid.
+                beatGrid = BeatGrid.fromBpm(tagBpm, OUTPUT_SAMPLE_RATE),
             )
             runCatching { analysisRepository.saveAnalysis(trackId, result) }
             return Resolution.Instant(result)

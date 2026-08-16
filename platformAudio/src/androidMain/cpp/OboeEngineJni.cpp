@@ -42,6 +42,11 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetUnderrunCount(JNIEnv *, jo
     return static_cast<jlong>(engineInstance()->underrunCount());
 }
 
+JNIEXPORT jlong JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetAudiblePositionFrames(JNIEnv *, jobject, jint deckIndex) {
+    return static_cast<jlong>(engineInstance()->audiblePositionFrames(deckIndex));
+}
+
 JNIEXPORT jint JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetSampleRate(JNIEnv *, jobject) {
     return static_cast<jint>(engineInstance()->sampleRate());

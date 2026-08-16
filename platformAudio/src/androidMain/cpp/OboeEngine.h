@@ -98,6 +98,11 @@ public:
 
     int64_t frameCount() const;
     int64_t underrunCount() const;
+    // Story 2.13 (Prep D, AD-20): true render-side audible position for [deckIndex] - frames
+    // actually read out of that deck's DecodeRingBuffer inside onAudioReady for real output.
+    // See OboeEngine.cpp's onAudioReady for the exact advance site and DesktopAudioEngine.kt's
+    // matching Kotlin implementation for the full cross-platform contract this mirrors.
+    int64_t audiblePositionFrames(int32_t deckIndex) const;
     int32_t sampleRate() const;
     int32_t framesPerBurst() const;
     bool isUsingLowLatencyPath() const;
@@ -131,6 +136,10 @@ private:
     std::array<std::atomic<bool>, kMaxDecks> mDecodedSourcePaused{};
     RingBufferStub mRingBufferStub;
     std::array<DecodeRingBuffer, kMaxDecks> mDecodeRingBuffers;
+    // Story 2.13 (Prep D, AD-20): advanced ONLY inside onAudioReady, by exactly the frames
+    // genuinely read from that deck's ring (underrun-honest - a partial read never claims
+    // audio that was not really there).
+    std::array<std::atomic<int64_t>, kMaxDecks> mAudibleFramesConsumed{};
 };
 
 } // namespace ocbp

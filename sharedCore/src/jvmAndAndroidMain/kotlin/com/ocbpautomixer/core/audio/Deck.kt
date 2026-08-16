@@ -2,6 +2,7 @@ package com.ocbpautomixer.core.audio
 
 import com.ocbpautomixer.core.metadata.AudioSource
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Seed deck orchestration (Story 2.3) - this is NOT Story 2.5's real MixerState/command-pipeline/
@@ -20,9 +21,26 @@ import java.util.concurrent.atomic.AtomicBoolean
  * sharedCore's actual targets (`androidTarget()`, `jvm()`) are JVM-family, matching the
  * `jvmAndAndroidMain` precedent already established for `SnapshotHolder` (Story 2.1) and
  * jaudiotagger (Story 1.2).
+ *
+ * **Story 2.12 (Prep C) — bounded [load]:** `canLoad`/`DecodePort.canDecode` is a fast pre-check
+ * only; it never guarantees [DecodePort.openDecoder] returns at all (a stuck Android
+ * `MediaCodec.configure()`/`.start()`, or an unbounded JLayer `Bitstream` resync, can hang
+ * indefinitely with nothing throwing — the confirmed cause of the "Blush"-style Epic-1
+ * placeholder-row hang, Epic 2 retro readiness gap #5). [load] now runs the actual open attempt
+ * on a background daemon thread and bounds its own wait to [loadTimeoutMs] via `Thread.join` — a
+ * hang surfaces as the same [lastError] "can't be played" message instead of blocking the caller
+ * forever. Native decode calls cannot be safely force-stopped, so a genuinely stuck attempt is
+ * left running in the background past the timeout (an accepted, bounded cost: one extra daemon
+ * thread pinned on a stuck native call until it eventually returns or the JVM exits — never the
+ * audio callback thread, so AD-14's lock-free real-time constraint is untouched). [loadGeneration]
+ * guards against that orphaned attempt ever clobbering a later, different [load]/[stop] call: the
+ * background thread only writes [decoder]/[totalFrames]/[lastError] if its own generation still
+ * matches the current one at the moment it completes — the exact same stale-dispatch discipline
+ * Story 2.11's `DeckAnalysisResolved` trackId guard already established for this project.
  */
 class Deck(
     private val decodePort: DecodePort,
+    private val loadTimeoutMs: Long = 5_000L,
     private val pushFrames: (FloatArray, Int) -> Int,
 ) {
     @Volatile
@@ -35,7 +53,10 @@ class Deck(
     /** Review, code review 2026-08-15: set when [load] or the decode-ahead loop hits an
      *  unexpected failure (a `canDecode` false-positive, a corrupt/truncated file mid-stream,
      *  a codec stall) - callers should surface this as the AC-5 "can't be played" message
-     *  rather than let the exception propagate uncaught. Cleared on the next successful [load]. */
+     *  rather than let the exception propagate uncaught. Cleared on the next successful [load].
+     *  Story 2.12: also set when the bounded [load] timeout expires before the background open
+     *  attempt completes - the same message, since from the caller's perspective both are simply
+     *  "this file can't be played." */
     @Volatile
     var lastError: String? = null
         private set
@@ -47,6 +68,12 @@ class Deck(
      * measurably ahead of what is actually sounding at any given instant. Accumulated from the
      * exact same `accepted`-frames count [decodeAheadLoop] already computes as a side effect of
      * feeding the ring buffer via [pushFrames] (Story 2.3) — no new decode/render-graph work.
+     *
+     * Story 2.13 (Prep D, AD-20): this proxy still powers the progress-line UI unchanged (FR-2.2
+     * has no sample-accuracy requirement). For the true render-side/audible position — how many
+     * frames the real-time mix stage has actually consumed from this deck's ring for genuine
+     * output — see `AudioEnginePort.audiblePositionFrames`, a deliberately separate number this
+     * field is never replaced by or reconciled with.
      */
     @Volatile
     var positionFrames: Long = 0
@@ -60,6 +87,28 @@ class Deck(
     private val running = AtomicBoolean(false)
     private var ioThread: Thread? = null
 
+    /**
+     * Story 2.12 (Prep C): incremented on every [load] and every [stop] (regardless of whether a
+     * follow-up [load] happens). The background open thread launched by [load] captures its own
+     * generation number and only applies its result if this counter still matches when it
+     * finishes — a late-arriving open (or failure) from a superseded attempt is always a safe
+     * no-op (close-and-discard) rather than a silent state corruption.
+     *
+     * Review, code review 2026-08-16: the generation check and the [decoder]/[totalFrames]/
+     * [lastError] writes it guards must happen atomically together - reading [loadGeneration] and
+     * writing those fields as separate, unsynchronized statements left a real (if narrow) window
+     * where a concurrent [stop]/[load] could bump the generation *between* the check and the
+     * write, letting a stale attempt still land its decoder. [loadLock] closes that window: both
+     * the generation bump ([stop]'s and [load]'s own) and the background thread's check-and-write
+     * now happen under the same monitor, so the two can never interleave.
+     */
+    private val loadGeneration = AtomicLong(0)
+
+    /** Review, code review 2026-08-16: guards [loadGeneration] reads/bumps together with the
+     *  background open thread's check-and-write in [load], closing the TOCTOU race described on
+     *  [loadGeneration]'s own KDoc. */
+    private val loadLock = Any()
+
     /** AC-5: false if [source] cannot be decoded on this target - callers must show the "can't play" message and not call [load]/[play]. */
     fun canLoad(source: AudioSource): Boolean = decodePort.canDecode(source)
 
@@ -70,26 +119,85 @@ class Deck(
      * MIME type `MediaExtractor` reported as present) - a failure here is caught, recorded in
      * [lastError], and never left as an uncaught exception for the caller (typically a UI click
      * handler) to crash on.
+     *
+     * Story 2.12 (Prep C): `canDecode` also does not guarantee [DecodePort.openDecoder] *returns
+     * at all* — the actual open attempt now runs on a background daemon thread, and this method
+     * bounds its own wait to [loadTimeoutMs] (`Thread.join`). A timeout sets [lastError] to the
+     * same "can't be played" message and returns immediately; it does not interrupt the
+     * background thread (native decode calls cannot be safely force-stopped). See the class KDoc
+     * for the [loadGeneration] guard that keeps a late-arriving result from that orphaned attempt
+     * from ever corrupting a subsequent, different [load]/[stop] call. A late arrival that
+     * *succeeds* without being superseded clears any timeout-set [lastError] too (review, code
+     * review 2026-08-16) - a deck must never simultaneously carry a playable decoder and a stale
+     * "can't be played" message.
      */
     fun load(source: AudioSource) {
         stop()
         lastError = null
         positionFrames = 0
         totalFrames = -1
-        decoder = try {
-            val opened = decodePort.openDecoder(source)
+        val myGeneration = synchronized(loadLock) { loadGeneration.incrementAndGet() }
+
+        val openThread = Thread({
+            val opened = try {
+                decodePort.openDecoder(source)
+            } catch (t: Throwable) {
+                synchronized(loadLock) {
+                    if (loadGeneration.get() == myGeneration) {
+                        lastError = "This file can't be played on this device."
+                    }
+                }
+                return@Thread
+            }
             // Story 2.9: a totalFrames() failure (a malformed/truncated header, an unexpected
             // decoder-specific exception) must never fail the whole load - fall back to -1
-            // (unknown) and keep lastError reserved for a genuine decode failure only.
-            totalFrames = try {
+            // (unknown) and keep lastError reserved for a genuine decode failure only. Computed
+            // BEFORE the generation check (review, code review 2026-08-16) so the synchronized
+            // section below is a pure check-and-write with no further work (and therefore no
+            // further race window) inside it.
+            val openedTotalFrames = try {
                 opened.totalFrames()
             } catch (e: Exception) {
                 -1L
             }
-            opened
-        } catch (e: Exception) {
-            lastError = "This file can't be played on this device."
-            null
+            synchronized(loadLock) {
+                if (loadGeneration.get() != myGeneration) {
+                    // A newer load()/stop() superseded this attempt while it was in flight
+                    // (including the case where this exact attempt already timed out below) —
+                    // never adopt a stale decoder onto whatever the deck is doing now.
+                    opened.close()
+                    return@Thread
+                }
+                totalFrames = openedTotalFrames
+                decoder = opened
+                // Review, code review 2026-08-16: a late-but-unsuperseded success must clear any
+                // "can't be played" message the timeout branch below already set - the deck is
+                // now genuinely playable and must not keep reporting the earlier failure.
+                lastError = null
+            }
+        }, "ocbp-deck-open")
+        openThread.isDaemon = true
+        openThread.start()
+        try {
+            openThread.join(loadTimeoutMs)
+        } catch (e: InterruptedException) {
+            // Review, code review 2026-08-16: join() can throw if the calling thread is
+            // interrupted mid-wait - this method's own contract is "never an uncaught exception
+            // for the caller," so restore the interrupt flag (standard Java convention) and fall
+            // through to the same bounded-timeout handling below rather than propagating.
+            Thread.currentThread().interrupt()
+        }
+
+        if (openThread.isAlive) {
+            // Story 2.12, AC-1: bounded wait, not an infinite hang - a stuck MediaCodec.configure()/
+            // .start() or an unbounded JLayer Bitstream resync never throws, so nothing else here
+            // would ever surface a failure. The thread above keeps running in the background (see
+            // class KDoc); its loadGeneration guard ensures it can never clobber a later attempt.
+            synchronized(loadLock) {
+                if (loadGeneration.get() == myGeneration) {
+                    lastError = "This file can't be played on this device."
+                }
+            }
         }
     }
 
@@ -111,6 +219,14 @@ class Deck(
     }
 
     fun stop() {
+        // Story 2.12 (Prep C): supersede any still-in-flight background open attempt even when no
+        // follow-up load() happens - a bare stop() must be able to guard against a late arrival
+        // resurrecting a decoder the user explicitly stopped (see class KDoc). Synchronized on
+        // loadLock (review, code review 2026-08-16) so this bump can never interleave with the
+        // background thread's own generation check-and-write in load().
+        synchronized(loadLock) {
+            loadGeneration.incrementAndGet()
+        }
         transportState = DeckTransportState.STOPPED
         running.set(false)
         ioThread?.join(JOIN_TIMEOUT_MS)

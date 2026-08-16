@@ -1,10 +1,12 @@
 package com.ocbpautomixer.core.audio
 
 import com.ocbpautomixer.core.metadata.AudioSource
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
@@ -41,6 +43,43 @@ private class FakeDecodePort(
 }
 
 private fun source() = AudioSource.FilePath(uri = "file:///a.wav", path = "/a.wav")
+
+/**
+ * Story 2.12 (Prep C): a [DecodePort] whose [openDecoder] blocks on [releaseLatch] until the test
+ * releases it — simulates a stuck `MediaCodec.configure()`/`.start()` (or an unbounded JLayer
+ * resync) deterministically, without a real multi-second sleep.
+ */
+private class HangingDecodePort(
+    private val releaseLatch: CountDownLatch,
+    private val totalFrames: Int = 1_000,
+) : DecodePort {
+    override fun canDecode(source: AudioSource): Boolean = true
+    override fun openDecoder(source: AudioSource): TrackDecoder {
+        releaseLatch.await()
+        return FakeTrackDecoder(totalFrames)
+    }
+}
+
+/**
+ * Story 2.12 (Prep C): dispatches by [AudioSource] identity — [hangingSource] blocks on
+ * [releaseLatch] exactly like [HangingDecodePort]; any other source opens immediately with
+ * [fastTotalFrames]. Lets a single [Deck] instance be driven through "load a hanging source, then
+ * immediately load a different, fast one" without needing to swap the deck's [DecodePort].
+ */
+private class SwitchableDecodePort(
+    private val hangingSource: AudioSource,
+    private val releaseLatch: CountDownLatch,
+    private val fastTotalFrames: Int = 250_000,
+) : DecodePort {
+    override fun canDecode(source: AudioSource): Boolean = true
+    override fun openDecoder(source: AudioSource): TrackDecoder {
+        if (source == hangingSource) {
+            releaseLatch.await()
+            return FakeTrackDecoder(1_000)
+        }
+        return FakeTrackDecoder(fastTotalFrames)
+    }
+}
 
 class DeckTest {
 
@@ -204,5 +243,89 @@ class DeckTest {
 
         assertEquals(0L, deck.positionFrames)
         assertEquals(200_000L, deck.totalFrames, "totalFrames must survive stop() - a stopped-but-still-loaded deck's total duration is still meaningful to show")
+    }
+
+    @Test
+    fun `load never blocks longer than loadTimeoutMs even when openDecoder hangs (Story 2_12, AC-1)`() {
+        // Held open past the timeout on purpose - never released until after this test's own
+        // assertions, so load() has no way to succeed within loadTimeoutMs.
+        val releaseLatch = CountDownLatch(1)
+        val deck = Deck(HangingDecodePort(releaseLatch, totalFrames = 42_000), loadTimeoutMs = 50L) { _, count -> count }
+
+        val start = System.currentTimeMillis()
+        deck.load(source())
+        val elapsed = System.currentTimeMillis() - start
+
+        // Review, code review 2026-08-16: a lower bound too, not just an upper one - ties the
+        // observed wait to the injected loadTimeoutMs itself (a small margin under 50ms for timer
+        // granularity), so a bug substituting some other hardcoded bound in the loose old
+        // (elapsed < 1_000) range would now fail this test.
+        assertTrue(elapsed in 40L..750L, "load() must return close to loadTimeoutMs (50ms), took ${elapsed}ms")
+        assertEquals("This file can't be played on this device.", deck.lastError)
+        assertEquals(-1L, deck.totalFrames)
+        // The deck must not be usable while the open is still hung - no decoder was assigned.
+        deck.play()
+        assertEquals(DeckTransportState.STOPPED, deck.transportState, "play() must be a no-op with no decoder assigned")
+
+        // Review, code review 2026-08-16: release and actually assert the late-arrival outcome
+        // instead of only describing it in a comment. Nothing has superseded this generation (no
+        // further load()/stop() happened), so per the class KDoc's "only stale if superseded"
+        // contract, the late success IS adopted - and it must also clear the timeout's lastError
+        // (the "late success clears a stale error" fix, same review).
+        releaseLatch.countDown()
+        val deadline = System.currentTimeMillis() + 2_000
+        while (deck.totalFrames == -1L && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertEquals(42_000L, deck.totalFrames, "the late, unsuperseded success must still be adopted")
+        assertNull(deck.lastError, "a late success must clear the earlier timeout's error message")
+    }
+
+    @Test
+    fun `an explicit stop() after a timeout also supersedes the late-arriving attempt (Story 2_12, AC-3)`() {
+        val releaseLatch = CountDownLatch(1)
+        val deck = Deck(HangingDecodePort(releaseLatch, totalFrames = 99_000), loadTimeoutMs = 50L) { _, count -> count }
+
+        deck.load(source())
+        assertEquals("This file can't be played on this device.", deck.lastError)
+
+        // A bare stop() - no follow-up load() - must also supersede the still-in-flight attempt.
+        deck.stop()
+
+        releaseLatch.countDown()
+        Thread.sleep(150) // generous grace window for the background thread to run its (discarded) completion
+
+        assertEquals(-1L, deck.totalFrames, "a stopped deck must never be resurrected by a late-arriving open")
+        deck.play()
+        assertEquals(DeckTransportState.STOPPED, deck.transportState, "no decoder may have been adopted after an explicit stop()")
+    }
+
+    @Test
+    fun `a timed-out load's late-arriving success never clobbers a subsequent different load (Story 2_12, AC-3)`() {
+        val releaseLatch = CountDownLatch(1)
+        val slowSource = AudioSource.FilePath(uri = "file:///slow.wav", path = "/slow.wav")
+        val fastSource = AudioSource.FilePath(uri = "file:///fast.wav", path = "/fast.wav")
+        val port = SwitchableDecodePort(hangingSource = slowSource, releaseLatch = releaseLatch, fastTotalFrames = 250_000)
+        val deck = Deck(port, loadTimeoutMs = 50L) { _, count -> count }
+
+        deck.load(slowSource)
+        assertEquals("This file can't be played on this device.", deck.lastError)
+        assertEquals(-1L, deck.totalFrames)
+
+        // Supersedes the still-in-flight slow attempt - load()'s own stop() bumps the generation
+        // before this second attempt even starts.
+        deck.load(fastSource)
+        assertEquals(250_000L, deck.totalFrames, "the second, fast load must land normally")
+        assertNull(deck.lastError, "the fast load must clear the previous error")
+
+        // Let the stale slow attempt finish in the background - it must NOT clobber the fast
+        // load's state, since its generation no longer matches.
+        releaseLatch.countDown()
+        Thread.sleep(150) // generous grace window for the background thread to run its (discarded) completion
+
+        assertEquals(250_000L, deck.totalFrames, "a late-arriving stale open must never overwrite a subsequent load's totalFrames")
+        deck.play()
+        assertEquals(DeckTransportState.PLAYING, deck.transportState, "the fast load's decoder must still be the one in effect")
+        deck.stop()
     }
 }

@@ -1,5 +1,6 @@
 package com.ocbpautomixer.core.core
 
+import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.audio.DeckTransportState
 
 /**
@@ -52,6 +53,29 @@ sealed interface Command {
      * meanwhile (a newer load, a real playback error), this is a no-op on `statusMessage`.
      */
     data class DeckAnalysisFinished(val deckId: DeckId, val succeeded: Boolean) : Command
+
+    /**
+     * Carries one track's resolved analysis into [DeckState] (Story 2.11 / Prep B, AD-3/AD-8):
+     * dispatched by `MixerController` for BOTH the `Instant` resolution path (sidecar or tag hit —
+     * previously silently discarded) and the `Detected` path (after `detectAndPersist`). The only
+     * command that carries a *resolved* [DeckState.bpm]/[DeckState.beatGrid] (the reducer's
+     * [DeckTrackLoaded]/[DeckStopped]/EOS `DeckTransportSynced` branches also write them — clearing
+     * them to `null`).
+     *
+     * Carries [trackId] so the reducer can guard against stale results: the analysis child
+     * coroutine is structured-cancelled on track-switch and stop but NOT on natural end-of-stream,
+     * and cooperative cancellation can't interrupt a blocking `detectAndPersist` mid-decode — the
+     * reducer's `deck.nowPlayingTrackId == trackId` check makes any such late arrival a no-op by
+     * construction (belt-and-suspenders on top of the structured-child cancellation, same guard
+     * style as [DeckAnalysisFinished]'s `ANALYZING_MESSAGE` check). A matching `trackId` writes
+     * unconditionally — a `null` [bpm]/[beatGrid] honestly clears, mirroring the "genuinely no BPM"
+     * case (AC-1).
+     *
+     * **Scope boundary (Story 2.11 Dev Notes):** deliberately does NOT carry `musicalKey` — adding
+     * key to `DeckState` is Story 3.1's harmonic-picker reframe's call, not speculative plumbing
+     * here.
+     */
+    data class DeckAnalysisResolved(val deckId: DeckId, val trackId: Long, val bpm: Float?, val beatGrid: BeatGrid?) : Command
 
     /**
      * Writes one EQ band's value (Story 2.7, AD-3/AC-1/AC-2). The ONLY command that ever writes

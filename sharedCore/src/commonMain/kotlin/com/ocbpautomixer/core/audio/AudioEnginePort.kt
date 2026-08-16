@@ -44,6 +44,10 @@ interface AudioEnginePort {
      * dedicated writer thread (AD-20) - never wall-clock, never advanced by this
      * getter itself. Nothing outside the audio callback/writer-thread and tests
      * may advance the clock.
+     *
+     * A single **global**, engine-uptime counter (frames handed to the sink since [start]) -
+     * NOT per-deck, NOT a track position. See [audiblePositionFrames] (Story 2.13) for the
+     * per-deck equivalent this method deliberately is not.
      */
     fun currentFrame(): Long
 
@@ -53,6 +57,28 @@ interface AudioEnginePort {
      * verification/logging, not remediation).
      */
     fun underrunCount(): Long
+
+    /**
+     * Story 2.13 (Prep D, AD-20): the true render-side audible position for [deckId], in 48 kHz
+     * frames - how many frames the real-time mix stage has actually read out of that deck's
+     * decode ring for genuine output. Advanced ONLY inside the audio callback / dedicated writer
+     * thread (same discipline as [currentFrame]), and only by frames genuinely consumed - a
+     * partial/underrun read for this deck advances it by the short-read count only, never a full
+     * callback's frame count (real silence is not simulated track progress). Resets to 0 on
+     * [clearDecodedTrackSource] for that deck.
+     *
+     * This is deliberately one of **three** distinct "position" numbers in this codebase - do not
+     * confuse them:
+     * 1. [currentFrame] - a single global engine-uptime counter, not per-deck.
+     * 2. `Deck.positionFrames` (sharedCore `jvmAndAndroidMain`) - a per-deck **decode-ahead**
+     *    proxy, advanced at ring-*write* time, running measurably ahead of this value by up to
+     *    the decode-ahead ring's ~3s capacity. Powers the progress-line UI (FR-2.2) unchanged.
+     * 3. This method - a per-deck **true render-side** position, advanced at ring-*read* (real
+     *    output) time. The primitive Story 3.2's future bar/beat-aligned scheduling will read;
+     *    this port does NOT itself provide any frame-position target / scheduling mechanism -
+     *    that remains Story 3.2's job, built on top of this true position.
+     */
+    fun audiblePositionFrames(deckId: DeckId): Long
 
     /**
      * Story 2.3: pushes decoded audio frames (interleaved stereo float, 48 kHz - AD-15) from a

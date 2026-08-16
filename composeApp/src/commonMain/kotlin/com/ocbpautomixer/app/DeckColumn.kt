@@ -125,23 +125,30 @@ fun DeckColumn(
 }
 
 /**
- * UX-DR13: the sync indicator (Story 2.8, AC-4). Color reflects `ControlId.TEMPO`'s
- * automation-engaged flag: `AccentActive` when engaged ("locked"), `InkSecondary` otherwise
- * ("unlocked") — a genuine, live, test-verifiable proxy for lock state (there is no real
- * automation engine or second live deck yet to actually auto-lock BPM against, Epic 3's job — see
- * this story's Dev Notes). **Deliberately keeps the "--" placeholder text** — no field on
- * `DeckState`/`MixerState` carries a per-track BPM number today; inventing one here would be
- * speculative plumbing this project's Dev Notes repeatedly warn against.
+ * UX-DR13: the sync indicator (Story 2.8, AC-4; Story 2.11 / Prep B, AC-3). Color reflects
+ * `ControlId.TEMPO`'s automation-engaged flag: `AccentActive` when engaged ("locked"),
+ * `InkSecondary` otherwise ("unlocked") — a genuine, live, test-verifiable proxy for lock state
+ * (there is no real automation engine yet to actually auto-lock BPM against, Epic 3's job — see
+ * Story 2.8's Dev Notes). The numeral readout is the loaded track's real resolved BPM from
+ * [DeckState.bpm] (rounded to an integer, the same `kotlin.math.round` convention the
+ * `TempoSlider` readout uses — Story 2.8's review fix), or the `"--"` placeholder while no BPM is
+ * resolved (analysis pending, or no track loaded). The contentDescription carries the BPM value so
+ * the readout is machine-verifiable via uiautomator dump on-device (Task 8).
  */
 @Composable
 private fun SyncIndicator(deckLabel: String, state: DeckState) {
     val locked = state.automationEngaged.getValue(ControlId.TEMPO)
+    val bpmText = state.bpm?.let { kotlin.math.round(it).toInt().toString() } ?: "--"
     Text(
-        text = "--",
+        text = bpmText,
         color = if (locked) UiColors.AccentActive else UiColors.InkSecondary,
         style = UiType.Display,
         modifier = Modifier.semantics {
-            contentDescription = "$deckLabel sync indicator, " + if (locked) "locked" else "unlocked"
+            // The spoken readout avoids the literal "--" placeholder for TalkBack (code review
+            // 2026-08-16): unresolved BPM reads as "no BPM resolved", never "dash dash BPM". The
+            // visible text keeps the "--" placeholder per Story 2.8's AC-4.
+            val spoken = if (state.bpm == null) "no BPM resolved" else "$bpmText BPM"
+            contentDescription = "$deckLabel sync indicator, $spoken, " + if (locked) "locked" else "unlocked"
         },
     )
 }

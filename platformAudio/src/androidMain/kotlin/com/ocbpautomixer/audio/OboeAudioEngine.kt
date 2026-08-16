@@ -63,6 +63,10 @@ class OboeAudioEngine : AudioEnginePort {
 
     override fun underrunCount(): Long = nativeGetUnderrunCount()
 
+    /** Story 2.13 (Prep D, AD-20): see `AudioEnginePort.audiblePositionFrames`'s KDoc for the
+     *  exact semantics this native call exposes through the port. */
+    override fun audiblePositionFrames(deckId: DeckId): Long = nativeGetAudiblePositionFrames(deckId.deckIndex())
+
     override fun pushDecodedFrames(deckId: DeckId, frames: FloatArray, count: Int): Int =
         nativePushDecodedFrames(deckId.deckIndex(), frames, count)
 
@@ -100,6 +104,7 @@ class OboeAudioEngine : AudioEnginePort {
     private external fun nativeSetTestSignal(amplitude: Float, frequencyHz: Float)
     private external fun nativeGetFrameCount(): Long
     private external fun nativeGetUnderrunCount(): Long
+    private external fun nativeGetAudiblePositionFrames(deckIndex: Int): Long
     private external fun nativeGetSampleRate(): Int
     private external fun nativeGetFramesPerBurst(): Int
     private external fun nativeIsUsingLowLatencyPath(): Boolean

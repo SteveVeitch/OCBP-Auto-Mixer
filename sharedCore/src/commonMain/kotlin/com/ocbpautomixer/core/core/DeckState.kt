@@ -1,5 +1,6 @@
 package com.ocbpautomixer.core.core
 
+import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.audio.DeckTransportState
 
 /**
@@ -32,4 +33,18 @@ data class DeckState(
     val positionFrames: Long = 0,
     /** Track total duration in 48 kHz output frames. `-1` = duration unknown, not a zero-length track — mirrors `TrackDecoder.totalFrames()`'s own convention. */
     val totalFrames: Long = -1,
+
+    /**
+     * The currently-loaded track's resolved BPM (Story 2.11 / Prep B, AD-3/AD-8). `null` until the
+     * analysis lane resolves — and cleared back to `null` on a fresh load ([Command.DeckTrackLoaded]),
+     * a stop ([Command.DeckStopped]), and a natural end-of-stream ([Command.DeckTransportSynced]
+     * with `isAtEndOfStream`). A resolved value is written only by [Command.DeckAnalysisResolved]
+     * (guarded against stale results by the reducer's `nowPlayingTrackId` check); the load/stop/EOS
+     * resets above are the only other writers. Feeds the sync indicator readout
+     * (UX-DR13/Story 2.8 AC-4) and, later, the Epic 3 picker/tempo auto-lock.
+     */
+    val bpm: Float? = null,
+
+    /** The currently-loaded track's resolved beat grid (Story 2.11 / Prep B, AD-9/AD-10). Same lifecycle as [bpm]; never synthetic, always a real resolved value. */
+    val beatGrid: BeatGrid? = null,
 )

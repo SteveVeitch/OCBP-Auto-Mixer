@@ -118,6 +118,116 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
     }
 
     @Test
+    fun `Story 2_11 - a CURRENT_VERSION sidecar row with bpm but no grid is backfilled in place without re-detection`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // The exact legacy shape Story 2.4's tag fast-path wrote: current version, bpm present,
+        // grid null (its path never decoded audio, so it could not derive one).
+        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null))
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
+        val detectionPort = FakeDetectionPort(999f, "1A")
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(detectionPort),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        // The derived grid is exactly what the single shared derivation computes at the 48 kHz
+        // anchor — identical to what detection would produce for the same BPM.
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        assertEquals(BeatGrid(startFrame = 0L, intervalFrames = 22_500L), resolution.result.beatGrid)
+        // The backfill was persisted — every later load takes the plain Instant return.
+        assertEquals(
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", BeatGrid(startFrame = 0L, intervalFrames = 22_500L)),
+            analysisRepository.loadAnalysis(trackId),
+        )
+        assertEquals(0, tagExtractor.callCount, "the backfill path must never touch the tag file")
+        assertEquals(0, detectionPort.callCount, "the backfill path must never run detection")
+        assertEquals(AnalysisResult.CURRENT_VERSION, resolution.result.analysisVersion, "no global re-analysis version bump")
+    }
+
+    @Test
+    fun `Story 2_11 - a CURRENT_VERSION sidecar row already carrying a grid is returned unchanged and never rewritten`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        val alreadyGridded = AnalysisResult(AnalysisResult.CURRENT_VERSION, 174f, "12B", BeatGrid(startFrame = 96_000L, intervalFrames = 16_551L))
+        analysisRepository.saveAnalysis(trackId, alreadyGridded)
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(999f, "1A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        assertEquals(alreadyGridded, resolution.result, "a grid-bearing row must round-trip unchanged")
+        assertEquals(alreadyGridded, analysisRepository.loadAnalysis(trackId), "no re-derivation, no rewrite")
+        assertEquals(0, tagExtractor.callCount)
+    }
+
+    @Test
+    fun `Story 2_11 - a CURRENT_VERSION sidecar row with no bpm to derive from stays as-is`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // A track whose BPM genuinely could not be detected (ambient/noise) — nothing to derive a
+        // grid from, so the row must be returned unchanged (and never rewritten).
+        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, null, null, null))
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(999f, "1A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        assertEquals(AnalysisResult(AnalysisResult.CURRENT_VERSION, null, null, null), resolution.result)
+        assertEquals(AnalysisResult(AnalysisResult.CURRENT_VERSION, null, null, null), analysisRepository.loadAnalysis(trackId))
+        assertEquals(0, tagExtractor.callCount)
+    }
+
+    @Test
+    fun `Story 2_11 - a CURRENT_VERSION row with an implausible bpm is never backfilled or rewritten`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // A legacy pre-gate hostile value (e.g. 9999): deriving a grid from it would cement a
+        // nonsense interval as authoritative. The same isPlausibleBpm gate the tag path trusts must
+        // leave such rows untouched (code review 2026-08-16).
+        val hostile = AnalysisResult(AnalysisResult.CURRENT_VERSION, 9999f, "8A", null)
+        analysisRepository.saveAnalysis(trackId, hostile)
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(999f, "1A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        assertEquals(hostile, resolution.result, "an implausible-bpm row must round-trip unchanged")
+        assertEquals(hostile, analysisRepository.loadAnalysis(trackId), "no backfill write for an implausible bpm")
+        assertEquals(0, tagExtractor.callCount)
+    }
+
+    @Test
     fun `AC-1 - a sidecar miss but both bpm and key present in the tag is instant, persists to the sidecar, never detects`() {
         val database = inMemoryDatabase()
         val trackId = insertTrack(database, source.uri)
@@ -137,9 +247,12 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
         assertEquals(128f, resolution.result.bpm)
         assertEquals("8A", resolution.result.musicalKey)
+        // Story 2.11 (Prep B): the tag fast-path now derives the grid via the single shared
+        // derivation at the 48 kHz anchor — never null. 60/128 * 48000 = 22500.0 exactly.
+        assertEquals(BeatGrid(startFrame = 0L, intervalFrames = 22_500L), resolution.result.beatGrid)
         assertEquals(0, detectionPort.callCount, "AC-1: no detection runs when both tag fields are present")
         assertEquals(
-            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null),
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", BeatGrid(startFrame = 0L, intervalFrames = 22_500L)),
             analysisRepository.loadAnalysis(trackId),
             "the tag-read result must be cached into the sidecar so the next load takes the faster path",
         )
