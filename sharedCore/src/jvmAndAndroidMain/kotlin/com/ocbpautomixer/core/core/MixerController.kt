@@ -1,0 +1,304 @@
+package com.ocbpautomixer.core.core
+
+import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
+import com.ocbpautomixer.core.audio.AudioEnginePort
+import com.ocbpautomixer.core.audio.Deck
+import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.metadata.AudioSource
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Orchestrates the real side effects (`Deck`/`AudioEnginePort`/`TrackAnalysisResolver`) behind
+ * the command pipeline (Story 2.5, AD-3). This is the ONLY class that touches `Deck`,
+ * `TrackAnalysisResolver`, and `AudioEnginePort` together — [MixerState]/[Command]/[MixerReducer]/
+ * [MixerStore] (all `commonMain`) have zero dependency on any of them (AD-18 layering).
+ *
+ * Placed in `jvmAndAndroidMain` (not `commonMain`) because it depends on [Deck] and
+ * [TrackAnalysisResolver], both already placed there (Story 2.3/2.4's own precedent, needed for
+ * `java.lang.Thread`/jaudiotagger respectively), plus `kotlinx-coroutines-core`'s
+ * `CoroutineScope`/`Dispatchers`/`Job` (JVM-family-safe, no platform-specific extension needed).
+ *
+ * **No `Dispatchers.Main` hop anywhere in this class** — `MixerStore`'s `MutableStateFlow`-based
+ * dispatch is thread-safe from any thread by construction, and Compose's `collectAsState()`
+ * (wired in `App.kt`) safely bridges flow emissions into recomposition regardless of the emitting
+ * thread. This is a genuine simplification over the pre-Story-2.5 `App.kt`, which needed
+ * `withContext(Dispatchers.Main) { ... }` purely because it mutated Compose `mutableStateOf` vars
+ * directly.
+ *
+ * Only [DeckId.DECK_1] has a live [Deck] instance wired in via [decks] today (composed by
+ * `MainActivity.kt`/`main.kt`) — [DeckId.DECK_2]'s [DeckState] entry in [MixerState] stays at its
+ * idle default until a future story constructs a second live [Deck] and adds it to the [decks] map.
+ */
+class MixerController(
+    private val decks: Map<DeckId, Deck>,
+    private val audioEnginePort: AudioEnginePort,
+    private val trackAnalysisResolver: TrackAnalysisResolver,
+    // Story 2.7: test-injection seam ONLY — do not expose as a user-facing setting (see KDoc on
+    // `onEqChanged`). Default is the real AD-4/AC-3 "3 seconds" requirement.
+    private val automationResumeDelayMs: Long = 3_000L,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val store = MixerStore()
+
+    // review, code review 2026-08-15: ConcurrentHashMap (not a plain mutableMapOf) — read/written
+    // from launched coroutines running on Dispatchers.Default's multi-threaded pool; a plain
+    // HashMap is not safe under concurrent read-modify-write from separate threads.
+    private val loadJobs = ConcurrentHashMap<DeckId, Job>()
+
+    // Story 2.7 (AD-4/AC-3): one pending resume-timer job per (deck, band) - cancel-then-relaunch
+    // on every user touch, same pattern as loadJobs above.
+    private val eqResumeJobs = ConcurrentHashMap<Pair<DeckId, EqBand>, Job>()
+
+    // Story 2.8 (AD-4/AC-2/AC-3): one pending resume-timer job per deck for tempo/phase - unlike
+    // eqResumeJobs, there is only one tempo control and one phase control per deck, so a plain
+    // DeckId key suffices (no Pair needed).
+    private val tempoResumeJobs = ConcurrentHashMap<DeckId, Job>()
+    private val phaseResumeJobs = ConcurrentHashMap<DeckId, Job>()
+
+    val state: StateFlow<MixerState> get() = store.state
+
+    /**
+     * Starts the audio engine and the transport-sync polling loop. Call once, from the
+     * composition root (`App.kt`'s `LaunchedEffect(Unit) { mixerController.start(...) }`).
+     *
+     * @param onEngineStartFailed review, code review 2026-08-15: the pre-Story-2.5 `App.kt`
+     * surfaced an audio-engine start failure via its own app-level `message` state
+     * (`message = "Could not start the audio engine."`) — that feedback was silently dropped when
+     * this method replaced the old `LaunchedEffect`. A start failure has no dedicated
+     * [MixerState] field (it is not deck-scoped, matching the story's Dev Notes), so the
+     * composition root supplies this callback to restore the lost user-visible feedback without
+     * expanding [MixerState]'s scope.
+     */
+    fun start(onEngineStartFailed: () -> Unit = {}) {
+        scope.launch {
+            runCatching { audioEnginePort.start() }.onFailure { onEngineStartFailed() }
+        }
+        scope.launch {
+            while (isActive) {
+                for ((deckId, deck) in decks) {
+                    store.dispatch(
+                        Command.DeckTransportSynced(
+                            deckId = deckId,
+                            transportState = deck.transportState,
+                            lastError = deck.lastError,
+                            isAtEndOfStream = deck.isAtEndOfStream,
+                            positionFrames = deck.positionFrames,
+                            totalFrames = deck.totalFrames,
+                        ),
+                    )
+                }
+                delay(TRANSPORT_SYNC_INTERVAL_MS)
+            }
+        }
+    }
+
+    /**
+     * Ports `App.kt#onTrackTap`'s exact pre-Story-2.5 logic (Story 2.3/2.4's already-hardened
+     * ANR-safety, clear-before-load, and analysis-cancellation-on-switch fixes, faithfully
+     * preserved) onto the command pipeline.
+     */
+    fun onTrackTap(deckId: DeckId, trackId: Long, title: String, source: AudioSource) {
+        val deck = decks[deckId] ?: return
+        val current = store.state.value.decks[deckId]
+        if (current?.nowPlayingTrackId == trackId) {
+            onPlayPause(deckId)
+            return
+        }
+        if (!deck.canLoad(source)) {
+            store.dispatch(Command.DeckMessage(deckId, Command.CANNOT_PLAY_MESSAGE))
+            return
+        }
+        store.dispatch(Command.DeckMessage(deckId, ""))
+        // review, code review 2026-08-16: also cancel any pending EQ resume timers for this deck
+        // before loading a new track - otherwise a timer started by a touch on the PREVIOUS
+        // track can fire ~3s later and light the automation glow onto the NEW track's EqFader,
+        // for a touch the user made on a different track entirely (a real, if narrow, edge case
+        // found in code review).
+        cancelEqResumeJobs(deckId)
+        // Story 2.8: same fix, proactively applied to tempo/phase (do not wait for a review to
+        // find the identical bug class again for these two controls).
+        cancelTempoResumeJobs(deckId)
+        cancelPhaseResumeJobs(deckId)
+        // review, code review 2026-08-15: cancel any still-in-flight load for this deck before
+        // starting a new one — the pre-Story-2.5 code never tracked/cancelled this outer
+        // coroutine (only the analysis job), so two rapid taps could let two concurrent
+        // deck.load()/deck.play() calls interleave on the same Deck instance.
+        loadJobs[deckId]?.cancel()
+        loadJobs[deckId] = scope.launch {
+            audioEnginePort.clearDecodedTrackSource()
+            deck.load(source)
+            val loadError = deck.lastError
+            if (loadError != null) {
+                store.dispatch(Command.DeckMessage(deckId, loadError))
+                return@launch
+            }
+            audioEnginePort.useDecodedTrackSource()
+            audioEnginePort.setDecodedSourcePaused(false)
+            deck.play()
+            store.dispatch(Command.DeckTrackLoaded(deckId, trackId, title))
+            store.dispatch(Command.DeckPlaying(deckId))
+
+            // review, code review 2026-08-15: launched as a structured CHILD of this load
+            // coroutine (via the block's own CoroutineScope receiver, not a sibling
+            // `scope.launch`) — cancelling `loadJobs[deckId]` above (on the next track switch or
+            // an explicit stop) now also cancels any still-running analysis for the previous
+            // track automatically, with no separate analysis-job map needed.
+            launch {
+                val resolution = trackAnalysisResolver.resolve(trackId, source)
+                if (resolution is TrackAnalysisResolver.Resolution.NeedsDetection) {
+                    store.dispatch(Command.DeckMessage(deckId, Command.ANALYZING_MESSAGE))
+                    val detected = withContext(Dispatchers.IO) {
+                        trackAnalysisResolver.detectAndPersist(trackId, source)
+                    }
+                    store.dispatch(
+                        Command.DeckAnalysisFinished(
+                            deckId = deckId,
+                            succeeded = detected !is TrackAnalysisResolver.Resolution.Failed,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /** Ports `App.kt#onPlayPause`'s exact pre-Story-2.5 logic. */
+    fun onPlayPause(deckId: DeckId) {
+        val deck = decks[deckId] ?: return
+        val playing = store.state.value.decks[deckId]?.transportState == DeckTransportState.PLAYING
+        if (playing) {
+            deck.pause()
+            audioEnginePort.setDecodedSourcePaused(true)
+            store.dispatch(Command.DeckPaused(deckId))
+        } else {
+            audioEnginePort.setDecodedSourcePaused(false)
+            deck.play()
+            store.dispatch(Command.DeckPlaying(deckId))
+        }
+    }
+
+    /** Ports `App.kt#onStopDeck`'s exact pre-Story-2.5 logic. */
+    fun onStop(deckId: DeckId) {
+        val deck = decks[deckId] ?: return
+        // Cancelling the load job also cancels its structured-child analysis job, if any (see
+        // onTrackTap's KDoc).
+        loadJobs[deckId]?.cancel()
+        // review, code review 2026-08-16: same stale-glow-after-track-change guard as onTrackTap.
+        cancelEqResumeJobs(deckId)
+        cancelTempoResumeJobs(deckId)
+        cancelPhaseResumeJobs(deckId)
+        scope.launch {
+            deck.stop()
+            audioEnginePort.clearDecodedTrackSource()
+            store.dispatch(Command.DeckStopped(deckId))
+        }
+    }
+
+    /** Cancels every pending EQ automation-resume timer for [deckId] (Story 2.7 code review). */
+    private fun cancelEqResumeJobs(deckId: DeckId) {
+        eqResumeJobs.keys.filter { it.first == deckId }.forEach { key -> eqResumeJobs.remove(key)?.cancel() }
+    }
+
+    /** Cancels the pending tempo automation-resume timer for [deckId], if any (Story 2.8). */
+    private fun cancelTempoResumeJobs(deckId: DeckId) {
+        tempoResumeJobs.remove(deckId)?.cancel()
+    }
+
+    /** Cancels the pending phase (jog) automation-resume timer for [deckId], if any (Story 2.8). */
+    private fun cancelPhaseResumeJobs(deckId: DeckId) {
+        phaseResumeJobs.remove(deckId)?.cancel()
+    }
+
+    /**
+     * Real EQ-drag entry point (Story 2.7, AD-3/AD-4/AC-1/AC-2/AC-3). Dispatches a user-initiated
+     * [Command.DeckEqChanged] immediately (true-state, AC-1), then (re)starts that exact
+     * `(deckId, band)`'s resume timer — cancelling any pending timer for the same key first (a
+     * second touch on the same band before the delay elapses restarts the "3s of no adjustment"
+     * window, matching AC-3's literal wording, not "3s since the first touch"). After
+     * [automationResumeDelayMs] elapses with no further call on that band, dispatches
+     * [Command.EqAutomationResumed] — the fully real, demoable-with-real-user-interaction-only
+     * half of AD-4's "user wins, then automation re-engages" contract (see this story's Dev Notes
+     * scope guard for what is deliberately NOT real yet: an automation engine writing a new value
+     * on resume, which requires Epic 3's MixPlan).
+     */
+    fun onEqChanged(deckId: DeckId, band: EqBand, value: Float) {
+        store.dispatch(Command.DeckEqChanged(deckId, band, value, isUserInitiated = true))
+        val key = deckId to band
+        eqResumeJobs[key]?.cancel()
+        eqResumeJobs[key] = scope.launch {
+            delay(automationResumeDelayMs)
+            store.dispatch(Command.EqAutomationResumed(deckId, band))
+        }
+    }
+
+    /**
+     * Real master-volume entry point (Story 2.7, AD-21/AC-4). No timer, no automation-engaged
+     * bookkeeping — master volume is user-only, full stop; there is nothing to abort or resume.
+     */
+    fun onMasterVolumeChanged(value: Float) {
+        store.dispatch(Command.MasterVolumeChanged(value))
+    }
+
+    /**
+     * Real crossfader entry point (Story 2.9, AD-21/AC-1/AC-2). Identical shape to
+     * [onMasterVolumeChanged] — no timer, no automation-engaged bookkeeping. The crossfader is
+     * user-only, full stop; there is nothing to abort or resume.
+     */
+    fun onCrossfaderChanged(value: Float) {
+        store.dispatch(Command.CrossfaderChanged(value))
+    }
+
+    /**
+     * Real tempo-slider entry point (Story 2.8, AD-4/AC-1/AC-2/AC-3). Identical shape to
+     * [onEqChanged] but against `ControlId.TEMPO` directly (one tempo control per deck, no
+     * `EqBand`-style indirection needed). [onSpeedBump] routes through this exact method too —
+     * the mechanism that structurally guarantees AC-2's "slider always reflects the bumped value."
+     */
+    fun onTempoChanged(deckId: DeckId, value: Float) {
+        store.dispatch(Command.DeckTempoChanged(deckId, value, isUserInitiated = true))
+        tempoResumeJobs[deckId]?.cancel()
+        tempoResumeJobs[deckId] = scope.launch {
+            delay(automationResumeDelayMs)
+            store.dispatch(Command.TempoAutomationResumed(deckId))
+        }
+    }
+
+    /**
+     * Real speed-bump entry point (Story 2.8, AC-2). Reads the deck's current tempo and applies
+     * [delta] through [onTempoChanged] — the same entry point the slider drag uses — so the
+     * slider and the speed-bump buttons can never disagree by construction, not by convention.
+     * The out-of-range coercion happens once, in [MixerReducer] — this method does not clamp.
+     */
+    fun onSpeedBump(deckId: DeckId, delta: Float) {
+        val current = store.state.value.decks[deckId]?.tempo ?: return
+        onTempoChanged(deckId, current + delta)
+    }
+
+    /**
+     * Real jog entry point (Story 2.8, AD-4/AC-3). Dispatches [Command.DeckJogNudged]
+     * unconditionally (a jog is always user-input, see the command's own KDoc), then
+     * (re)starts `ControlId.PHASE`'s own separate resume timer. **Never dispatches anything
+     * tempo-related** — the concrete mechanism proving AC-3's "jog never aborts BPM-lock/tempo
+     * automation": this method's own resume cycle only ever touches `ControlId.PHASE`.
+     */
+    fun onJogNudge(deckId: DeckId, delta: Float) {
+        store.dispatch(Command.DeckJogNudged(deckId, delta))
+        phaseResumeJobs[deckId]?.cancel()
+        phaseResumeJobs[deckId] = scope.launch {
+            delay(automationResumeDelayMs)
+            store.dispatch(Command.PhaseAutomationResumed(deckId))
+        }
+    }
+
+    private companion object {
+        const val TRANSPORT_SYNC_INTERVAL_MS = 200L
+    }
+}

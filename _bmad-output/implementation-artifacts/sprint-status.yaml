@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-08-15
+last_updated: 2026-08-16 (2-9 → done)
 project: OCBP Auto Mixer
 project_key: NOKEY
 tracking_system: file-system
@@ -62,11 +62,11 @@ development_status:
   2-2-analysis-build-spike-analyzer-interface: done
   2-3-play-a-track-on-deck-1: done
   2-4-bpm-key-on-load-tag-read-detect-write-back: done
-  2-5-mixerstate-command-pipeline-reducer: backlog
-  2-6-deck-layout-unfolded-two-deck-folded-single-deck-view-states: backlog
-  2-7-eq-master-volume-automation-true-state: backlog
-  2-8-tempo-speed-bump-jog-sync-indicator: backlog
-  2-9-crossfader-progress-line-transport: backlog
+  2-5-mixerstate-command-pipeline-reducer: done
+  2-6-deck-layout-unfolded-two-deck-folded-single-deck-view-states: done
+  2-7-eq-master-volume-automation-true-state: done
+  2-8-tempo-speed-bump-jog-sync-indicator: done
+  2-9-crossfader-progress-line-transport: done
   epic-2-retrospective: optional
 
   epic-3: backlog

@@ -25,6 +25,8 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         return toDeliver
     }
 
+    override fun totalFrames(): Long = totalFrames.toLong()
+
     override fun close() {
         closed = true
     }
@@ -155,5 +157,52 @@ class DeckTest {
         Thread.sleep(200)
         deck.stop()
         // No assertion beyond "did not hang/crash" - the backoff path is exercised above.
+    }
+
+    @Test
+    fun `load resets positionFrames to 0 and sets totalFrames from the decoder (Story 2_9, AC-3)`() {
+        val deck = Deck(FakeDecodePort(totalFrames = 250_000)) { _, count -> count }
+        deck.load(source())
+        assertEquals(0L, deck.positionFrames)
+        assertEquals(250_000L, deck.totalFrames)
+    }
+
+    @Test
+    fun `playing through a fixture increments positionFrames by the cumulative accepted-frame counts`() {
+        val pushedFrameCount = AtomicInteger(0)
+        val deck = Deck(FakeDecodePort(totalFrames = 5_000_000)) { _, count ->
+            Thread.sleep(1) // same backpressure-simulation technique the "pause" test above uses
+            pushedFrameCount.addAndGet(count)
+            count
+        }
+        deck.load(source())
+        deck.play()
+
+        val deadline = System.currentTimeMillis() + 2_000
+        while (pushedFrameCount.get() == 0 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        // Pause (not stop) so both counters freeze together - stop() would reset positionFrames,
+        // and reading two independently-updated counters from a live background thread without
+        // pausing first would be an inherent, unfixable race.
+        deck.pause()
+        Thread.sleep(150) // grace window for any in-flight chunk to finish (same as the pause test above)
+        val pushedTotal = pushedFrameCount.get()
+        val positionAfterPause = deck.positionFrames
+
+        deck.stop()
+        assertEquals(pushedTotal.toLong(), positionAfterPause, "positionFrames must equal the exact cumulative accepted-frames count")
+    }
+
+    @Test
+    fun `stop resets positionFrames to 0 without touching totalFrames`() {
+        val deck = Deck(FakeDecodePort(totalFrames = 200_000)) { _, count -> count }
+        deck.load(source())
+        deck.play()
+        Thread.sleep(50)
+        deck.stop()
+
+        assertEquals(0L, deck.positionFrames)
+        assertEquals(200_000L, deck.totalFrames, "totalFrames must survive stop() - a stopped-but-still-loaded deck's total duration is still meaningful to show")
     }
 }

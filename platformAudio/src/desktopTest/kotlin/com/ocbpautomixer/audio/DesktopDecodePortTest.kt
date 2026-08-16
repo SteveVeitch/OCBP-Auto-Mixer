@@ -118,4 +118,26 @@ class DesktopDecodePortTest {
         assertEquals(0, decoder.decodeNextChunk(out))
         decoder.close()
     }
+
+    @Test
+    fun `WavTrackDecoder totalFrames returns an exact 48kHz-equivalent duration (Story 2_9, AC-3)`() {
+        val port = DesktopDecodePort()
+        val wav = generateWavFixture(sampleRate = 44_100, channels = 2, seconds = 1.0, frequencyHz = 440.0)
+        val decoder = port.openDecoder(source(wav))
+
+        // A 1.0s WAV at 44.1kHz has an exact 44_100-frame length in source-rate frames; converted
+        // to this port's 48kHz output-frame contract, that lands close to 48_000 (same tolerance
+        // window the existing decode-output-length test above already uses for resampling).
+        val totalFrames = decoder.totalFrames()
+        decoder.close()
+
+        assertTrue(totalFrames > 0, "expected a positive totalFrames for a WAV with a known frame length")
+        assertTrue(kotlin.math.abs(totalFrames - 48_000L) < 2_000L, "expected ~48000 total frames, got $totalFrames")
+    }
+
+    // review: Mp3TrackDecoder.totalFrames()'s best-effort CBR-style estimate has no equivalent
+    // test here - this project has no pure-JVM MP3 *encoder* available to generate a fixture at
+    // test time (the identical, already-accepted limitation Story 2.3's own Dev Notes documented
+    // for Mp3TrackDecoder's decode-output coverage; manual/narrative on-device verification only,
+    // see this story's Task 9).
 }

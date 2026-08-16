@@ -27,6 +27,14 @@ interface TrackDecoder {
      */
     fun decodeNextChunk(out: FloatArray): Int
 
+    /**
+     * Total track duration expressed in 48 kHz output frames (Story 2.9, FR-2.2/AC-3 — matches
+     * this port's own all-output-is-48kHz-stereo contract). Returns `-1L` if the duration cannot
+     * be cheaply determined at decoder-open time (e.g. a VBR MP3 with no reliable header field) —
+     * callers must treat `-1` as *unknown*, never as a zero-length track.
+     */
+    fun totalFrames(): Long
+
     /** Releases all decoder resources. Safe to call more than once. */
     fun close()
 }

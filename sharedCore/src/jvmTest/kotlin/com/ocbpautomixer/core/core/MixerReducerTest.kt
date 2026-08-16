@@ -1,0 +1,331 @@
+package com.ocbpautomixer.core.core
+
+import com.ocbpautomixer.core.audio.DeckTransportState
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * Story 2.5, Task 3: exhaustive per-`Command` coverage plus the three precedence-nuance cases
+ * that must faithfully replicate `App.kt`'s pre-Story-2.5 poller/onTrackTap/onPlayPause/onStopDeck
+ * behavior exactly (these have already been the site of a real bug once each in this project's
+ * history — Story 2.3's pause-drain bug, Story 2.4's analysis-cancellation bug — so precedence is
+ * tested explicitly here, not just "does it compile").
+ */
+class MixerReducerTest {
+
+    /** kotlin.test's assertEquals has no Float-delta overload (that's JUnit-specific) - a small tolerance helper for phase-wraparound arithmetic. */
+    private fun assertFloatEquals(expected: Float, actual: Float, tolerance: Float = 0.0001f) {
+        assertTrue(kotlin.math.abs(expected - actual) < tolerance, "expected $expected but was $actual")
+    }
+
+    @Test
+    fun `DeckTrackLoaded sets now-playing identity and clears the status message`() {
+        val state = MixerState()
+        val next = MixerReducer.reduce(state, Command.DeckTrackLoaded(DeckId.DECK_1, trackId = 42L, title = "Track A"))
+        val deck = next.decks.getValue(DeckId.DECK_1)
+        assertEquals(42L, deck.nowPlayingTrackId)
+        assertEquals("Track A", deck.nowPlayingTitle)
+        assertEquals("", deck.statusMessage)
+    }
+
+    @Test
+    fun `DeckPlaying and DeckPaused only touch transportState`() {
+        val loaded = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, 1L, "T"))
+        val playing = MixerReducer.reduce(loaded, Command.DeckPlaying(DeckId.DECK_1))
+        assertEquals(DeckTransportState.PLAYING, playing.decks.getValue(DeckId.DECK_1).transportState)
+        assertEquals(1L, playing.decks.getValue(DeckId.DECK_1).nowPlayingTrackId)
+
+        val paused = MixerReducer.reduce(playing, Command.DeckPaused(DeckId.DECK_1))
+        assertEquals(DeckTransportState.PAUSED, paused.decks.getValue(DeckId.DECK_1).transportState)
+        assertEquals(1L, paused.decks.getValue(DeckId.DECK_1).nowPlayingTrackId)
+    }
+
+    @Test
+    fun `DeckStopped clears transport state, now-playing identity, and status message`() {
+        var state = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, 1L, "T"))
+        state = MixerReducer.reduce(state, Command.DeckPlaying(DeckId.DECK_1))
+        state = MixerReducer.reduce(state, Command.DeckMessage(DeckId.DECK_1, "some message"))
+
+        val stopped = MixerReducer.reduce(state, Command.DeckStopped(DeckId.DECK_1))
+        val deck = stopped.decks.getValue(DeckId.DECK_1)
+        assertEquals(DeckTransportState.STOPPED, deck.transportState)
+        assertEquals(null, deck.nowPlayingTrackId)
+        assertEquals(null, deck.nowPlayingTitle)
+        assertEquals("", deck.statusMessage)
+    }
+
+    @Test
+    fun `DeckMessage unconditionally overwrites the status message`() {
+        val state = MixerReducer.reduce(MixerState(), Command.DeckMessage(DeckId.DECK_1, "This file can't be played on this device."))
+        assertEquals("This file can't be played on this device.", state.decks.getValue(DeckId.DECK_1).statusMessage)
+
+        val cleared = MixerReducer.reduce(state, Command.DeckMessage(DeckId.DECK_1, ""))
+        assertEquals("", cleared.decks.getValue(DeckId.DECK_1).statusMessage)
+    }
+
+    @Test
+    fun `DeckTransportSynced with a null lastError never clobbers an existing status message`() {
+        val messaged = MixerReducer.reduce(MixerState(), Command.DeckMessage(DeckId.DECK_1, Command.ANALYZING_MESSAGE))
+
+        val synced = MixerReducer.reduce(
+            messaged,
+            Command.DeckTransportSynced(DeckId.DECK_1, DeckTransportState.PLAYING, lastError = null, isAtEndOfStream = false),
+        )
+
+        assertEquals(DeckTransportState.PLAYING, synced.decks.getValue(DeckId.DECK_1).transportState)
+        assertEquals(Command.ANALYZING_MESSAGE, synced.decks.getValue(DeckId.DECK_1).statusMessage, "a null lastError must never clobber the existing message")
+    }
+
+    @Test
+    fun `DeckTransportSynced with a non-null lastError overwrites the status message`() {
+        val state = MixerState()
+        val synced = MixerReducer.reduce(
+            state,
+            Command.DeckTransportSynced(DeckId.DECK_1, DeckTransportState.STOPPED, lastError = "Playback stopped - this file could not be decoded.", isAtEndOfStream = false),
+        )
+        assertEquals("Playback stopped - this file could not be decoded.", synced.decks.getValue(DeckId.DECK_1).statusMessage)
+    }
+
+    @Test
+    fun `DeckTransportSynced with isAtEndOfStream clears now-playing identity only when a track was loaded`() {
+        var state = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, 7L, "Track"))
+        state = MixerReducer.reduce(state, Command.DeckPlaying(DeckId.DECK_1))
+
+        val synced = MixerReducer.reduce(
+            state,
+            Command.DeckTransportSynced(DeckId.DECK_1, DeckTransportState.STOPPED, lastError = null, isAtEndOfStream = true),
+        )
+        val deck = synced.decks.getValue(DeckId.DECK_1)
+        assertEquals(null, deck.nowPlayingTrackId)
+        assertEquals(null, deck.nowPlayingTitle)
+    }
+
+    @Test
+    fun `DeckTransportSynced with isAtEndOfStream but no loaded track is a no-op on now-playing fields`() {
+        val state = MixerState()
+        val synced = MixerReducer.reduce(
+            state,
+            Command.DeckTransportSynced(DeckId.DECK_1, DeckTransportState.STOPPED, lastError = null, isAtEndOfStream = true),
+        )
+        val deck = synced.decks.getValue(DeckId.DECK_1)
+        assertEquals(null, deck.nowPlayingTrackId)
+        assertEquals(null, deck.nowPlayingTitle)
+    }
+
+    @Test
+    fun `DeckAnalysisFinished succeeded clears the analyzing message`() {
+        val messaged = MixerReducer.reduce(MixerState(), Command.DeckMessage(DeckId.DECK_1, Command.ANALYZING_MESSAGE))
+        val finished = MixerReducer.reduce(messaged, Command.DeckAnalysisFinished(DeckId.DECK_1, succeeded = true))
+        assertEquals("", finished.decks.getValue(DeckId.DECK_1).statusMessage)
+    }
+
+    @Test
+    fun `DeckAnalysisFinished failed sets the failure message`() {
+        val messaged = MixerReducer.reduce(MixerState(), Command.DeckMessage(DeckId.DECK_1, Command.ANALYZING_MESSAGE))
+        val finished = MixerReducer.reduce(messaged, Command.DeckAnalysisFinished(DeckId.DECK_1, succeeded = false))
+        assertEquals(Command.ANALYSIS_FAILED_MESSAGE, finished.decks.getValue(DeckId.DECK_1).statusMessage)
+    }
+
+    @Test
+    fun `DeckAnalysisFinished is a no-op when the status message already changed since analysis started`() {
+        var state = MixerReducer.reduce(MixerState(), Command.DeckMessage(DeckId.DECK_1, Command.ANALYZING_MESSAGE))
+        // Something else (e.g. a real playback error via DeckTransportSynced) changed the message meanwhile.
+        state = MixerReducer.reduce(
+            state,
+            Command.DeckTransportSynced(DeckId.DECK_1, DeckTransportState.STOPPED, lastError = "Playback stopped.", isAtEndOfStream = false),
+        )
+
+        val finished = MixerReducer.reduce(state, Command.DeckAnalysisFinished(DeckId.DECK_1, succeeded = true))
+        assertEquals("Playback stopped.", finished.decks.getValue(DeckId.DECK_1).statusMessage, "must not clobber an unrelated message change")
+    }
+
+    @Test
+    fun `commands for one deck never affect the other deck`() {
+        val state = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, 1L, "Deck 1 track"))
+        assertEquals(DeckState(id = DeckId.DECK_2), state.decks.getValue(DeckId.DECK_2))
+    }
+
+    @Test
+    fun `user-initiated DeckEqChanged updates the correct band and clears only that band's automation flag`() {
+        val state = MixerReducer.reduce(MixerState(), Command.DeckEqChanged(DeckId.DECK_1, EqBand.BASS, 0.75f, isUserInitiated = true))
+        val deck = state.decks.getValue(DeckId.DECK_1)
+        assertEquals(0.75f, deck.eq.bass)
+        assertEquals(0.5f, deck.eq.mid, "other bands must be untouched")
+        assertEquals(0.5f, deck.eq.treble, "other bands must be untouched")
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.EQ_BASS))
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.EQ_MID), "other controls' flags must be untouched")
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.EQ_TREBLE), "other controls' flags must be untouched")
+    }
+
+    @Test
+    fun `automation-initiated DeckEqChanged updates the value and sets the automation flag (AC-2 pipeline-level proof - no production caller dispatches isUserInitiated=false this story)`() {
+        val state = MixerReducer.reduce(MixerState(), Command.DeckEqChanged(DeckId.DECK_1, EqBand.TREBLE, 0.2f, isUserInitiated = false))
+        val deck = state.decks.getValue(DeckId.DECK_1)
+        assertEquals(0.2f, deck.eq.treble)
+        assertEquals(true, deck.automationEngaged.getValue(ControlId.EQ_TREBLE))
+    }
+
+    @Test
+    fun `DeckEqChanged coerces out-of-range values into 0f-1f`() {
+        val state = MixerReducer.reduce(MixerState(), Command.DeckEqChanged(DeckId.DECK_1, EqBand.MID, 1.5f, isUserInitiated = true))
+        assertEquals(1f, state.decks.getValue(DeckId.DECK_1).eq.mid)
+
+        val negative = MixerReducer.reduce(MixerState(), Command.DeckEqChanged(DeckId.DECK_1, EqBand.MID, -0.5f, isUserInitiated = true))
+        assertEquals(0f, negative.decks.getValue(DeckId.DECK_1).eq.mid)
+    }
+
+    @Test
+    fun `EqAutomationResumed sets the automation flag true without touching the eq value`() {
+        val userMoved = MixerReducer.reduce(MixerState(), Command.DeckEqChanged(DeckId.DECK_1, EqBand.BASS, 0.9f, isUserInitiated = true))
+        assertEquals(false, userMoved.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.EQ_BASS))
+
+        val resumed = MixerReducer.reduce(userMoved, Command.EqAutomationResumed(DeckId.DECK_1, EqBand.BASS))
+        val deck = resumed.decks.getValue(DeckId.DECK_1)
+        assertEquals(true, deck.automationEngaged.getValue(ControlId.EQ_BASS))
+        assertEquals(0.9f, deck.eq.bass, "resume must never change the value - there is no automation target to ramp toward yet")
+    }
+
+    @Test
+    fun `MasterVolumeChanged updates masterVolume, coerces out-of-range input, and never touches any deck's eq or automationEngaged`() {
+        val state = MixerReducer.reduce(MixerState(), Command.MasterVolumeChanged(0.3f))
+        assertEquals(0.3f, state.masterVolume)
+        assertEquals(DeckState(id = DeckId.DECK_1), state.decks.getValue(DeckId.DECK_1))
+        assertEquals(DeckState(id = DeckId.DECK_2), state.decks.getValue(DeckId.DECK_2))
+
+        val coercedHigh = MixerReducer.reduce(MixerState(), Command.MasterVolumeChanged(2f))
+        assertEquals(1f, coercedHigh.masterVolume)
+        val coercedLow = MixerReducer.reduce(MixerState(), Command.MasterVolumeChanged(-1f))
+        assertEquals(0f, coercedLow.masterVolume)
+    }
+
+    @Test
+    fun `user-initiated DeckTempoChanged updates tempo (coerced to TEMPO_MIN-TEMPO_MAX) and clears the TEMPO flag`() {
+        val state = MixerReducer.reduce(MixerState(), Command.DeckTempoChanged(DeckId.DECK_1, 1.04f, isUserInitiated = true))
+        val deck = state.decks.getValue(DeckId.DECK_1)
+        assertEquals(1.04f, deck.tempo)
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.TEMPO))
+
+        val tooHigh = MixerReducer.reduce(MixerState(), Command.DeckTempoChanged(DeckId.DECK_1, 5f, isUserInitiated = true))
+        assertEquals(Command.TEMPO_MAX, tooHigh.decks.getValue(DeckId.DECK_1).tempo)
+        val tooLow = MixerReducer.reduce(MixerState(), Command.DeckTempoChanged(DeckId.DECK_1, 0.1f, isUserInitiated = true))
+        assertEquals(Command.TEMPO_MIN, tooLow.decks.getValue(DeckId.DECK_1).tempo)
+    }
+
+    @Test
+    fun `automation-initiated DeckTempoChanged updates the value and sets the flag (AC-2 pipeline-level proof - no production caller dispatches isUserInitiated=false this story)`() {
+        val state = MixerReducer.reduce(MixerState(), Command.DeckTempoChanged(DeckId.DECK_1, 0.95f, isUserInitiated = false))
+        val deck = state.decks.getValue(DeckId.DECK_1)
+        assertEquals(0.95f, deck.tempo)
+        assertEquals(true, deck.automationEngaged.getValue(ControlId.TEMPO))
+    }
+
+    @Test
+    fun `TempoAutomationResumed sets the flag true without touching tempo`() {
+        val userMoved = MixerReducer.reduce(MixerState(), Command.DeckTempoChanged(DeckId.DECK_1, 1.06f, isUserInitiated = true))
+        val resumed = MixerReducer.reduce(userMoved, Command.TempoAutomationResumed(DeckId.DECK_1))
+        val deck = resumed.decks.getValue(DeckId.DECK_1)
+        assertEquals(true, deck.automationEngaged.getValue(ControlId.TEMPO))
+        assertEquals(1.06f, deck.tempo, "resume must never change the value")
+    }
+
+    @Test
+    fun `DeckJogNudged updates jogPhaseOffset with wraparound and always clears the PHASE flag`() {
+        val state = MixerReducer.reduce(MixerState(), Command.DeckJogNudged(DeckId.DECK_1, 0.1f))
+        var deck = state.decks.getValue(DeckId.DECK_1)
+        assertFloatEquals(0.1f, deck.jogPhaseOffset)
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.PHASE))
+
+        // Wraps past 1.0 back toward 0.
+        var wrapped = MixerReducer.reduce(MixerState(decks = mapOf(
+            DeckId.DECK_1 to DeckState(id = DeckId.DECK_1, jogPhaseOffset = 0.95f),
+            DeckId.DECK_2 to DeckState(id = DeckId.DECK_2),
+        )), Command.DeckJogNudged(DeckId.DECK_1, 0.1f))
+        deck = wrapped.decks.getValue(DeckId.DECK_1)
+        assertFloatEquals(0.05f, deck.jogPhaseOffset)
+
+        // A negative delta wraps toward 1.0, never negative.
+        wrapped = MixerReducer.reduce(MixerState(decks = mapOf(
+            DeckId.DECK_1 to DeckState(id = DeckId.DECK_1, jogPhaseOffset = 0.05f),
+            DeckId.DECK_2 to DeckState(id = DeckId.DECK_2),
+        )), Command.DeckJogNudged(DeckId.DECK_1, -0.1f))
+        deck = wrapped.decks.getValue(DeckId.DECK_1)
+        assertFloatEquals(0.95f, deck.jogPhaseOffset)
+        assertTrue(deck.jogPhaseOffset >= 0f, "phase must never go negative")
+    }
+
+    @Test
+    fun `PhaseAutomationResumed sets the flag true without touching jogPhaseOffset`() {
+        val nudged = MixerReducer.reduce(MixerState(), Command.DeckJogNudged(DeckId.DECK_1, 0.2f))
+        val resumed = MixerReducer.reduce(nudged, Command.PhaseAutomationResumed(DeckId.DECK_1))
+        val deck = resumed.decks.getValue(DeckId.DECK_1)
+        assertEquals(true, deck.automationEngaged.getValue(ControlId.PHASE))
+        assertFloatEquals(0.2f, deck.jogPhaseOffset)
+    }
+
+    @Test
+    fun `DeckTempoChanged and DeckJogNudged never affect each other's control flag or the EQ-master-volume fields`() {
+        val tempoChanged = MixerReducer.reduce(MixerState(), Command.DeckTempoChanged(DeckId.DECK_1, 1.03f, isUserInitiated = true))
+        assertEquals(false, tempoChanged.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.PHASE), "tempo change must not touch PHASE's flag (stays at its untouched default)")
+
+        val jogNudged = MixerReducer.reduce(MixerState(), Command.DeckJogNudged(DeckId.DECK_1, 0.1f))
+        val deck = jogNudged.decks.getValue(DeckId.DECK_1)
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.TEMPO), "jog nudge must not touch TEMPO's flag (stays at its untouched default)")
+        assertEquals(1.0f, deck.tempo, "jog nudge must not touch the tempo value")
+        assertEquals(EqState(), deck.eq, "jog/tempo commands must not touch EQ")
+    }
+
+    @Test
+    fun `CrossfaderChanged updates MixerState-crossfader, coerces out-of-range input, and never touches any deck`() {
+        val state = MixerReducer.reduce(MixerState(), Command.CrossfaderChanged(0.7f))
+        assertEquals(0.7f, state.crossfader)
+        assertEquals(DeckState(id = DeckId.DECK_1), state.decks.getValue(DeckId.DECK_1))
+        assertEquals(DeckState(id = DeckId.DECK_2), state.decks.getValue(DeckId.DECK_2))
+
+        val coercedHigh = MixerReducer.reduce(MixerState(), Command.CrossfaderChanged(2f))
+        assertEquals(1f, coercedHigh.crossfader)
+        val coercedLow = MixerReducer.reduce(MixerState(), Command.CrossfaderChanged(-1f))
+        assertEquals(0f, coercedLow.crossfader)
+    }
+
+    @Test
+    fun `DeckTransportSynced always writes positionFrames and totalFrames unconditionally`() {
+        val synced = MixerReducer.reduce(
+            MixerState(),
+            Command.DeckTransportSynced(
+                DeckId.DECK_1,
+                DeckTransportState.PLAYING,
+                lastError = null,
+                isAtEndOfStream = false,
+                positionFrames = 48_000L,
+                totalFrames = 480_000L,
+            ),
+        )
+        val deck = synced.decks.getValue(DeckId.DECK_1)
+        assertEquals(48_000L, deck.positionFrames)
+        assertEquals(480_000L, deck.totalFrames)
+    }
+
+    @Test
+    fun `DeckTransportSynced position-total fields are isolated from the other fields it already covers`() {
+        // A synced update with a fresh position/total must not disturb an existing, unrelated
+        // status message (mirrors the existing lastError-isolation test's spirit).
+        val messaged = MixerReducer.reduce(MixerState(), Command.DeckMessage(DeckId.DECK_1, Command.ANALYZING_MESSAGE))
+        val synced = MixerReducer.reduce(
+            messaged,
+            Command.DeckTransportSynced(
+                DeckId.DECK_1,
+                DeckTransportState.PLAYING,
+                lastError = null,
+                isAtEndOfStream = false,
+                positionFrames = 1_000L,
+                totalFrames = 2_000L,
+            ),
+        )
+        val deck = synced.decks.getValue(DeckId.DECK_1)
+        assertEquals(Command.ANALYZING_MESSAGE, deck.statusMessage, "position/total sync must not clobber an unrelated status message")
+        assertEquals(1_000L, deck.positionFrames)
+        assertEquals(2_000L, deck.totalFrames)
+    }
+}
+

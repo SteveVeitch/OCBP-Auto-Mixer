@@ -35,6 +35,7 @@ kotlin {
             dependencies {
                 implementation(libs.sqldelight.runtime)
                 implementation(libs.kotlinx.serialization.json)
+                implementation(libs.kotlinx.coroutines.core)
             }
         }
         val jvmAndAndroidMain by creating {

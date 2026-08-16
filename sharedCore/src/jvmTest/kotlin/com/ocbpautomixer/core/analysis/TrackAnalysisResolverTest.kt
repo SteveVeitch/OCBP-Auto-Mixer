@@ -63,22 +63,23 @@ class TrackAnalysisResolverTest {
             BeatGrid(startFrame = startFrame, intervalFrames = 1000L)
     }
 
-    private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
-        private var delivered = 0
-        override fun decodeNextChunk(out: FloatArray): Int {
-            val outFrames = out.size / 2
-            val remaining = totalFrames - delivered
-            if (remaining <= 0) return 0
-            val toDeliver = minOf(outFrames, remaining)
-            for (i in 0 until toDeliver) {
-                out[i * 2] = 0.5f
-                out[i * 2 + 1] = 0.5f
-            }
-            delivered += toDeliver
-            return toDeliver
+private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
+    private var delivered = 0
+    override fun decodeNextChunk(out: FloatArray): Int {
+        val outFrames = out.size / 2
+        val remaining = totalFrames - delivered
+        if (remaining <= 0) return 0
+        val toDeliver = minOf(outFrames, remaining)
+        for (i in 0 until toDeliver) {
+            out[i * 2] = 0.5f
+            out[i * 2 + 1] = 0.5f
         }
-        override fun close() = Unit
+        delivered += toDeliver
+        return toDeliver
     }
+    override fun totalFrames(): Long = totalFrames.toLong()
+    override fun close() = Unit
+}
 
     private class FakeDecodePort(private val totalFrames: Int = 48_000, private val decodable: Boolean = true) : DecodePort {
         var openCount = 0

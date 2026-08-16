@@ -11,10 +11,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.Button
 import androidx.compose.material.Divider
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.Surface
@@ -29,7 +29,6 @@ import com.ocbpautomixer.app.ui.UiColors
 import com.ocbpautomixer.app.ui.UiShapes
 import com.ocbpautomixer.app.ui.UiSpacing
 import com.ocbpautomixer.app.ui.UiType
-import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.metadata.FilterDimension
 import com.ocbpautomixer.core.metadata.LibraryFilter
 import com.ocbpautomixer.core.metadata.LibraryFilterOptions
@@ -41,9 +40,9 @@ import com.ocbpautomixer.core.metadata.LibraryTrack
  * (UX-DR18). A filter chip bar (UX-DR18 `filter-chip`) filters via plain SQL (AD-11) with
  * include-all clearing every dimension (FR-1.3).
  *
- * Story 2.3: row taps now load+play Deck 1 via [onTrackTap] (temporary, minimal wiring - a real
- * deck UI/transport surface lands in Story 2.6; this is deliberately reusing the existing Library
- * screen per Story 1.3's own Dev Notes, not new product UI).
+ * Story 2.6: reached from `MixerScreen` via [onTrackTap]'s "Load" affordance / [onBackToMixer]'s
+ * nav button — the real deck transport surface now lives in `DeckColumn`, not here (superseding
+ * Story 2.3's temporary `DeckOneTransportBar`, which this screen no longer renders).
  */
 @Composable
 fun LibraryScreen(
@@ -53,15 +52,15 @@ fun LibraryScreen(
     onFilterChange: (LibraryFilter) -> Unit,
     onAddLibrary: () -> Unit,
     onOpenSettings: () -> Unit,
+    onBackToMixer: () -> Unit,
     nowPlayingTrackId: Long? = null,
-    nowPlayingTitle: String? = null,
-    transportState: DeckTransportState = DeckTransportState.STOPPED,
-    transportMessage: String = "",
     onTrackTap: (LibraryTrack) -> Unit = {},
-    onPlayPause: () -> Unit = {},
-    onStop: () -> Unit = {},
 ) {
-    Column(modifier = Modifier.fillMaxSize().background(UiColors.SurfaceBase)) {
+    // review, code review 2026-08-15 (on-device finding): statusBarsPadding() - this project
+    // targets API 36, which enforces edge-to-edge display; without this, the top app-bar row
+    // (Back to Mixer/Settings/Add a library folder) renders under the status bar's own
+    // touch-intercepting zone and none of its buttons are reachable on real hardware.
+    Column(modifier = Modifier.fillMaxSize().background(UiColors.SurfaceBase).statusBarsPadding()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S3),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -69,6 +68,9 @@ fun LibraryScreen(
         ) {
             Text("Library", color = UiColors.InkPrimary, style = UiType.Display)
             Row(horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2)) {
+                TextButton(onClick = onBackToMixer) {
+                    Text("Back to Mixer", color = UiColors.InkPrimary, style = UiType.ControlLabel)
+                }
                 TextButton(onClick = onOpenSettings) {
                     Text("Settings", color = UiColors.InkPrimary, style = UiType.ControlLabel)
                 }
@@ -86,52 +88,9 @@ fun LibraryScreen(
                 }
             }
         }
-        DeckOneTransportBar(
-            nowPlayingTitle = nowPlayingTitle,
-            transportState = transportState,
-            message = transportMessage,
-            onPlayPause = onPlayPause,
-            onStop = onStop,
-        )
     }
 }
 
-/**
- * Minimal, temporary Deck 1 transport surface (Story 2.3) - shows the loaded track's title,
- * play/pause/stop, and the AC-5 "can't play" message. Superseded by Story 2.6's real deck UI.
- */
-@Composable
-private fun DeckOneTransportBar(
-    nowPlayingTitle: String?,
-    transportState: DeckTransportState,
-    message: String,
-    onPlayPause: () -> Unit,
-    onStop: () -> Unit,
-) {
-    if (nowPlayingTitle == null && message.isEmpty()) return
-    Row(
-        modifier = Modifier.fillMaxWidth().background(UiColors.SurfaceBase).padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S3),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = message.ifEmpty { "Deck 1: ${nowPlayingTitle.orEmpty()} (${transportState.name.lowercase()})" },
-            color = UiColors.InkPrimary,
-            style = UiType.Meta,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (nowPlayingTitle != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2)) {
-                Button(onClick = onPlayPause) {
-                    Text(if (transportState == DeckTransportState.PLAYING) "Pause" else "Play")
-                }
-                Button(onClick = onStop) { Text("Stop") }
-            }
-        }
-    }
-}
 
 /**
  * Filter chip bar (Story 1.4, UX-DR18): include-all first, then one chip per distinct tag value per

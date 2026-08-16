@@ -6,7 +6,6 @@ import com.ocbpautomixer.core.metadata.AudioSource
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
-import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javazoom.jl.decoder.Bitstream
 import javazoom.jl.decoder.Decoder
@@ -129,6 +128,18 @@ private class WavTrackDecoder(file: File) : TrackDecoder {
         stream.close()
     }
 
+    /**
+     * Story 2.9 (FR-2.2/AC-3): [stream.frameLength] (source-rate frames, already held by
+     * `AudioInputStream`) converted to this port's 48 kHz output-frame contract. Returns `-1L`
+     * (unknown, not a zero-length track) if the WAV header didn't specify a frame length
+     * (`AudioSystem.NOT_SPECIFIED`) - a metadata-only read, no decode/render-graph involvement.
+     */
+    override fun totalFrames(): Long {
+        val sourceFrameLength = stream.frameLength
+        if (sourceFrameLength < 0 || sourceFrameLength.toInt() == AudioSystem.NOT_SPECIFIED) return -1L
+        return (sourceFrameLength * OUTPUT_SAMPLE_RATE.toDouble() / sourceSampleRate).toLong()
+    }
+
     private companion object {
         const val SOURCE_CHUNK_FRAMES = 4_096
     }
@@ -143,6 +154,36 @@ private class Mp3TrackDecoder(file: File) : TrackDecoder {
     private var pendingFrames = 0
     private var pendingOffsetFrames = 0
     private var sourceSampleRate = OUTPUT_SAMPLE_RATE
+
+    // Story 2.9 (FR-2.2/AC-3): a best-effort CBR-style duration ESTIMATE, computed once at
+    // construction time via a throwaway Bitstream peek at the first frame header (JLayer's
+    // Header.bitrate() is only available once a frame header has been read) - never
+    // frame-accurate for VBR files, and deliberately never presented as such (see this story's
+    // Dev Notes). Does not consume/disturb the real `bitstream` used for actual playback decode.
+    private val estimatedTotalFrames: Long = estimateTotalFrames(file)
+
+    private fun estimateTotalFrames(file: File): Long {
+        return try {
+            BufferedInputStream(FileInputStream(file)).use { peekInput ->
+                val header = Bitstream(peekInput).readFrame() ?: return -1L
+                val bitrateBps = header.bitrate()
+                // review, code review 2026-08-16: a hostile/corrupted header reporting an
+                // implausibly low but positive bitrate (Story 1.5's "reads fail closed" precedent
+                // for malformed tags) would otherwise blow up durationSeconds toward
+                // Double.MAX_VALUE, which .toLong() silently clamps to Long.MAX_VALUE rather than
+                // throwing - a garbage, permanently-near-zero progress line instead of a crash.
+                // 8_000bps is below the lowest real MP3 bitrate (MPEG-1 Layer III's floor is
+                // 32kbps; this margin also tolerates MPEG-2.5/free-format edge cases) - anything
+                // lower is treated the same as "no usable bitrate," matching the existing
+                // bitrateBps <= 0 fallback below.
+                if (bitrateBps < 8_000) return -1L
+                val durationSeconds = file.length() * 8.0 / bitrateBps
+                (durationSeconds * OUTPUT_SAMPLE_RATE).toLong()
+            }
+        } catch (e: Exception) {
+            -1L
+        }
+    }
 
     override fun decodeNextChunk(out: FloatArray): Int {
         val outFrames = out.size / 2
@@ -196,4 +237,6 @@ private class Mp3TrackDecoder(file: File) : TrackDecoder {
     override fun close() {
         bitstream.close()
     }
+
+    override fun totalFrames(): Long = estimatedTotalFrames
 }

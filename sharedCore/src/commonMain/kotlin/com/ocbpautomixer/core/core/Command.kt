@@ -1,0 +1,153 @@
+package com.ocbpautomixer.core.core
+
+import com.ocbpautomixer.core.audio.DeckTransportState
+
+/**
+ * The single, mandatory-exhaustive-`when` command vocabulary flowing through [MixerReducer]
+ * (Story 2.5, AD-3: "all user input and automation emit commands into one action pipeline; a
+ * single reducer applies them"). One variant per real event this story's `MixerController`
+ * actually dispatches — no speculative EQ/tempo/crossfader/jog commands are added here; Stories
+ * 2.7-2.9 each add their own variants when they add the real controls that emit them.
+ */
+sealed interface Command {
+    /** Track finished loading and is about to play — sets the deck's now-playing identity, clears any prior status message. */
+    data class DeckTrackLoaded(val deckId: DeckId, val trackId: Long, val title: String) : Command
+
+    /** The deck is (now) playing — transport-state-only transition. */
+    data class DeckPlaying(val deckId: DeckId) : Command
+
+    /** The deck is (now) paused — transport-state-only transition. */
+    data class DeckPaused(val deckId: DeckId) : Command
+
+    /** The deck has (now) stopped — clears the now-playing identity and any status message. */
+    data class DeckStopped(val deckId: DeckId) : Command
+
+    /** Unconditionally sets a deck's single-line status message (can't-play, load-error, tap-start clear, or the in-flight analyzing message). */
+    data class DeckMessage(val deckId: DeckId, val message: String) : Command
+
+    /**
+     * Reconciles [MixerState] with a `Deck`'s own asynchronous, background-IO-thread-driven state
+     * (dispatched every ~200ms by `MixerController`'s polling loop). A `null` [lastError] must
+     * leave the existing `statusMessage` untouched (see [MixerReducer]'s handling) — this mirrors
+     * `Deck.lastError?.let { ... }`'s exact null-safe-call semantics from Story 2.3/2.4.
+     *
+     * [positionFrames]/[totalFrames] (Story 2.9, FR-2.2/AC-3): the deck's decode-ahead position
+     * and the track's total duration, both in 48 kHz output frames. Always overwritten
+     * unconditionally (no guard needed — they simply track whatever `Deck` reports each tick, see
+     * [DeckState.positionFrames]'s KDoc for the "decode-ahead proxy, not true audible position"
+     * caveat).
+     */
+    data class DeckTransportSynced(
+        val deckId: DeckId,
+        val transportState: DeckTransportState,
+        val lastError: String?,
+        val isAtEndOfStream: Boolean,
+        val positionFrames: Long = 0,
+        val totalFrames: Long = -1,
+    ) : Command
+
+    /**
+     * BPM/key detection for this deck's currently-loaded track finished. Only overwrites
+     * `statusMessage` if it currently equals [ANALYZING_MESSAGE] — if something else changed it
+     * meanwhile (a newer load, a real playback error), this is a no-op on `statusMessage`.
+     */
+    data class DeckAnalysisFinished(val deckId: DeckId, val succeeded: Boolean) : Command
+
+    /**
+     * Writes one EQ band's value (Story 2.7, AD-3/AC-1/AC-2). The ONLY command that ever writes
+     * an [EqState] band. [isUserInitiated] `true` clears that band's [ControlId] entry in
+     * [DeckState.automationEngaged] (a user touch aborts automation for that control, AD-4);
+     * `false` sets it (automation wrote this value — "whoever moves it, the surface shows the
+     * result", AC-2).
+     *
+     * **Scope boundary (Story 2.7 Dev Notes):** `isUserInitiated = true` is dispatched by the
+     * real `EqFader` drag gesture — this is the only real production dispatcher this story has.
+     * `isUserInitiated = false` has **no production caller this story** — there is no automation
+     * engine yet (Epic 3). It exists solely so [MixerReducerTest]/[MixerControllerTest] can prove
+     * the pipeline's AC-2 bidirectional contract with a synthetic "automation wrote a value"
+     * dispatch. Do not wire any UI control to dispatch this with `isUserInitiated = false`.
+     */
+    data class DeckEqChanged(val deckId: DeckId, val band: EqBand, val value: Float, val isUserInitiated: Boolean) : Command
+
+    /**
+     * A user touch on this band went quiet for [MixerController]'s resume delay (3s by default,
+     * AD-4/AC-3) — sets that band's [ControlId] entry in [DeckState.automationEngaged] back to
+     * `true`. Dispatched only by `MixerController`'s real resume timer. Deliberately does **not**
+     * change the EQ value — there is no automation engine with a target value to ramp toward yet
+     * (Epic 3's job); "ramps from the current value, never an instant jump" (AC-3) is trivially
+     * satisfied by not changing the value at all on resume, a correct degenerate case.
+     */
+    data class EqAutomationResumed(val deckId: DeckId, val band: EqBand) : Command
+
+    /**
+     * Sets [MixerState.masterVolume] (Story 2.7, AD-21/AC-4). The only global (deck-less)
+     * command in this vocabulary. Always user-originated — master volume has no automation
+     * surface at all, by construction (see [ControlId]'s KDoc); this command deliberately has no
+     * `isUserInitiated` field and never will.
+     */
+    data class MasterVolumeChanged(val value: Float) : Command
+
+    /**
+     * Writes `DeckState.tempo` (Story 2.8, AD-3/AC-1/AC-2). The ONLY command that ever writes it.
+     * `isUserInitiated = true` is dispatched by BOTH the real tempo-slider drag AND the
+     * speed-bump buttons, funneled through the same `MixerController.onTempoChanged` entry point
+     * — structurally, not just conventionally, guaranteeing AC-2's "slider always reflects the
+     * bumped value; they never disagree." Clears `ControlId.TEMPO`'s automation-engaged flag
+     * (AD-4).
+     *
+     * **Scope boundary (identical to `DeckEqChanged`, Story 2.7):** `isUserInitiated = false` has
+     * **no production caller this story** — it exists solely so [MixerReducerTest] can prove the
+     * pipeline's AC-2 bidirectional contract with a synthetic "automation wrote a value" dispatch.
+     * Do not wire any UI control to dispatch this with `isUserInitiated = false`.
+     */
+    data class DeckTempoChanged(val deckId: DeckId, val value: Float, val isUserInitiated: Boolean) : Command
+
+    /**
+     * A user touch on the tempo slider/speed-bump went quiet for the resume delay (AD-4/AC-3) —
+     * sets `ControlId.TEMPO`'s flag back to `true` without changing `tempo` (no automation engine
+     * exists yet to ramp toward — Epic 3's job; same degenerate-but-correct "no instant jump" as
+     * [EqAutomationResumed]).
+     */
+    data class TempoAutomationResumed(val deckId: DeckId) : Command
+
+    /**
+     * Nudges `DeckState.jogPhaseOffset` by [delta] (Story 2.8, AD-4/AC-3). The ONLY command that
+     * ever writes it. **Deliberately has no `isUserInitiated` field** — per AD-4, a jog nudge is
+     * ALWAYS user-input by construction (automation never originates a "jog" event; it would
+     * drive phase directly if it existed) — same "always user-originated, no automation variant,
+     * and never will be" reasoning as [MasterVolumeChanged], not [DeckEqChanged]'s "has both, one
+     * is test-only" shape. Every dispatch unconditionally clears `ControlId.PHASE`'s flag — there
+     * is no `false` path to omit clearing it (this is the concrete mechanism proving AC-3's "jog
+     * never aborts BPM-lock/tempo automation": a jog dispatch never references `ControlId.TEMPO`
+     * anywhere).
+     */
+    data class DeckJogNudged(val deckId: DeckId, val delta: Float) : Command
+
+    /** Mirrors [TempoAutomationResumed]/[EqAutomationResumed] for `ControlId.PHASE` — sets the flag back to `true` without touching `jogPhaseOffset`. */
+    data class PhaseAutomationResumed(val deckId: DeckId) : Command
+
+    /**
+     * Sets [MixerState.crossfader] (Story 2.9, AD-21/AC-1/AC-2). The second global (deck-less)
+     * command in this vocabulary, alongside [MasterVolumeChanged] — copies its exact "always
+     * user, no automation variant, never will be" shape verbatim, NOT [DeckEqChanged]/
+     * [DeckTempoChanged]'s "has both, one is test-only" shape. The crossfader has zero automation
+     * surface at all, by construction (see [ControlId]'s KDoc, which deliberately excludes it) —
+     * this command has no `isUserInitiated` field and never will.
+     */
+    data class CrossfaderChanged(val value: Float) : Command
+
+    companion object {
+        /** FR-3.3's ±8% DJ-standard BPM tolerance — the real, reducer-enforced tempo range (Story 2.8; promoted from `DeckColumn`'s Story 2.6 display-only constants). */
+        const val TEMPO_MIN = 0.92f
+        const val TEMPO_MAX = 1.08f
+
+        /** The exact in-flight-analysis message `MixerReducer`/`MixerController` compare against — matches Story 2.4's `ANALYZING_MESSAGE`. */
+        const val ANALYZING_MESSAGE = "Detecting BPM/key\u2026"
+
+        /** The exact failure message Story 2.4's `App.kt` used — carried forward verbatim. */
+        const val ANALYSIS_FAILED_MESSAGE = "Couldn't detect BPM/key for this track."
+
+        /** The exact can't-play message Story 2.3's `App.kt` used — carried forward verbatim. */
+        const val CANNOT_PLAY_MESSAGE = "This file can't be played on this device."
+    }
+}

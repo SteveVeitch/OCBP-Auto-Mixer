@@ -1,0 +1,254 @@
+package com.ocbpautomixer.app
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.Surface
+import androidx.compose.material.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.dp
+import com.ocbpautomixer.app.ui.UiColors
+import com.ocbpautomixer.app.ui.UiShapes
+import com.ocbpautomixer.app.ui.UiSpacing
+import com.ocbpautomixer.app.ui.UiType
+import com.ocbpautomixer.core.core.DeckId
+import com.ocbpautomixer.core.core.DeckState
+import com.ocbpautomixer.core.core.EqBand
+import kotlinx.coroutines.delay
+
+/** FR-2.4/UX-DR20: how long a swipe-up-recalled folded crossfader stays visible before auto-hiding again. */
+private const val CrossfaderFoldedAutoHideDelayMs = 5_000L
+
+/**
+ * review, code review 2026-08-16: a real named threshold (Dev Notes' own documented design,
+ * previously missing) - a bare `dragAmount < 0f` reveals the crossfader on the tiniest upward
+ * jitter (e.g. the natural wobble at the start of any other drag). Requires a deliberate net
+ * upward accumulation past this many px before revealing, same class of placeholder-reasonable
+ * constant as Story 2.8's `SPEED_BUMP_DELTA`/`JOG_TAP_DELTA`.
+ */
+private const val SwipeUpRevealThresholdPx = -120f
+
+/**
+ * review, code review 2026-08-16: fraction of the folded frame's height, measured from the top,
+ * below which a drag must ORIGINATE for the swipe-up-recall gesture to engage at all - fixes a
+ * real gesture conflict the code review found: without this guard, the ancestor `Box` below wraps
+ * the entire folded `DeckColumn`, including `EqFader`'s own vertical-drag detector near the top of
+ * the frame, so raising an EQ band (upward drag) could race with / be swallowed by this swipe-
+ * recall detector. Restricting to drags that start in the bottom band (matching DESIGN.md's
+ * literal "swipe up FROM THE BOTTOM of the folded mixer" wording) keeps the two gesture regions
+ * non-overlapping in practice, since `EqFader`/`TempoSlider`/`Jog` all live well above this band.
+ */
+private const val SwipeUpOriginBottomFraction = 0.85f
+
+/**
+ * The unfolded two-deck / folded single-deck screen (Story 2.6/2.7/2.9, AC-1..AC-5, AD-19). Only
+ * Deck 1's callbacks are real ([onLoadDeck1]/[onPlayPauseDeck1]/[onStopDeck1]/[onEqChangedDeck1])
+ * — Deck 2's [DeckColumn] is always constructed with `isLive = false` and a no-op `onEqChanged`
+ * (see [DeckColumn]'s KDoc; a live Deck 2 is a future story's job).
+ *
+ * Flat tonal layering only (AC-4, UX-DR5) — no `Modifier.shadow`/Material `elevation` anywhere
+ * here.
+ */
+@Composable
+fun MixerScreen(
+    viewState: MixerViewState,
+    viewStateSelectable: Boolean,
+    onViewStateSelect: (MixerViewState) -> Unit,
+    deck1: DeckState,
+    deck2: DeckState,
+    onLoadDeck1: () -> Unit,
+    onPlayPauseDeck1: () -> Unit,
+    onStopDeck1: () -> Unit,
+    onSkipDeck1: () -> Unit,
+    onEqChangedDeck1: (EqBand, Float) -> Unit,
+    onTempoChangedDeck1: (Float) -> Unit,
+    onSpeedBumpDeck1: (Float) -> Unit,
+    onJogNudgeDeck1: (Float) -> Unit,
+    masterVolume: Float,
+    onMasterVolumeChanged: (Float) -> Unit,
+    crossfader: Float,
+    onCrossfaderChanged: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // review, code review 2026-08-15 (on-device finding): statusBarsPadding() - MixerScreen is now
+    // the app's root screen (Task 5); without this, its own top row (the desktop view-state
+    // toggle, and any future top controls) would render under the status bar on API 36's
+    // enforced edge-to-edge display, matching the identical LibraryScreen finding.
+    Column(modifier = modifier.fillMaxSize().background(UiColors.SurfaceBase).statusBarsPadding()) {
+        if (viewStateSelectable) {
+            ViewStateToggle(viewState = viewState, onSelect = onViewStateSelect)
+        }
+        when (viewState) {
+            MixerViewState.UNFOLDED -> Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(UiSpacing.S4),
+                    horizontalArrangement = Arrangement.spacedBy(UiSpacing.S4),
+                ) {
+                    DeckColumn(
+                        deckId = DeckId.DECK_1,
+                        state = deck1,
+                        isLive = true,
+                        onLoad = onLoadDeck1,
+                        onPlayPause = onPlayPauseDeck1,
+                        onStop = onStopDeck1,
+                        onSkip = onSkipDeck1,
+                        onEqChanged = onEqChangedDeck1,
+                        onTempoChanged = onTempoChangedDeck1,
+                        onSpeedBump = onSpeedBumpDeck1,
+                        onJogNudge = onJogNudgeDeck1,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DeckColumn(
+                        deckId = DeckId.DECK_2,
+                        state = deck2,
+                        isLive = false,
+                        onLoad = {},
+                        onPlayPause = {},
+                        onStop = {},
+                        onSkip = {},
+                        onEqChanged = { _, _ -> },
+                        onTempoChanged = {},
+                        onSpeedBump = {},
+                        onJogNudge = {},
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                // FR-2.4/UX-DR14: bottom bar - crossfader visible by default unfolded, master
+                // volume (UX-DR10) relocated here from its Story 2.7 temporary placement inside the
+                // deck Row above. Declaration order is MasterVolumeFader THEN Crossfader
+                // (matching AC-5's literal focus-order text: Deck 1 -> Deck 2 -> master ->
+                // crossfader -> transport) - do not reorder these two calls.
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S3),
+                    horizontalArrangement = Arrangement.spacedBy(UiSpacing.S4),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MasterVolumeFader(value = masterVolume, onValueChange = onMasterVolumeChanged)
+                    Crossfader(value = crossfader, onValueChange = onCrossfaderChanged, modifier = Modifier.weight(1f))
+                }
+            }
+
+            // Folded (AC-2/AC-3): always Deck 1 — the only usable deck that exists this story —
+            // filling the frame. No Load-to-Library navigation reachable while folded (AC-3's "no
+            // library browser"): DeckColumn's shell is view-state-agnostic (Task 2), so MixerScreen
+            // itself supplies a no-op onLoad here rather than coupling DeckColumn to navigation policy.
+            // Master volume is deliberately NOT rendered here - UX-DR20's folded-content list
+            // (progress/now-playing/BPM lock, vertical EQ, tempo+speed-bump+jog, transport) does
+            // not include it.
+            MixerViewState.FOLDED -> {
+                var crossfaderRevealed by remember { mutableStateOf(false) }
+                LaunchedEffect(crossfaderRevealed) {
+                    if (crossfaderRevealed) {
+                        delay(CrossfaderFoldedAutoHideDelayMs)
+                        crossfaderRevealed = false
+                    }
+                }
+                var frameHeightPx by remember { mutableStateOf(0) }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .onSizeChanged { frameHeightPx = it.height }
+                        // FR-2.4/UX-DR20/UX-DR22: swipe up from the bottom of the folded mixer
+                        // recalls the crossfader. review, code review 2026-08-16: only engages
+                        // for drags that ORIGINATE in the bottom band (SwipeUpOriginBottomFraction)
+                        // and only reveals once net upward displacement passes
+                        // SwipeUpRevealThresholdPx - fixes both a missing-threshold gap and a real
+                        // gesture-conflict risk with EqFader's own vertical drag (see both
+                        // constants' KDoc above). A drag that doesn't originate in the bottom band
+                        // is never consumed here, so it passes through to whatever child control
+                        // is actually underneath it untouched.
+                        .pointerInput(Unit) {
+                            var originInBottomBand = false
+                            var accumulated = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = { offset ->
+                                    originInBottomBand = frameHeightPx > 0 && offset.y > frameHeightPx * SwipeUpOriginBottomFraction
+                                    accumulated = 0f
+                                },
+                            ) { change, dragAmount ->
+                                if (originInBottomBand) {
+                                    change.consume()
+                                    accumulated += dragAmount
+                                    if (accumulated < SwipeUpRevealThresholdPx) crossfaderRevealed = true
+                                }
+                            }
+                        },
+                ) {
+                    DeckColumn(
+                        deckId = DeckId.DECK_1,
+                        state = deck1,
+                        isLive = true,
+                        onLoad = {},
+                        onPlayPause = onPlayPauseDeck1,
+                        onStop = onStopDeck1,
+                        onSkip = onSkipDeck1,
+                        onEqChanged = onEqChangedDeck1,
+                        onTempoChanged = onTempoChangedDeck1,
+                        onSpeedBump = onSpeedBumpDeck1,
+                        onJogNudge = onJogNudgeDeck1,
+                        modifier = Modifier.fillMaxSize().padding(UiSpacing.S4),
+                    )
+                    if (crossfaderRevealed) {
+                        Crossfader(
+                            value = crossfader,
+                            onValueChange = onCrossfaderChanged,
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = UiSpacing.S4),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Desktop-only manual toggle (AD-19: "Windows both selectable") — reuses `LibraryScreen`'s existing filter-chip visual pattern. */
+@Composable
+private fun ViewStateToggle(
+    viewState: MixerViewState,
+    onSelect: (MixerViewState) -> Unit,
+) {
+    Row(
+        modifier = Modifier.padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S2),
+        horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2),
+    ) {
+        ViewStateChip(label = "Unfolded", selected = viewState == MixerViewState.UNFOLDED, onClick = { onSelect(MixerViewState.UNFOLDED) })
+        ViewStateChip(label = "Folded", selected = viewState == MixerViewState.FOLDED, onClick = { onSelect(MixerViewState.FOLDED) })
+    }
+}
+
+@Composable
+private fun ViewStateChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = UiShapes.Sm,
+        color = if (selected) UiColors.SurfaceRaised else UiColors.SurfaceBase,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            color = if (selected) UiColors.InkPrimary else UiColors.InkSecondary,
+            style = UiType.ControlLabel,
+            modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
+        )
+    }
+}

@@ -40,6 +40,23 @@ class Deck(
     var lastError: String? = null
         private set
 
+    /**
+     * Story 2.9 (FR-2.2/AC-3): decode-ahead playback position, in 48 kHz output frames — an
+     * honest, documented proxy for decode-ahead PROGRESS, not true audible playback position.
+     * AD-13's decode-ahead margin means the ring buffer (and therefore this counter) runs
+     * measurably ahead of what is actually sounding at any given instant. Accumulated from the
+     * exact same `accepted`-frames count [decodeAheadLoop] already computes as a side effect of
+     * feeding the ring buffer via [pushFrames] (Story 2.3) — no new decode/render-graph work.
+     */
+    @Volatile
+    var positionFrames: Long = 0
+        private set
+
+    /** Total track duration in 48 kHz output frames, read once from [TrackDecoder.totalFrames] at [load] time. `-1` = duration unknown, not a zero-length track. */
+    @Volatile
+    var totalFrames: Long = -1
+        private set
+
     private val running = AtomicBoolean(false)
     private var ioThread: Thread? = null
 
@@ -57,8 +74,19 @@ class Deck(
     fun load(source: AudioSource) {
         stop()
         lastError = null
+        positionFrames = 0
+        totalFrames = -1
         decoder = try {
-            decodePort.openDecoder(source)
+            val opened = decodePort.openDecoder(source)
+            // Story 2.9: a totalFrames() failure (a malformed/truncated header, an unexpected
+            // decoder-specific exception) must never fail the whole load - fall back to -1
+            // (unknown) and keep lastError reserved for a genuine decode failure only.
+            totalFrames = try {
+                opened.totalFrames()
+            } catch (e: Exception) {
+                -1L
+            }
+            opened
         } catch (e: Exception) {
             lastError = "This file can't be played on this device."
             null
@@ -89,6 +117,11 @@ class Deck(
         ioThread = null
         decoder?.close()
         decoder = null
+        // Story 2.9: reset position only - totalFrames stays as-is until the next load() (a
+        // stopped-but-still-loaded deck's total duration is still meaningful to show; DeckStopped/
+        // DeckTransportSynced's existing semantics already clear nowPlayingTrackId on stop, which
+        // is what actually blanks the UI).
+        positionFrames = 0
     }
 
     /** True once the decode-ahead thread has genuinely finished consuming the whole stream. */
@@ -142,6 +175,11 @@ class Deck(
                     Thread.sleep(BACKOFF_MS)
                 } else {
                     offsetFrames += accepted
+                    // Story 2.9: decode-ahead position, accumulated from the exact same
+                    // `accepted`-frames count already computed as a side effect of feeding the
+                    // ring buffer - see positionFrames' own KDoc for the "decode-ahead proxy, not
+                    // true audible position" caveat.
+                    positionFrames += accepted
                 }
             }
         }

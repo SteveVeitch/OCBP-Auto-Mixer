@@ -12,6 +12,7 @@ android-targetSdk = "36"
 oboe = "1.10.0"
 ndk = "27.2.12479018"
 cmake = "3.22.1"
+kotlinxCoroutines = "1.9.0"
 
 [libraries]
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidx-activityCompose" }
@@ -26,6 +27,7 @@ sqldelight-sqlite-driver = { module = "app.cash.sqldelight:sqlite-driver", versi
 jaudiotagger = { module = "net.jthink:jaudiotagger", version = "3.0.1" }
 oboe-android = { module = "com.google.oboe:oboe", version.ref = "oboe" }
 jlayer = { module = "javazoom:jlayer", version = "1.0.1" }
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinxCoroutines" }
 
 [plugins]
 kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

@@ -52,6 +52,11 @@ private class AndroidTrackDecoder(context: Context, source: AudioSource) : Track
     private var pendingOffsetFrames = 0
     private val bufferInfo = MediaCodec.BufferInfo()
 
+    // Story 2.9 (FR-2.2/AC-3): read once from the MediaFormat at decoder-open time (metadata
+    // only - never touches the codec/render path). -1L if the KEY_DURATION key is absent
+    // (MediaFormat's own contract allows this, rare but real).
+    private val cachedTotalFrames: Long
+
     init {
         when (source) {
             is AudioSource.ContentUri -> extractor.setDataSource(context, Uri.parse(source.uri), null)
@@ -65,6 +70,12 @@ private class AndroidTrackDecoder(context: Context, source: AudioSource) : Track
         sourceSampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         sourceChannelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
         val mime = format.getString(MediaFormat.KEY_MIME) ?: throw IllegalArgumentException("Missing MIME type")
+        cachedTotalFrames = if (format.containsKey(MediaFormat.KEY_DURATION)) {
+            val durationUs = format.getLong(MediaFormat.KEY_DURATION)
+            durationUs * OUTPUT_SAMPLE_RATE / 1_000_000L
+        } else {
+            -1L
+        }
 
         codec = MediaCodec.createDecoderByType(mime)
         codec.configure(format, null, null, 0)
@@ -169,6 +180,8 @@ private class AndroidTrackDecoder(context: Context, source: AudioSource) : Track
         codec.release()
         extractor.release()
     }
+
+    override fun totalFrames(): Long = cachedTotalFrames
 
     private companion object {
         // 500 attempts * 10ms dequeue timeout = up to ~5s of genuine buffering/stall tolerance

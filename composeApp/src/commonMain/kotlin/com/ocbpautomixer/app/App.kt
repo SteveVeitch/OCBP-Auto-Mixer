@@ -17,6 +17,7 @@ import androidx.compose.material.Surface
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,11 +35,9 @@ import com.ocbpautomixer.app.ui.UiShapes
 import com.ocbpautomixer.app.ui.UiSpacing
 import com.ocbpautomixer.app.ui.UiTheme
 import com.ocbpautomixer.app.ui.UiType
-import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
-import com.ocbpautomixer.core.audio.AudioEnginePort
-import com.ocbpautomixer.core.audio.Deck
-import com.ocbpautomixer.core.audio.DeckTransportState
-import com.ocbpautomixer.core.audio.DecodePort
+import com.ocbpautomixer.core.core.DeckId
+import com.ocbpautomixer.core.core.EqBand
+import com.ocbpautomixer.core.core.MixerController
 import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.IngestResult
 import com.ocbpautomixer.core.metadata.LibraryConfigStore
@@ -50,7 +49,6 @@ import com.ocbpautomixer.core.metadata.NameValidationResult
 import com.ocbpautomixer.core.metadata.validateManagedFolderName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -62,21 +60,24 @@ private object StagedGrantRegistry {
     var grant: FolderGrant? = null
 }
 
-/** Story 2.4 (AD-8): minimal, temporary loading-state microcopy while detection runs in the background. */
-private const val ANALYZING_MESSAGE = "Detecting BPM/key\u2026"
+/** Story 2.6 (AD-19): the app's two top-level screens — Mixer is the default/root screen; Library is reached from it. */
+private enum class AppScreen {
+    MIXER,
+    LIBRARY,
+}
 
 /**
  * App root (Story 1.3, FR-1.1): a pure projection of the library — non-empty shows the SQL-backed
  * browse list, empty shows the ingest prompt (UX-DR24). The Story 1.2 grant flow (managed-folder
  * proposal + off-thread ingest) is unchanged and reachable from both states.
  *
- * Story 2.3: [audioEngine]/[decodePort] wire Deck 1's real playback — a minimal, temporary,
- * disclosed reuse of the existing Library screen (Story 1.3's own Dev Notes reserved row taps for
- * "Story 2.3"); Story 2.5's command pipeline and Story 2.6's real deck UI supersede this wiring.
- *
- * Story 2.4: [trackAnalysisResolver] wires the read-tag-or-detect-then-write-back policy (FR-1.4)
- * into the same track-load flow — a sidecar/tag hit is instant (AC-1/AC-4); a miss runs detection
- * in the background (AC-2) without ever blocking the load/play sequence above.
+ * Story 2.5 (AD-3): [mixerController] owns the single authoritative `MixerState` and the real
+ * `Deck`/`AudioEnginePort`/`TrackAnalysisResolver` side effects behind it — this composable is now
+ * a pure projection of `mixerController.state` for everything deck-related: it reads state via
+ * `collectAsState()` and emits commands via `onTrackTap`/`onPlayPause`/`onStop`, it never mutates
+ * deck-related state directly. Replaces Story 2.3's `audioEngine`/`decodePort` params and Story
+ * 2.4's `trackAnalysisResolver` param — all three are now constructed once, alongside `Deck`, by
+ * the composition root (`MainActivity.kt`/`main.kt`) and wired into a single `MixerController`.
  */
 @Composable
 fun App(
@@ -85,9 +86,7 @@ fun App(
     configStore: LibraryConfigStore,
     grantVerifier: LibraryGrantVerifier,
     libraryScanner: LibraryScanner,
-    audioEngine: AudioEnginePort,
-    decodePort: DecodePort,
-    trackAnalysisResolver: TrackAnalysisResolver,
+    mixerController: MixerController,
 ) {
     // The rendered list is kept paired with the filter it was queried for, so a chip tap can never
     // show rows for the previous filter (review P1/P2). `reloadTick` forces a fresh query after an
@@ -120,153 +119,51 @@ fun App(
     // on every recomposition of the Settings branch.
     var libraryLocation by remember { mutableStateOf(configStore.load().libraryRootUri) }
 
-    // Story 2.3: Deck 1 seed transport state (NOT Story 2.5's real MixerState/command pipeline —
-    // see Deck's KDoc). The audio engine starts once, app-lifetime, so playback survives fold/rotate.
-    val deck = remember { Deck(decodePort) { frames, count -> audioEngine.pushDecodedFrames(frames, count) } }
-    var nowPlayingTrackId by remember { mutableStateOf<Long?>(null) }
-    // review, code review 2026-08-15: tracked independently of the (filtered) `tracks` list — the
-    // transport bar must not disappear (taking its Stop button with it) just because a filter chip
-    // hides the now-playing track's row.
-    var nowPlayingTitle by remember { mutableStateOf<String?>(null) }
-    var deckTransportState by remember { mutableStateOf(DeckTransportState.STOPPED) }
-    var deckMessage by remember { mutableStateOf("") }
-    // review, code review 2026-08-15: holds the currently in-flight BPM/key analysis coroutine (if
-    // any) so a rapid track switch cancels the previous track's analysis rather than letting two
-    // concurrent detectAndPersist passes race each other and clobber each other's loading-state
-    // message (Edge Case Hunter finding). Cancellation is cooperative — an already-running
-    // detectAndPersist's blocking decode loop still finishes its current pass (it has no internal
-    // cancellation checkpoints), but its result is discarded and it can never overwrite a newer
-    // track's own UI state once cancelled, which is the concrete bug this fixes.
-    var analysisJob by remember { mutableStateOf<Job?>(null) }
+    // Story 2.5 (AD-3): the single authoritative MixerState, read as Compose state - this
+    // composable never mutates deck-related fields directly, only reads this projection and
+    // emits commands via mixerController.onTrackTap/onPlayPause/onStop.
+    val mixerState by mixerController.state.collectAsState()
+    val deck1State = mixerState.decks.getValue(DeckId.DECK_1)
+    val deck2State = mixerState.decks.getValue(DeckId.DECK_2)
+    // Story 2.6 (AD-19): Mixer is the default/root screen; Library is reached from it via the
+    // deck's "Load" affordance and returned from either automatically (after a track loads) or
+    // via LibraryScreen's own "Back to Mixer" button.
+    var screen by remember { mutableStateOf(AppScreen.MIXER) }
+    var userSelectedViewState by remember { mutableStateOf(MixerViewState.UNFOLDED) }
+    val viewState = rememberMixerViewState(userSelectedViewState)
     LaunchedEffect(Unit) {
-        runCatching { audioEngine.start() }.onFailure { message = "Could not start the audio engine." }
-    }
-    // review, code review 2026-08-15: reflects the deck's own transport state (e.g. reaching
-    // end-of-stream on its own background IO thread) even when the user never taps a button —
-    // previously the UI only ever refreshed on an explicit tap, so it could keep showing
-    // "(playing)" long after the track had actually finished and stopped itself.
-    LaunchedEffect(Unit) {
-        while (true) {
-            deckTransportState = deck.transportState
-            if (deck.isAtEndOfStream && nowPlayingTrackId != null) {
-                nowPlayingTrackId = null
-                nowPlayingTitle = null
-            }
-            deck.lastError?.let { deckMessage = it }
-            kotlinx.coroutines.delay(200)
-        }
+        // review, code review 2026-08-15: restores the pre-Story-2.5 user-visible feedback for an
+        // audio-engine start failure (previously `message = "Could not start the audio engine."`
+        // was lost when the LaunchedEffect poller was replaced by mixerController.start()).
+        mixerController.start(onEngineStartFailed = { message = "Could not start the audio engine." })
     }
 
     fun onTrackTap(track: LibraryTrack) {
-        if (nowPlayingTrackId == track.id) {
-            // Tapping the already-loaded track toggles play/pause.
-            if (deckTransportState == DeckTransportState.PLAYING) {
-                deck.pause()
-                audioEngine.setDecodedSourcePaused(true)
-            } else {
-                audioEngine.setDecodedSourcePaused(false)
-                deck.play()
-            }
-            deckTransportState = deck.transportState
-            return
-        }
         val source = AudioSource.FilePath(uri = track.uri, path = track.uri).let {
             // The stored uri may be a content:// URI (Android) or a plain path (desktop) — both
             // AudioSource variants carry the same string; DecodePort implementations dispatch on
             // the concrete type they expect for their platform (matches Story 1.2's precedent).
             if (track.uri.startsWith("content://")) AudioSource.ContentUri(track.uri) else it
         }
-        if (!deck.canLoad(source)) {
-            deckMessage = "This file can't be played on this device."
-            return
-        }
-        deckMessage = ""
-        // review, code review 2026-08-15: blocking (decoder open, IO-thread join inside
-        // deck.stop()) — off the UI thread, matching every other I/O call in this file. Also
-        // clears any stale buffered audio from a previously-loaded track before the new one loads
-        // (previously only explicit Stop did this, so switching tracks could play a moment of the
-        // old track's tail first).
-        scope.launch {
-            audioEngine.clearDecodedTrackSource()
-            deck.load(source)
-            withContext(Dispatchers.Main) {
-                val loadError = deck.lastError
-                if (loadError != null) {
-                    deckMessage = loadError
-                    return@withContext
-                }
-                audioEngine.useDecodedTrackSource()
-                audioEngine.setDecodedSourcePaused(false)
-                deck.play()
-                nowPlayingTrackId = track.id
-                nowPlayingTitle = track.title
-                deckTransportState = deck.transportState
-            }
-            if (deck.lastError != null) return@launch
-            // Story 2.4 (FR-1.4, AC-1/AC-2/AC-4): resolve BPM/key after playback has already
-            // started. review, code review 2026-08-15: launched as its own, separate coroutine
-            // (Task 3's literal "a separate background coroutine" wording) and the prior track's
-            // still-running analysis (if any) is cancelled first — prevents two concurrent
-            // detectAndPersist passes (each opening its own decoder) from compounding the exact
-            // codec-contention problem this class's own KDoc documents, and prevents a stale
-            // analysis pass from clobbering a newer track's own loading-state message.
-            analysisJob?.cancel()
-            analysisJob = scope.launch {
-                val resolution = trackAnalysisResolver.resolve(track.id, source)
-                if (resolution is TrackAnalysisResolver.Resolution.NeedsDetection) {
-                    withContext(Dispatchers.Main) { deckMessage = ANALYZING_MESSAGE }
-                    // review, code review 2026-08-15: Dispatchers.IO (not the inherited
-                    // Dispatchers.Default) — detectAndPersist's paced decode loop calls
-                    // Thread.sleep repeatedly for real wall-clock time, which blocks whichever
-                    // pool thread runs it; Dispatchers.IO's much larger elastic thread pool is the
-                    // idiomatic place for blocking-style work so it never starves Default's
-                    // CPU-core-sized pool (shared by library ingest, filter queries, etc.).
-                    val detected = withContext(Dispatchers.IO) {
-                        trackAnalysisResolver.detectAndPersist(track.id, source)
-                    }
-                    withContext(Dispatchers.Main) {
-                        // Never clobber a real playback error/message that may have appeared meanwhile.
-                        if (deckMessage == ANALYZING_MESSAGE) {
-                            // review, code review 2026-08-15: a Failed result was previously
-                            // silently swallowed (cleared identically to success) - now surfaced
-                            // distinctly, matching every other failure path in this file.
-                            deckMessage = if (detected is TrackAnalysisResolver.Resolution.Failed) {
-                                "Couldn't detect BPM/key for this track."
-                            } else {
-                                ""
-                            }
-                        }
-                    }
-                }
-            }
+        // review, code review 2026-08-15: only navigate back to Mixer when a genuinely NEW track
+        // is being loaded — re-tapping the already-loaded track is a pure play/pause toggle
+        // (MixerController.onTrackTap's own first check) and must not yank the user out of the
+        // Library screen while they're just toggling playback mid-browse.
+        val isNewLoad = deck1State.nowPlayingTrackId != track.id
+        mixerController.onTrackTap(DeckId.DECK_1, track.id, track.title, source)
+        if (isNewLoad) {
+            // Story 2.6 (EXPERIENCE.md IA: "Library browser reached from Mixer -> load Deck 1/2"):
+            // return to the deck the user just loaded.
+            screen = AppScreen.MIXER
         }
     }
 
     fun onPlayPause() {
-        if (deckTransportState == DeckTransportState.PLAYING) {
-            deck.pause()
-            audioEngine.setDecodedSourcePaused(true)
-        } else {
-            audioEngine.setDecodedSourcePaused(false)
-            deck.play()
-        }
-        deckTransportState = deck.transportState
+        mixerController.onPlayPause(DeckId.DECK_1)
     }
 
     fun onStopDeck() {
-        // review, code review 2026-08-15: an explicit Stop makes any in-flight analysis for the
-        // now-stopped track moot — cancel it rather than letting it finish and post a stale
-        // "Detecting BPM/key…"-clear/failure message onto whatever loads next.
-        analysisJob?.cancel()
-        scope.launch {
-            deck.stop()
-            audioEngine.clearDecodedTrackSource()
-            withContext(Dispatchers.Main) {
-                nowPlayingTrackId = null
-                nowPlayingTitle = null
-                deckTransportState = DeckTransportState.STOPPED
-            }
-        }
+        mixerController.onStop(DeckId.DECK_1)
     }
 
     // Startup grant verification + open-time tombstone sweep (AC-1/AC-3, AD-22): a revoked or dead
@@ -438,6 +335,38 @@ fun App(
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
+                    // Story 2.6 (AD-19): Mixer is the default/root screen — checked first so every
+                    // other branch below (unchanged from Story 1.x/2.x) only ever evaluates while
+                    // screen == AppScreen.LIBRARY.
+                    screen == AppScreen.MIXER -> MixerScreen(
+                        viewState = viewState,
+                        viewStateSelectable = MixerViewStateSelectable,
+                        onViewStateSelect = { userSelectedViewState = it },
+                        deck1 = deck1State,
+                        deck2 = deck2State,
+                        // review, code review 2026-08-15: guarded on tracksLoaded — the Library
+                        // branch's own first condition (`!tracksLoaded -> Unit`) renders a blank
+                        // screen with no way back to Mixer; navigating there before the initial
+                        // library query completes would trap the user on that blank screen.
+                        onLoadDeck1 = { if (tracksLoaded) screen = AppScreen.LIBRARY },
+                        onPlayPauseDeck1 = ::onPlayPause,
+                        onStopDeck1 = ::onStopDeck,
+                        // Story 2.9 AC-4 scope decision: Skip's real "advance-now" behavior needs
+                        // Epic 3's picker/MixPlan/queue (Story 3.6) - none of which exist yet
+                        // (confirmed absent from Command.kt/MixerReducer.kt). This is a real,
+                        // correctly-sized, accessible button with an honest no-op until then - do
+                        // not dispatch a fake "skip" command with no queue to advance within.
+                        onSkipDeck1 = {},
+                        onEqChangedDeck1 = { band, value -> mixerController.onEqChanged(DeckId.DECK_1, band, value) },
+                        onTempoChangedDeck1 = { value -> mixerController.onTempoChanged(DeckId.DECK_1, value) },
+                        onSpeedBumpDeck1 = { delta -> mixerController.onSpeedBump(DeckId.DECK_1, delta) },
+                        onJogNudgeDeck1 = { delta -> mixerController.onJogNudge(DeckId.DECK_1, delta) },
+                        masterVolume = mixerState.masterVolume,
+                        onMasterVolumeChanged = mixerController::onMasterVolumeChanged,
+                        crossfader = mixerState.crossfader,
+                        onCrossfaderChanged = mixerController::onCrossfaderChanged,
+                    )
+
                     !tracksLoaded -> Unit
 
                     // Story 1.6: Settings takes priority over everything except the loading gate —
@@ -527,13 +456,9 @@ fun App(
                         onFilterChange = { filter = it },
                         onAddLibrary = ::pickAndStage,
                         onOpenSettings = { showSettings = true },
-                        nowPlayingTrackId = nowPlayingTrackId,
-                        nowPlayingTitle = nowPlayingTitle,
-                        transportState = deckTransportState,
-                        transportMessage = deckMessage,
+                        onBackToMixer = { screen = AppScreen.MIXER },
+                        nowPlayingTrackId = deck1State.nowPlayingTrackId,
                         onTrackTap = ::onTrackTap,
-                        onPlayPause = ::onPlayPause,
-                        onStop = ::onStopDeck,
                     )
                 }
             }

@@ -1,0 +1,496 @@
+package com.ocbpautomixer.core.core
+
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.ocbpautomixer.core.analysis.Analyzer
+import com.ocbpautomixer.core.analysis.BeatGrid
+import com.ocbpautomixer.core.analysis.DetectionPort
+import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
+import com.ocbpautomixer.core.audio.AudioEnginePort
+import com.ocbpautomixer.core.audio.Deck
+import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.audio.DecodePort
+import com.ocbpautomixer.core.audio.RenderSnapshot
+import com.ocbpautomixer.core.audio.TrackDecoder
+import com.ocbpautomixer.core.metadata.AnalysisRepository
+import com.ocbpautomixer.core.metadata.AudioSource
+import com.ocbpautomixer.core.metadata.TagExtractor
+import com.ocbpautomixer.core.metadata.TagReadResult
+import com.ocbpautomixer.core.metadata.TagWriter
+import com.ocbpautomixer.core.metadata.db.AppDatabase
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
+    private var delivered = 0
+    override fun decodeNextChunk(out: FloatArray): Int {
+        val outFrames = out.size / 2
+        val remaining = totalFrames - delivered
+        if (remaining <= 0) return 0
+        val toDeliver = minOf(outFrames, remaining)
+        for (i in 0 until toDeliver) {
+            out[i * 2] = 0.1f
+            out[i * 2 + 1] = 0.1f
+        }
+        delivered += toDeliver
+        return toDeliver
+    }
+
+    override fun totalFrames(): Long = totalFrames.toLong()
+
+    override fun close() = Unit
+}
+
+private class FakeDecodePort(private val decodable: Boolean = true, private val totalFrames: Int = 5_000_000) : DecodePort {
+    override fun canDecode(source: AudioSource): Boolean = decodable
+    override fun openDecoder(source: AudioSource): TrackDecoder = FakeTrackDecoder(totalFrames)
+}
+
+private class FakeAudioEnginePort : AudioEnginePort {
+    var paused = false
+        private set
+    var usingDecodedSource = false
+        private set
+
+    override fun start() = Unit
+    override fun stop() = Unit
+    override fun publish(snapshot: RenderSnapshot) = Unit
+    override fun currentFrame(): Long = 0L
+    override fun underrunCount(): Long = 0L
+    override fun pushDecodedFrames(frames: FloatArray, count: Int): Int = count
+    override fun useDecodedTrackSource() {
+        usingDecodedSource = true
+    }
+    override fun clearDecodedTrackSource() {
+        usingDecodedSource = false
+    }
+    override fun setDecodedSourcePaused(paused: Boolean) {
+        this.paused = paused
+    }
+}
+
+private class FakeTagExtractor(private val result: TagReadResult) : TagExtractor {
+    override fun extract(source: AudioSource): TagReadResult = result
+}
+
+private class FakeTagWriter : TagWriter {
+    val writes = mutableListOf<Triple<String, Float, String?>>()
+    var returnValue = true
+    override fun writeAnalysisTags(source: AudioSource, bpm: Float, musicalKey: String?): Boolean {
+        writes.add(Triple(source.uri, bpm, musicalKey))
+        return returnValue
+    }
+}
+
+private class FakeDetectionPort(private val bpm: Float, private val key: String?) : DetectionPort {
+    override fun detectBpm(samples: FloatArray, sampleRate: Int): Float = bpm
+    override fun detectKey(samples: FloatArray, sampleRate: Int): String? = key
+    override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
+        BeatGrid(startFrame = startFrame, intervalFrames = 1000L)
+}
+
+private fun inMemoryDatabase(): AppDatabase {
+    val driver: SqlDriver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, java.util.Properties())
+    AppDatabase.Schema.create(driver)
+    return AppDatabase(driver)
+}
+
+private fun insertTrack(database: AppDatabase, uri: String): Long {
+    database.tracksQueries.insertOrIgnore(uri = uri, file_name = "$uri.mp3", title = "Title")
+    return database.tracksQueries.trackIdByUri(uri).executeAsOne()
+}
+
+private fun source(name: String) = AudioSource.FilePath(uri = "file:///$name.wav", path = "/$name.wav")
+
+/**
+ * Story 2.5, Task 5: verifies [MixerController] correctly drives [MixerState] end-to-end through
+ * real [Deck]/[TrackAnalysisResolver] instances wired to fakes (matching Story 2.3's `DeckTest`
+ * and Story 2.4's `TrackAnalysisResolverTest` fake patterns) — including the exact
+ * analysis-cancellation-on-track-switch scenario that was a real bug in `App.kt` once (Story
+ * 2.4's own code review finding), now deterministically unit-tested for the first time.
+ */
+class MixerControllerTest {
+
+    private fun waitUntil(timeoutMs: Long = 3_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertTrue(condition(), "condition not met within ${timeoutMs}ms")
+    }
+
+    /** kotlin.test's assertEquals has no Float-delta overload (that's JUnit-specific) - Story 2.8. */
+    private fun assertFloatEquals(expected: Float, actual: Float, tolerance: Float = 0.0001f) {
+        assertTrue(kotlin.math.abs(expected - actual) < tolerance, "expected $expected but was $actual")
+    }
+
+    private fun newController(
+        totalFrames: Int = 5_000_000,
+        bpm: Float = 128f,
+        key: String? = "8A",
+        tagWriter: FakeTagWriter = FakeTagWriter(),
+        database: AppDatabase = inMemoryDatabase(),
+        automationResumeDelayMs: Long = 3_000L,
+    ): Triple<MixerController, Deck, FakeTagWriter> {
+        val decodePort = FakeDecodePort(totalFrames = totalFrames)
+        val deck = Deck(decodePort) { _, count -> count }
+        val audioEnginePort = FakeAudioEnginePort()
+        val resolver = TrackAnalysisResolver(
+            decodePort = decodePort,
+            analyzer = Analyzer(FakeDetectionPort(bpm, key)),
+            analysisRepository = AnalysisRepository(database),
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = tagWriter,
+        )
+        val controller = MixerController(
+            decks = mapOf(DeckId.DECK_1 to deck),
+            audioEnginePort = audioEnginePort,
+            trackAnalysisResolver = resolver,
+            automationResumeDelayMs = automationResumeDelayMs,
+        )
+        return Triple(controller, deck, tagWriter)
+    }
+
+    @Test
+    fun `tapping a track transitions MixerState to the correct playing DeckState`() {
+        val (controller, _, _) = newController()
+
+        controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "Track One", source = source("a"))
+
+        waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId == 1L }
+        val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals("Track One", deck.nowPlayingTitle)
+        assertEquals(DeckTransportState.PLAYING, deck.transportState)
+    }
+
+    @Test
+    fun `play-pause toggling round-trips through MixerState`() {
+        val (controller, _, _) = newController()
+        controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
+        waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
+
+        controller.onPlayPause(DeckId.DECK_1)
+        assertEquals(DeckTransportState.PAUSED, controller.state.value.decks.getValue(DeckId.DECK_1).transportState)
+
+        controller.onPlayPause(DeckId.DECK_1)
+        assertEquals(DeckTransportState.PLAYING, controller.state.value.decks.getValue(DeckId.DECK_1).transportState)
+    }
+
+    @Test
+    fun `stop clears the deck's now-playing identity and transport state`() {
+        val (controller, _, _) = newController()
+        controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
+        waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
+
+        controller.onStop(DeckId.DECK_1)
+
+        waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED }
+        val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals(null, deck.nowPlayingTrackId)
+        assertEquals(null, deck.nowPlayingTitle)
+    }
+
+    @Test
+    fun `tapping a can't-play source surfaces the message without playing`() {
+        val decodePort = FakeDecodePort(decodable = false)
+        val deck = Deck(decodePort) { _, count -> count }
+        val database = inMemoryDatabase()
+        val resolver = TrackAnalysisResolver(
+            decodePort = decodePort,
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = AnalysisRepository(database),
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+        val controller = MixerController(mapOf(DeckId.DECK_1 to deck), FakeAudioEnginePort(), resolver)
+
+        controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
+
+        val deckState = controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals(Command.CANNOT_PLAY_MESSAGE, deckState.statusMessage)
+        assertEquals(null, deckState.nowPlayingTrackId)
+        assertEquals(DeckTransportState.STOPPED, deckState.transportState)
+    }
+
+    @Test
+    fun `tapping a second different track cancels the first track's in-flight analysis job (Story 2_4 regression, now unit-tested)`() {
+        // A small totalFrames keeps detectAndPersist's real, paced decode loop short but still
+        // observable (a handful of 30ms-paced chunks) - long enough to interleave a track switch.
+        //
+        // Cancellation is cooperative (documented limitation - see the "stop leaves the deck's
+        // state clean" test above for the identical caveat): if track 1's `detectAndPersist` is
+        // already blocking mid-decode by the time track 2's tap cancels its Job, track 1's own
+        // tag write-back can still land (there is no coroutine suspension point inside the
+        // blocking call for cancellation to take effect at). What IS guaranteed, and what this
+        // test actually verifies, is that `MixerState` itself ends up correctly reflecting track
+        // 2 and is never corrupted by track 1's stale completion arriving late — `MixerReducer`'s
+        // own `DeckAnalysisFinished` guard (only touches `statusMessage` while it still equals
+        // `ANALYZING_MESSAGE`) ensures a late track-1 completion can never clobber track 2's own
+        // already-settled status message.
+        val tagWriter = FakeTagWriter()
+        val (controller, _, _) = newController(totalFrames = 20_000, tagWriter = tagWriter)
+
+        controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "Track One", source = source("a"))
+        waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).statusMessage == Command.ANALYZING_MESSAGE }
+
+        controller.onTrackTap(DeckId.DECK_1, trackId = 2L, title = "Track Two", source = source("b"))
+
+        // Wait for track 2's own analysis to genuinely finish (its message clears).
+        waitUntil(timeoutMs = 5_000) {
+            val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
+            deck.nowPlayingTrackId == 2L && deck.statusMessage != Command.ANALYZING_MESSAGE
+        }
+        // Give any (possibly still in-flight) track-1 analysis a further grace window to land its
+        // write and attempt its own (guarded, and therefore ignored) completion dispatch.
+        Thread.sleep(300)
+
+        assertTrue(tagWriter.writes.any { it.first == source("b").uri }, "track 2's own analysis must have completed and written back")
+        val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals(2L, deck.nowPlayingTrackId, "track 1's stale analysis completion must never revert the now-playing identity back")
+        assertEquals("", deck.statusMessage, "track 1's stale analysis completion must never corrupt track 2's own settled status message")
+    }
+
+    @Test
+    fun `stop leaves the deck's state clean even if a cancelled analysis job's completion arrives afterward`() {
+        // Cancellation is cooperative (documented limitation, same as Story 2.4's identical
+        // caveat): a `detectAndPersist` call already blocking mid-decode when cancel() is called
+        // cannot be preemptively interrupted, so its own tag write-back may still land. What IS
+        // guaranteed is that MixerState stays clean afterward — `DeckAnalysisFinished` only ever
+        // touches `statusMessage` when it still equals `ANALYZING_MESSAGE` (MixerReducer's own
+        // guard), and `onStop` already cleared it to `""`, so a stale completion arriving late can
+        // never corrupt the now-stopped deck's state.
+        val tagWriter = FakeTagWriter()
+        val (controller, _, _) = newController(totalFrames = 20_000, tagWriter = tagWriter)
+
+        controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
+        waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).statusMessage == Command.ANALYZING_MESSAGE }
+
+        controller.onStop(DeckId.DECK_1)
+        waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED }
+        // Give the (possibly still in-flight) cancelled job a full grace window to complete.
+        Thread.sleep(500)
+
+        val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals(DeckTransportState.STOPPED, deck.transportState, "a stale analysis completion must never resurrect transport state")
+        assertEquals(null, deck.nowPlayingTrackId, "a stale analysis completion must never resurrect the now-playing identity")
+        assertEquals("", deck.statusMessage, "a stale analysis completion must never reintroduce a status message after stop cleared it")
+    }
+
+    @Test
+    fun `starting the controller reflects a Deck's own natural end-of-stream into MixerState without an explicit command`() {
+        // A tiny track drains almost immediately on Deck's own decode-ahead IO thread - possibly
+        // even before this test's own polling can catch an intermediate "definitely still
+        // playing" frame (matches DeckTest's own "reaching end of stream" test, which has the
+        // identical characteristic and likewise never asserts an intermediate playing state).
+        // What this test actually proves is the end state: nowPlayingTrackId settles back to
+        // null on its own, driven only by the controller's polling loop (started via start()) -
+        // never by an explicit Stop/command from the test.
+        val (controller, _, _) = newController(totalFrames = 100)
+        controller.start()
+
+        controller.onTrackTap(DeckId.DECK_1, 1L, "Tiny Track", source("a"))
+
+        waitUntil(timeoutMs = 2_000) { controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId == null }
+    }
+
+    @Test
+    fun `onEqChanged immediately reflects the new value and clears that band's automation flag`() {
+        val (controller, _, _) = newController()
+
+        controller.onEqChanged(DeckId.DECK_1, EqBand.BASS, 0.8f)
+
+        val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals(0.8f, deck.eq.bass)
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.EQ_BASS))
+    }
+
+    @Test
+    fun `automation flag flips back to true after the resume delay elapses with no further touch, and the value is unchanged`() {
+        val (controller, _, _) = newController(automationResumeDelayMs = 50L)
+
+        controller.onEqChanged(DeckId.DECK_1, EqBand.MID, 0.65f)
+        assertEquals(false, controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.EQ_MID))
+
+        waitUntil(timeoutMs = 2_000) {
+            controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.EQ_MID)
+        }
+        assertEquals(0.65f, controller.state.value.decks.getValue(DeckId.DECK_1).eq.mid, "resume must never change the value")
+    }
+
+    @Test
+    fun `a second onEqChanged call on the same band restarts the resume timer - '3s of no adjustment', not '3s since the first touch'`() {
+        val (controller, _, _) = newController(automationResumeDelayMs = 150L)
+
+        controller.onEqChanged(DeckId.DECK_1, EqBand.TREBLE, 0.4f)
+        Thread.sleep(100) // less than the delay - the first timer hasn't fired yet
+        controller.onEqChanged(DeckId.DECK_1, EqBand.TREBLE, 0.5f) // restarts the timer
+
+        // At a point past when the FIRST call's timer would have fired (100 + 100 = 200ms > 150ms
+        // delay), the flag must still be false - proving the SECOND touch genuinely reset the window.
+        Thread.sleep(100)
+        assertEquals(
+            false,
+            controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.EQ_TREBLE),
+            "the first call's timer must have been cancelled, not merely raced",
+        )
+
+        waitUntil(timeoutMs = 2_000) {
+            controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.EQ_TREBLE)
+        }
+    }
+
+    @Test
+    fun `onEqChanged on one band never affects another band's automation flag or resume timer`() {
+        val (controller, _, _) = newController(automationResumeDelayMs = 50L)
+
+        controller.onEqChanged(DeckId.DECK_1, EqBand.BASS, 0.3f)
+        controller.onEqChanged(DeckId.DECK_1, EqBand.MID, 0.7f)
+
+        waitUntil(timeoutMs = 2_000) {
+            controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.EQ_BASS)
+        }
+        // MID's own timer was started after BASS's, at roughly the same time, so it should also
+        // have resumed by now - both bands are independent, not fighting over one shared timer.
+        waitUntil(timeoutMs = 2_000) {
+            controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.EQ_MID)
+        }
+        assertEquals(0.3f, controller.state.value.decks.getValue(DeckId.DECK_1).eq.bass)
+        assertEquals(0.7f, controller.state.value.decks.getValue(DeckId.DECK_1).eq.mid)
+    }
+
+    @Test
+    fun `onMasterVolumeChanged updates MixerState-masterVolume with no automationEngaged or eq side effect on any deck`() {
+        val (controller, _, _) = newController()
+
+        controller.onMasterVolumeChanged(0.6f)
+
+        assertEquals(0.6f, controller.state.value.masterVolume)
+        assertEquals(DeckState(id = DeckId.DECK_1), controller.state.value.decks.getValue(DeckId.DECK_1))
+        assertEquals(DeckState(id = DeckId.DECK_2), controller.state.value.decks.getValue(DeckId.DECK_2))
+    }
+
+    @Test
+    fun `onTempoChanged immediately reflects the coerced value and clears the TEMPO flag`() {
+        val (controller, _, _) = newController()
+
+        controller.onTempoChanged(DeckId.DECK_1, 1.04f)
+
+        val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals(1.04f, deck.tempo)
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.TEMPO))
+    }
+
+    @Test
+    fun `TEMPO flag flips back to true after the resume delay elapses with no further touch, and tempo is unchanged`() {
+        val (controller, _, _) = newController(automationResumeDelayMs = 50L)
+
+        controller.onTempoChanged(DeckId.DECK_1, 1.05f)
+        assertEquals(false, controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.TEMPO))
+
+        waitUntil(timeoutMs = 2_000) {
+            controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.TEMPO)
+        }
+        assertEquals(1.05f, controller.state.value.decks.getValue(DeckId.DECK_1).tempo, "resume must never change the value")
+    }
+
+    @Test
+    fun `a second onTempoChanged or onSpeedBump call restarts the resume timer`() {
+        val (controller, _, _) = newController(automationResumeDelayMs = 150L)
+
+        controller.onTempoChanged(DeckId.DECK_1, 1.0f)
+        Thread.sleep(100)
+        controller.onSpeedBump(DeckId.DECK_1, 0.01f) // restarts the timer
+
+        Thread.sleep(100)
+        assertEquals(
+            false,
+            controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.TEMPO),
+            "the first call's timer must have been cancelled, not merely raced",
+        )
+
+        waitUntil(timeoutMs = 2_000) {
+            controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.TEMPO)
+        }
+    }
+
+    @Test
+    fun `onSpeedBump applied plus-delta then minus-delta nets back to the original value, both through DeckState-tempo`() {
+        val (controller, _, _) = newController()
+        val original = controller.state.value.decks.getValue(DeckId.DECK_1).tempo
+
+        controller.onSpeedBump(DeckId.DECK_1, 0.01f)
+        assertFloatEquals(original + 0.01f, controller.state.value.decks.getValue(DeckId.DECK_1).tempo)
+
+        controller.onSpeedBump(DeckId.DECK_1, -0.01f)
+        assertFloatEquals(original, controller.state.value.decks.getValue(DeckId.DECK_1).tempo)
+    }
+
+    @Test
+    fun `onJogNudge updates jogPhaseOffset with wraparound and clears only the PHASE flag - TEMPO and tempo value are untouched`() {
+        val (controller, _, _) = newController()
+
+        controller.onJogNudge(DeckId.DECK_1, 0.15f)
+
+        val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertFloatEquals(0.15f, deck.jogPhaseOffset)
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.PHASE))
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.TEMPO), "jog must never touch TEMPO's flag (stays at its untouched default)")
+        assertEquals(1.0f, deck.tempo, "jog must never touch the tempo value")
+    }
+
+    @Test
+    fun `PHASE flag flips back to true after the resume delay, independent of TEMPO`() {
+        val (controller, _, _) = newController(automationResumeDelayMs = 50L)
+
+        controller.onJogNudge(DeckId.DECK_1, 0.1f)
+        waitUntil(timeoutMs = 2_000) {
+            controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.PHASE)
+        }
+        assertEquals(false, controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.TEMPO))
+    }
+
+    @Test
+    fun `onTrackTap and onStop cancel any pending tempo or phase resume timers (extends the prior story's stale-glow fix to tempo-jog)`() {
+        val (controller, _, _) = newController(automationResumeDelayMs = 150L)
+        controller.onTempoChanged(DeckId.DECK_1, 1.05f)
+        controller.onJogNudge(DeckId.DECK_1, 0.1f)
+
+        // Load a track before the resume delay elapses - the pending timers must be cancelled,
+        // not merely raced, so they can never fire onto whatever loads next.
+        controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
+        Thread.sleep(300)
+
+        val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.TEMPO), "a cancelled tempo timer must never fire onto the newly-loaded track")
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.PHASE), "a cancelled phase timer must never fire onto the newly-loaded track")
+    }
+
+    @Test
+    fun `onCrossfaderChanged immediately updates MixerState-crossfader through the store with no automation-engaged side effect anywhere`() {
+        val (controller, _, _) = newController()
+
+        controller.onCrossfaderChanged(0.25f)
+
+        assertEquals(0.25f, controller.state.value.crossfader)
+        assertEquals(DeckState(id = DeckId.DECK_1), controller.state.value.decks.getValue(DeckId.DECK_1))
+        assertEquals(DeckState(id = DeckId.DECK_2), controller.state.value.decks.getValue(DeckId.DECK_2))
+    }
+
+    @Test
+    fun `the polling loop's dispatched DeckTransportSynced carries the live Deck's current positionFrames-totalFrames`() {
+        val (controller, deck, _) = newController(totalFrames = 5_000_000)
+        controller.start()
+
+        controller.onTrackTap(DeckId.DECK_1, 1L, "Track One", source("a"))
+        waitUntil { deck.transportState == DeckTransportState.PLAYING }
+
+        // Give the polling loop (200ms interval) at least one real tick to observe the live deck.
+        waitUntil(timeoutMs = 2_000) {
+            controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0
+        }
+        val synced = controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals(deck.totalFrames, synced.totalFrames)
+        assertTrue(synced.positionFrames >= 0L)
+    }
+}
