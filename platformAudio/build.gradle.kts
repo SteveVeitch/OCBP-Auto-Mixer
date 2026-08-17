@@ -117,3 +117,40 @@ tasks.register<JavaExec>("generateFixture") {
     classpath = mainCompilation.output.allOutputs + (mainCompilation.runtimeDependencyFiles ?: files())
     mainClass.set("com.ocbpautomixer.audio.GenerateFixtureMainKt")
 }
+
+// Story 2.15 (Prep F): builds the desktop SoundTouch JNI native library via CMake + MSVC.
+// The resulting DLL is copied to platformAudio/src/desktopMain/resources/ so it lands on the
+// desktop classpath and can be extracted by DesktopSoundTouchBridge at load time.
+tasks.register<Exec>("buildDesktopSoundTouch") {
+    group = "verification"
+    description = "Builds the desktop SoundTouch JNI library (ocbp_soundtouch.dll) via CMake + MSVC."
+    val cmakePath = System.getenv("CMAKE_PATH")
+        ?: "C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe"
+    val srcDir = file("src/desktopMain/cpp")
+    val buildDir = file("src/desktopMain/cpp/build")
+    val javaHome = System.getenv("JAVA_HOME") ?: "C:/Users/steve/AppData/Local/ocbp-tools/jdk-21.0.12+8"
+    commandLine(
+        cmakePath,
+        "-S", srcDir.absolutePath,
+        "-B", buildDir.absolutePath,
+        "-G", "Visual Studio 18 2026",
+        "-A", "x64",
+        "-DJAVA_HOME=$javaHome",
+    )
+    doLast {
+        exec {
+            commandLine(
+                cmakePath,
+                "--build", buildDir.absolutePath,
+                "--config", "Release",
+            )
+        }
+        // Copy DLL to classpath resources so DesktopSoundTouchBridge can extract it.
+        val resourcesDir = file("src/desktopMain/resources")
+        resourcesDir.mkdirs()
+        copy {
+            from(buildDir.resolve("Release/ocbp_soundtouch.dll"))
+            into(resourcesDir)
+        }
+    }
+}

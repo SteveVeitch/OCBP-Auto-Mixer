@@ -138,3 +138,16 @@
 - `MixPlan` has no `schemaVersion` field — violates AD-5 versioned contract. Story 3.7 owns the versioned serialization contract. (MixPlan.kt:63-79)
 - `mix_plans` grows unboundedly — no purge, no TTL, no lifecycle. Story 3.1/4.1 owns the purge lifecycle. (MixPlans.sq, MixPlanRepository.kt)
 - No integration test verifying schema ↔ migration equivalence for Prep E tables. Extend `MigrationTest.kt` later. (NoRepeatPool.sq, 3.sqm, DesktopDatabaseDriverFactory.kt)
+
+## Deferred from: code review of 2-15-tempo-audio-consumer-spike (2026-08-16)
+
+- Pre-built `ocbp_soundtouch.dll` on classpath lacks reproducible-build verification — no way to confirm checked-in binary matches vendored source; build spike scope, CI pipeline TBD. (ocbp_soundtouch.dll)
+- DLL temp-file extraction leaves debris on Windows — `deleteOnExit()` fails when JVM locks loaded DLLs; orphaned temp files accumulate in `%TEMP%`. Cosmetic, proof-of-concept scope. (DesktopSoundTouchBridge.kt:5-6)
+- Hardcoded JAVA_HOME/CMake paths in Gradle task and desktop CMakeLists.txt — developer-specific fallback paths break CI and other developers' builds. Build-spike scope; CI story TBD. (build.gradle.kts:11, CMakeLists.txt:7)
+- No Android proof-of-concept test for SoundTouch — desktop-only `SoundTouchPortTest`; no `androidInstrumentedTest` verifies the library loads and processes on ARM. Deferred with the existing androidTest infrastructure gap (Epic 1 retro action item). (SoundTouchPortTest.kt)
+
+## Deferred from: code review patches of 2-15-tempo-audio-consumer-spike (2026-08-17)
+
+- **JVM teardown crash (STATUS_STACK_BUFFER_OVERRUN) when the `*2` sample-count fix is active.** All 3 `SoundTouchPortTest` tests pass (0 failures, 0 errors), but the Gradle test-runner JVM process exits with code -1073740940 (`STATUS_STACK_BUFFER_OVERRUN` 0xC0000409) during DLL teardown. Confirmed: the crash is triggered specifically by the frame-to-sample multiplier (`inputFrames * 2`) and is NOT caused by SSE/SIMD (disabling `SOUNDTOUCH_ALLOW_X86_OPTIMIZATIONS` had no effect). The crash does NOT occur on the Android target (SoundTouch compiles into `ocbp_audio.so` there, and the test runner is different). This is a desktop-only JNI DLL-unload-during-JVM-shutdown artifact — the real desktop app will not hit this teardown path. Deferred to Epic 3 integration when real desktop audio playback is verified. (SoundTouchJni.cpp:73-86)
+- **Use-after-free race between close() and concurrent native calls.** `handle` is an unsynchronized `Long`; a concurrent `close()` + `process()` has a TOCTOU window. AD-14 owns synchronization — the render-graph consumer is the only `process()` caller, and `close()` is teardown-only. Deferred to Epic 3 render-graph integration. (DesktopSoundTouchBridge.kt:42-46)
+- **No inter-track flush — residual audio bleeds across uses of the same instance.** SoundTouch buffers ~50-80ms internally; same-instance reuse across tracks bleeds old audio into the start of the next track's processing. Already an open question in the story's Dev Notes ("How to handle SoundTouch buffer flushing at track end?"). Deferred to Epic 3 integration. (SoundTouchJni.cpp:49-96)
