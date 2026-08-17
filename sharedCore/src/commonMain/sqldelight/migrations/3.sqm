@@ -1,0 +1,28 @@
+-- Prep E (Story 2.14): no-repeat pool, pool state, MixPlan tables (AD-6, AD-8, AD-11).
+
+CREATE TABLE no_repeat_pool (
+  track_id INTEGER NOT NULL REFERENCES tracks(id),
+  played_at_frame INTEGER NOT NULL,
+  session_id TEXT NOT NULL,
+  UNIQUE(track_id, session_id)
+);
+
+CREATE INDEX no_repeat_pool_idx ON no_repeat_pool(track_id, session_id);
+CREATE INDEX no_repeat_pool_session_idx ON no_repeat_pool(session_id, played_at_frame);
+
+CREATE TABLE pool_state (
+  session_id TEXT NOT NULL UNIQUE,
+  total_pool_size INTEGER NOT NULL DEFAULT 0,
+  analysis_pending_count INTEGER NOT NULL DEFAULT 0,
+  exhausted INTEGER NOT NULL DEFAULT 0,
+  last_updated_frame INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE mix_plans (
+  plan_id TEXT NOT NULL PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  decision_frame INTEGER NOT NULL,
+  serialized_plan BLOB NOT NULL
+);
+
+CREATE INDEX mix_plans_session_idx ON mix_plans(session_id, decision_frame);

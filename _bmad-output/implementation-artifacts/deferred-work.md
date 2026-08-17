@@ -120,7 +120,7 @@
 
 ## Deferred from: code review of 2-11-bpm-in-mixerstate-and-tag-fast-path (2026-08-16)
 
-- DeckAnalysisFinished remains trackId-unguarded � a stale NeedsDetection child surviving structured cancellation can still clobber a newer track's status message via the ANALYZING_MESSAGE-only guard (MixerController.kt:180-185). Pre-existing (predates Story 2.11's DeckAnalysisResolved guard); the new guard closes the bpm/beatGrid class only.
+- DeckAnalysisFinished remains trackId-unguarded � a stale NeedsDetection child surviving structured cancellation can still clobber a newer track's status message via the ANALYZING_MESSAGE-only guard (MixerController.kt:180-185). Pre-existing (predates Story 2.11's DeckAnalysisResolved guard); the new guard closes the bpm/beatGrid class only.
 - Detected-path BPM is never plausibility-gated before entering DeckState/the sync readout and the sidecar (MixerController.kt:175-179 + TrackAnalysisResolver.kt:139): a nonsense positive detection renders as a real BPM and is cached at CURRENT_VERSION forever. Deferred: fix touches Story 2.4's deliberate persistence/sidecar-gate designs, out of 2.11's scope boundary; correct placement needs its own story.
 
 ## Deferred from: code review of 2-12-playability-fail-fast-gate (2026-08-16)
@@ -131,3 +131,10 @@
 ## Deferred from: code review of 2-13-ad20-frame-position-targets (2026-08-16)
 
 - TOCTOU race between clearDecodedTrackSource's audiblePositionFrames reset and a concurrently in-flight real-time-thread increment for the same deck, on both platforms (OboeEngine.cpp / DesktopAudioEngine.kt). Mirrors the pre-existing, previously-unaddressed ring-buffer clear race from Story 2.10 (same shape, never flagged); narrow and self-correcting. A proper fix (stop the affected deck's mix before clearing, or a lock) is a bigger design change for a future hardening pass.
+
+## Deferred from: code review of 2-14-norepeat-pool-and-commit-gating (2026-08-16)
+
+- `excludedTrackIds` returns unbounded results — no LIMIT, no pagination. Story 3.1 owns lifecycle and must call `purgeExpired` before `excludedTrackIds` to bound the list. (NoRepeatPool.sq:18-21, NoRepeatPoolRepository.kt:33-36)
+- `MixPlan` has no `schemaVersion` field — violates AD-5 versioned contract. Story 3.7 owns the versioned serialization contract. (MixPlan.kt:63-79)
+- `mix_plans` grows unboundedly — no purge, no TTL, no lifecycle. Story 3.1/4.1 owns the purge lifecycle. (MixPlans.sq, MixPlanRepository.kt)
+- No integration test verifying schema ↔ migration equivalence for Prep E tables. Extend `MigrationTest.kt` later. (NoRepeatPool.sq, 3.sqm, DesktopDatabaseDriverFactory.kt)

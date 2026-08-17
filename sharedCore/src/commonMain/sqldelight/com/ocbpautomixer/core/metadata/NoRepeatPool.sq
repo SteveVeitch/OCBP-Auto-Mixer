@@ -1,0 +1,30 @@
+CREATE TABLE no_repeat_pool (
+  track_id INTEGER NOT NULL REFERENCES tracks(id),
+  played_at_frame INTEGER NOT NULL,
+  session_id TEXT NOT NULL,
+  UNIQUE(track_id, session_id)
+);
+
+CREATE INDEX no_repeat_pool_idx ON no_repeat_pool(track_id, session_id);
+CREATE INDEX no_repeat_pool_session_idx ON no_repeat_pool(session_id, played_at_frame);
+
+markPlayed:
+INSERT OR REPLACE INTO no_repeat_pool(track_id, played_at_frame, session_id)
+VALUES (?, ?, ?);
+
+isExcluded:
+SELECT COUNT(*) AS cnt FROM no_repeat_pool
+WHERE track_id = ? AND session_id = ?;
+
+excludedTrackIds:
+SELECT track_id FROM no_repeat_pool
+WHERE session_id = ?
+ORDER BY played_at_frame DESC;
+
+purgeExpired:
+DELETE FROM no_repeat_pool
+WHERE session_id = ? AND played_at_frame < ?;
+
+clear:
+DELETE FROM no_repeat_pool
+WHERE session_id = ?;

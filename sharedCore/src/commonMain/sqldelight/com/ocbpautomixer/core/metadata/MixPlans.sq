@@ -1,0 +1,26 @@
+CREATE TABLE mix_plans (
+  plan_id TEXT NOT NULL PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  decision_frame INTEGER NOT NULL,
+  serialized_plan BLOB NOT NULL
+);
+
+CREATE INDEX mix_plans_session_idx ON mix_plans(session_id, decision_frame);
+
+recordPlan:
+INSERT INTO mix_plans(plan_id, session_id, decision_frame, serialized_plan)
+VALUES (?, ?, ?, ?);
+
+getLatestPlan:
+SELECT plan_id, session_id, decision_frame, serialized_plan
+FROM mix_plans
+WHERE session_id = ?
+ORDER BY decision_frame DESC
+LIMIT 1;
+
+getPlanHistory:
+SELECT plan_id, session_id, decision_frame, serialized_plan
+FROM mix_plans
+WHERE session_id = ?
+ORDER BY decision_frame DESC
+LIMIT :limit;

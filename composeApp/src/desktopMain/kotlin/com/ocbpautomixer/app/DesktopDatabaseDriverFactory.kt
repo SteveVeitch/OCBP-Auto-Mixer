@@ -37,6 +37,7 @@ class DesktopDatabaseDriverFactory(
         } else {
             ensureMissingColumn(driver)
             ensureAnalysisTables(driver)
+            ensurePrepETables(driver)
         }
         return driver
     }
@@ -117,6 +118,84 @@ class DesktopDatabaseDriverFactory(
                       point_type TEXT NOT NULL
                     )
                 """.trimIndent(),
+                parameters = 0,
+                binders = null,
+            )
+        }
+    }
+
+    /**
+     * Prep E (Story 2.14, AD-6/AD-8/AD-11): same hand-rolled migration pattern as
+     * [ensureAnalysisTables] for the `no_repeat_pool`, `pool_state`, and `mix_plans`
+     * tables added by the pre-Epic-3 readiness prep phase. Probe for the first table
+     * and create all three when absent.
+     */
+    private fun ensurePrepETables(driver: SqlDriver) {
+        val noRepeatTableCount: Long? = driver.executeQuery(
+            identifier = null,
+            sql = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'no_repeat_pool'",
+            mapper = { cursor ->
+                if (cursor.next().value) QueryResult.Value(cursor.getLong(0)) else QueryResult.Value(null)
+            },
+            parameters = 0,
+            binders = null,
+        ).value
+        if (noRepeatTableCount == null || noRepeatTableCount == 0L) {
+            driver.execute(
+                identifier = null,
+                sql = """
+                    CREATE TABLE IF NOT EXISTS no_repeat_pool (
+                      track_id INTEGER NOT NULL REFERENCES tracks(id),
+                      played_at_frame INTEGER NOT NULL,
+                      session_id TEXT NOT NULL,
+                      UNIQUE(track_id, session_id)
+                    )
+                """.trimIndent(),
+                parameters = 0,
+                binders = null,
+            )
+            driver.execute(
+                identifier = null,
+                sql = "CREATE INDEX IF NOT EXISTS no_repeat_pool_idx ON no_repeat_pool(track_id, session_id)",
+                parameters = 0,
+                binders = null,
+            )
+            driver.execute(
+                identifier = null,
+                sql = "CREATE INDEX IF NOT EXISTS no_repeat_pool_session_idx ON no_repeat_pool(session_id, played_at_frame)",
+                parameters = 0,
+                binders = null,
+            )
+            driver.execute(
+                identifier = null,
+                sql = """
+                    CREATE TABLE IF NOT EXISTS pool_state (
+                      session_id TEXT NOT NULL UNIQUE,
+                      total_pool_size INTEGER NOT NULL DEFAULT 0,
+                      analysis_pending_count INTEGER NOT NULL DEFAULT 0,
+                      exhausted INTEGER NOT NULL DEFAULT 0,
+                      last_updated_frame INTEGER NOT NULL DEFAULT 0
+                    )
+                """.trimIndent(),
+                parameters = 0,
+                binders = null,
+            )
+            driver.execute(
+                identifier = null,
+                sql = """
+                    CREATE TABLE IF NOT EXISTS mix_plans (
+                      plan_id TEXT NOT NULL PRIMARY KEY,
+                      session_id TEXT NOT NULL,
+                      decision_frame INTEGER NOT NULL,
+                      serialized_plan BLOB NOT NULL
+                    )
+                """.trimIndent(),
+                parameters = 0,
+                binders = null,
+            )
+            driver.execute(
+                identifier = null,
+                sql = "CREATE INDEX IF NOT EXISTS mix_plans_session_idx ON mix_plans(session_id, decision_frame)",
                 parameters = 0,
                 binders = null,
             )
