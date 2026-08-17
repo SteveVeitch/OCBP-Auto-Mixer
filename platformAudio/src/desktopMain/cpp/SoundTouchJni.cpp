@@ -70,8 +70,16 @@ Java_com_ocbpautomixer_audio_DesktopSoundTouchBridge_nativeProcess(
 
     auto* st = toHandle(handle);
 
-    const uint inputSamples = static_cast<uint>(inputFrames) * 2;
-    const uint maxOutputSamples = static_cast<uint>(outputFrames) * 2;
+    // SoundTouch's numSamples is already a frame count for stereo — "a single sample
+    // contains data for both channels" (SoundTouch.h). Do NOT multiply by channel count
+    // here; FIFOSampleBuffer's internal memcpy already does `numSamples * channels`.
+    // (A previous review patch multiplied by 2 here, believing numSamples meant total
+    // interleaved values — that was backwards and caused a real 2x heap buffer
+    // overflow: over-read on putSamples, over-write on receiveSamples. Root-caused via
+    // the vendored header + FIFOSampleBuffer.cpp memcpy math and a fresh crash dump
+    // showing an access violation inside nativeProcess itself, not just at DLL unload.)
+    const uint inputSamples = static_cast<uint>(inputFrames);
+    const uint maxOutputSamples = static_cast<uint>(outputFrames);
 
     st->putSamples(reinterpret_cast<const SAMPLETYPE*>(input), inputSamples);
     env->ReleaseFloatArrayElements(inputJ, input, JNI_ABORT);
@@ -92,7 +100,8 @@ Java_com_ocbpautomixer_audio_DesktopSoundTouchBridge_nativeProcess(
 
     env->ReleaseFloatArrayElements(outputJ, output, 0);
 
-    return static_cast<jint>(receivedSamples / 2);
+    // receivedSamples is already a frame count (see note above) — no /2 needed.
+    return static_cast<jint>(receivedSamples);
 }
 
 } // extern "C"
