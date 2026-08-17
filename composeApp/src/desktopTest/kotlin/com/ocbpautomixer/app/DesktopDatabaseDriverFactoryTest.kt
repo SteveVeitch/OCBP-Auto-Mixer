@@ -3,20 +3,20 @@ package com.ocbpautomixer.app
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.ocbpautomixer.core.metadata.DEFAULT_DATABASE_NAME
+import com.ocbpautomixer.core.metadata.db.AppDatabase
 import java.io.File
 import java.nio.file.Files
 import java.util.Properties
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Story 2.2 (code review, 2026-08-15): proves [DesktopDatabaseDriverFactory] creates the new
- * `analysis`/`phrase_points` sidecar tables for an existing pre-Story-2.2 desktop database (the
- * exact "existing DB" scenario Story 2.2's own Task 3 called for and had not actually been tested
- * before this review round) — desktop never records `PRAGMA user_version`, so this hand-rolled
- * probe-and-create path is the only thing that can add these tables to an already-installed DB.
+ * Story 2-16: proves [DesktopDatabaseDriverFactory] unifies onto SQLDelight's standard migration
+ * path — no hand-rolled DDL. Tests cover: fresh DB (`Schema.create`), legacy v1/v2/v3 databases
+ * migrated to current version via `Schema.migrate`, and the `PRAGMA user_version` lifecycle.
  */
 class DesktopDatabaseDriverFactoryTest {
 
@@ -43,10 +43,80 @@ class DesktopDatabaseDriverFactoryTest {
         binders = null,
     ).value
 
+    private fun getUserVersion(driver: JdbcSqliteDriver): Long = driver.executeQuery(
+        identifier = null,
+        sql = "PRAGMA user_version",
+        mapper = { cursor ->
+            cursor.next()
+            QueryResult.Value(cursor.getLong(0) ?: 0L)
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    private fun hasColumn(driver: JdbcSqliteDriver, table: String, column: String): Boolean = driver.executeQuery(
+        identifier = null,
+        sql = "PRAGMA table_info($table)",
+        mapper = { cursor ->
+            var found = false
+            while (cursor.next().value) {
+                if (cursor.getString(1) == column) found = true
+            }
+            QueryResult.Value(found)
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
     @Test
-    fun `an existing pre-Story-2-2 database gains the analysis and phrase_points tables on open`() {
+    fun `a fresh database gets all tables from Schema-create`() {
+        val driver = DesktopDatabaseDriverFactory(baseDir).createDriver() as JdbcSqliteDriver
+
+        assertTrue(tableExists(driver, "tracks"), "tracks table expected")
+        assertTrue(tableExists(driver, "tags"), "tags table expected")
+        assertTrue(tableExists(driver, "analysis"), "analysis table expected")
+        assertTrue(tableExists(driver, "phrase_points"), "phrase_points table expected")
+        assertTrue(tableExists(driver, "no_repeat_pool"), "no_repeat_pool table expected")
+        assertTrue(tableExists(driver, "pool_state"), "pool_state table expected")
+        assertTrue(tableExists(driver, "mix_plans"), "mix_plans table expected")
+        assertEquals(AppDatabase.Schema.version, getUserVersion(driver), "user_version should be set to current after create")
+        driver.close()
+    }
+
+    @Test
+    fun `a legacy v1 database migrates to current and gains all tables`() {
         val dbFile = File(baseDir, DEFAULT_DATABASE_NAME)
-        // Build a pre-Story-2.2 database by hand: tracks (with the Story 1.5 `missing` column) + tags only.
+        // Build a v1 database by hand — tracks + tags only, no `missing` column.
+        val setupDriver = JdbcSqliteDriver(url = "jdbc:sqlite:${dbFile.absolutePath}", properties = Properties())
+        setupDriver.execute(
+            null,
+            "CREATE TABLE tracks (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, uri TEXT NOT NULL UNIQUE, file_name TEXT NOT NULL, title TEXT NOT NULL)",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            "CREATE TABLE tags (track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, genre TEXT, artist TEXT, album TEXT, year TEXT)",
+            0,
+        )
+        setupDriver.execute(null, "INSERT INTO tracks(uri, file_name, title) VALUES ('/music/a.mp3', 'a.mp3', 'A')", 0)
+        setupDriver.close()
+
+        val reopened = DesktopDatabaseDriverFactory(baseDir).createDriver() as JdbcSqliteDriver
+
+        assertTrue(hasColumn(reopened, "tracks", "missing"), "missing column should have been added")
+        assertTrue(tableExists(reopened, "analysis"), "analysis table expected")
+        assertTrue(tableExists(reopened, "phrase_points"), "phrase_points table expected")
+        assertTrue(tableExists(reopened, "no_repeat_pool"), "no_repeat_pool table expected")
+        assertTrue(tableExists(reopened, "pool_state"), "pool_state table expected")
+        assertTrue(tableExists(reopened, "mix_plans"), "mix_plans table expected")
+        assertEquals(1L, reopened.executeQuery(null, "SELECT COUNT(*) FROM tracks", { c -> c.next(); QueryResult.Value(c.getLong(0)) }, 0, null).value, "existing row should survive")
+        assertEquals(AppDatabase.Schema.version, getUserVersion(reopened), "user_version should be set to current after migration")
+        reopened.close()
+    }
+
+    @Test
+    fun `a legacy v2 database migrates to current and gains all tables`() {
+        val dbFile = File(baseDir, DEFAULT_DATABASE_NAME)
         val setupDriver = JdbcSqliteDriver(url = "jdbc:sqlite:${dbFile.absolutePath}", properties = Properties())
         setupDriver.execute(
             null,
@@ -58,22 +128,74 @@ class DesktopDatabaseDriverFactoryTest {
             "CREATE TABLE tags (track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, genre TEXT, artist TEXT, album TEXT, year TEXT)",
             0,
         )
+        setupDriver.execute(null, "INSERT INTO tracks(uri, file_name, title) VALUES ('/music/a.mp3', 'a.mp3', 'A')", 0)
         setupDriver.close()
 
-        // Re-open through the real factory, exactly as the app does on startup.
         val reopened = DesktopDatabaseDriverFactory(baseDir).createDriver() as JdbcSqliteDriver
 
-        assertTrue(tableExists(reopened, "analysis"), "expected the analysis table to have been created")
-        assertTrue(tableExists(reopened, "phrase_points"), "expected the phrase_points table to have been created")
+        assertTrue(tableExists(reopened, "analysis"), "analysis table expected")
+        assertTrue(tableExists(reopened, "phrase_points"), "phrase_points table expected")
+        assertTrue(tableExists(reopened, "no_repeat_pool"), "no_repeat_pool table expected")
+        assertTrue(tableExists(reopened, "pool_state"), "pool_state table expected")
+        assertTrue(tableExists(reopened, "mix_plans"), "mix_plans table expected")
+        assertEquals(AppDatabase.Schema.version, getUserVersion(reopened), "user_version should be set to current after migration")
         reopened.close()
     }
 
     @Test
-    fun `a fresh database gets the analysis and phrase_points tables from Schema-create`() {
-        val driver = DesktopDatabaseDriverFactory(baseDir).createDriver() as JdbcSqliteDriver
+    fun `a legacy v3 database migrates to current and gains the prep-e tables`() {
+        val dbFile = File(baseDir, DEFAULT_DATABASE_NAME)
+        val setupDriver = JdbcSqliteDriver(url = "jdbc:sqlite:${dbFile.absolutePath}", properties = Properties())
+        setupDriver.execute(
+            null,
+            "CREATE TABLE tracks (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, uri TEXT NOT NULL UNIQUE, file_name TEXT NOT NULL, title TEXT NOT NULL, missing INTEGER NOT NULL DEFAULT 0)",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            "CREATE TABLE tags (track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, genre TEXT, artist TEXT, album TEXT, year TEXT)",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            """CREATE TABLE analysis (
+                track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id),
+                bpm REAL, musical_key TEXT, beat_grid_start_frame INTEGER,
+                beat_grid_interval_frames INTEGER, waveform_overview BLOB, analysis_version INTEGER NOT NULL
+            )""",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            """CREATE TABLE phrase_points (
+                track_id INTEGER NOT NULL REFERENCES tracks(id),
+                frame_position INTEGER NOT NULL, point_type TEXT NOT NULL
+            )""",
+            0,
+        )
+        setupDriver.execute(null, "INSERT INTO tracks(uri, file_name, title) VALUES ('/music/a.mp3', 'a.mp3', 'A')", 0)
+        setupDriver.close()
 
-        assertTrue(tableExists(driver, "analysis"))
-        assertTrue(tableExists(driver, "phrase_points"))
-        driver.close()
+        val reopened = DesktopDatabaseDriverFactory(baseDir).createDriver() as JdbcSqliteDriver
+
+        assertTrue(tableExists(reopened, "no_repeat_pool"), "no_repeat_pool table expected")
+        assertTrue(tableExists(reopened, "pool_state"), "pool_state table expected")
+        assertTrue(tableExists(reopened, "mix_plans"), "mix_plans table expected")
+        assertEquals(AppDatabase.Schema.version, getUserVersion(reopened), "user_version should be set to current after migration")
+        reopened.close()
+    }
+
+    @Test
+    fun `an already-current database does not re-migrate`() {
+        val dbFile = File(baseDir, DEFAULT_DATABASE_NAME)
+        // Create via factory (fresh → Schema.create → user_version=4).
+        val driver1 = DesktopDatabaseDriverFactory(baseDir).createDriver() as JdbcSqliteDriver
+        driver1.close()
+
+        // Re-open — user_version is already 4, nothing should happen.
+        val driver2 = DesktopDatabaseDriverFactory(baseDir).createDriver() as JdbcSqliteDriver
+        assertEquals(AppDatabase.Schema.version, getUserVersion(driver2), "user_version should remain 4")
+        assertTrue(tableExists(driver2, "tracks"), "tracks table should still exist")
+        driver2.close()
     }
 }

@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-08-17 (2-15 done)
+last_updated: 2026-08-17 (2-16 done)
 project: OCBP Auto Mixer
 project_key: NOKEY
 tracking_system: file-system
@@ -78,7 +78,7 @@ development_status:
   2-13-ad20-frame-position-targets: done
   2-14-norepeat-pool-and-commit-gating: done
   2-15-tempo-audio-consumer-spike: done
-  2-16-schema-migration-unification: backlog
+  2-16-schema-migration-unification: done
 
   epic-3: backlog
   3-1-harmonic-bpm-picker: backlog

@@ -70,6 +70,88 @@ class MigrationTest {
         assertEquals(1L, scalarLong(driver, "SELECT COUNT(*) FROM tracks"))
     }
 
+    /**
+     * Story 2-16 (`migrations/3.sqm`): proves the Prep E tables (`no_repeat_pool`,
+     * `pool_state`, `mix_plans`) are created by `Schema.migrate` from a v3 schema —
+     * the exact "existing pre-2.14 DB" scenario that the desktop hand-rolled path handled
+     * and the unified path must now cover.
+     */
+    @Test
+    fun `v3 schema migrates to v4 adding the no_repeat_pool pool_state and mix_plans tables`() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, Properties())
+        // Build a v3 database by hand — post-Story-2.2 schema (tracks + missing + tags + analysis + phrase_points).
+        driver.execute(
+            null,
+            "CREATE TABLE tracks (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, uri TEXT NOT NULL UNIQUE, file_name TEXT NOT NULL, title TEXT NOT NULL, missing INTEGER NOT NULL DEFAULT 0)",
+            0,
+        )
+        driver.execute(
+            null,
+            "CREATE TABLE tags (track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, genre TEXT, artist TEXT, album TEXT, year TEXT)",
+            0,
+        )
+        driver.execute(
+            null,
+            """CREATE TABLE analysis (
+                track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id),
+                bpm REAL, musical_key TEXT, beat_grid_start_frame INTEGER,
+                beat_grid_interval_frames INTEGER, waveform_overview BLOB, analysis_version INTEGER NOT NULL
+            )""",
+            0,
+        )
+        driver.execute(
+            null,
+            """CREATE TABLE phrase_points (
+                track_id INTEGER NOT NULL REFERENCES tracks(id),
+                frame_position INTEGER NOT NULL, point_type TEXT NOT NULL
+            )""",
+            0,
+        )
+        driver.execute(null, "INSERT INTO tracks(uri, file_name, title) VALUES ('/music/a.mp3', 'a.mp3', 'A')", 0)
+
+        AppDatabase.Schema.migrate(driver, oldVersion = 3, newVersion = 4)
+
+        assertEquals(true, tableExists(driver, "no_repeat_pool"))
+        assertEquals(true, tableExists(driver, "pool_state"))
+        assertEquals(true, tableExists(driver, "mix_plans"))
+        assertEquals(1L, scalarLong(driver, "SELECT COUNT(*) FROM tracks"))
+    }
+
+    /**
+     * Story 2-16: proves the full migration chain from v1 → current version in a single call.
+     * This is the exact codepath `DesktopDatabaseDriverFactory.migrateToCurrentSchema` takes
+     * for legacy databases — it detects v1, then calls `Schema.migrate(driver, 1, 4)`.
+     */
+    @Test
+    fun `v1 schema migrates all the way to current version preserving existing rows`() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, Properties())
+        // Build a v1 database — the original schema, no `missing` column.
+        driver.execute(
+            null,
+            "CREATE TABLE tracks (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, uri TEXT NOT NULL UNIQUE, file_name TEXT NOT NULL, title TEXT NOT NULL)",
+            0,
+        )
+        driver.execute(
+            null,
+            "CREATE TABLE tags (track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, genre TEXT, artist TEXT, album TEXT, year TEXT)",
+            0,
+        )
+        driver.execute(null, "INSERT INTO tracks(uri, file_name, title) VALUES ('/music/a.mp3', 'a.mp3', 'A')", 0)
+
+        AppDatabase.Schema.migrate(driver, oldVersion = 1, newVersion = 4)
+
+        // All tables from all migrations exist.
+        assertEquals(true, hasMissingColumn(driver))
+        assertEquals(true, tableExists(driver, "analysis"))
+        assertEquals(true, tableExists(driver, "phrase_points"))
+        assertEquals(true, tableExists(driver, "no_repeat_pool"))
+        assertEquals(true, tableExists(driver, "pool_state"))
+        assertEquals(true, tableExists(driver, "mix_plans"))
+        // Original row survived with correct default.
+        assertEquals(1L, scalarLong(driver, "SELECT COUNT(*) FROM tracks"))
+        assertEquals(0L, scalarLong(driver, "SELECT missing FROM tracks WHERE uri = '/music/a.mp3'"))
+    }
+
     private fun tableExists(driver: JdbcSqliteDriver, name: String): Boolean = driver.executeQuery(
         identifier = null,
         sql = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '$name'",
