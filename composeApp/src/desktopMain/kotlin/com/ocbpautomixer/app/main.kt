@@ -76,6 +76,7 @@ fun main() = application {
                 decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2),
                 audioEnginePort = audioEngine,
                 trackAnalysisResolver = trackAnalysisResolver,
+                analysisRepository = analysisRepository,
             )
         }
         App(

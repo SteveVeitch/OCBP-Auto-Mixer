@@ -2,6 +2,7 @@ package com.ocbpautomixer.core.core
 
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.Analyzer
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.DetectionPort
@@ -19,6 +20,8 @@ import com.ocbpautomixer.core.metadata.TagReadResult
 import com.ocbpautomixer.core.metadata.TagWriter
 import com.ocbpautomixer.core.metadata.TrackTags
 import com.ocbpautomixer.core.metadata.db.AppDatabase
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -66,13 +69,41 @@ private class FakeAudioEnginePort : AudioEnginePort {
 
     override fun start() = Unit
     override fun stop() = Unit
-    override fun publish(snapshot: RenderSnapshot) = Unit
+
+    // Story 3.2 Task 4: captures the last published snapshot so controller tests can assert the
+    // committed schedule content. Deliberately NOT recorded in `calls` - the deck-routing tests
+    // assert exact call lists, and schedule publishes are orthogonal to that log.
+    @Volatile
+    var lastPublishedSnapshot: RenderSnapshot? = null
+        private set
+
+    override fun publish(snapshot: RenderSnapshot) {
+        lastPublishedSnapshot = snapshot
+    }
+
     override fun currentFrame(): Long = 0L
     override fun underrunCount(): Long = 0L
-    // Story 2.13: no jvmTest in this file exercises audible-position tracking - a fixed 0L is
-    // sufficient (mirrors currentFrame()'s existing fake shape); real per-deck consumption is
-    // proven at the platformAudio layer (DesktopAudioEngineTest), not here.
-    override fun audiblePositionFrames(deckId: DeckId): Long = 0L
+
+    // Story 3.2 Task 4: per-deck TRUE audible positions (Story 2.13's render-side position) and
+    // completion counters, both directly settable/readable so tests can drive and observe the
+    // schedule publisher without any real audio.
+    private val audiblePositions =
+        mapOf(DeckId.DECK_1 to AtomicLong(0), DeckId.DECK_2 to AtomicLong(0))
+    private val completedTargets =
+        mapOf(DeckId.DECK_1 to AtomicInteger(0), DeckId.DECK_2 to AtomicInteger(0))
+
+    fun setAudiblePosition(deckId: DeckId, frames: Long) {
+        audiblePositions.getValue(deckId).set(frames)
+    }
+
+    /** Simulates the render side closing one committed slot (its position passed a target). */
+    fun closeScheduleSlot(deckId: DeckId) {
+        completedTargets.getValue(deckId).incrementAndGet()
+    }
+
+    override fun audiblePositionFrames(deckId: DeckId): Long = audiblePositions.getValue(deckId).get()
+
+    override fun completedScheduleTargets(deckId: DeckId): Int = completedTargets.getValue(deckId).get()
     override fun pushDecodedFrames(deckId: DeckId, frames: FloatArray, count: Int): Int {
         calls.add("pushDecodedFrames($deckId)")
         return count
@@ -159,10 +190,13 @@ class MixerControllerTest {
         val decodePort = FakeDecodePort(totalFrames = totalFrames)
         val deck = Deck(decodePort) { _, count -> count }
         val audioEnginePort = FakeAudioEnginePort()
+        // Story 3.2 Task 4: resolver and controller share ONE repository over ONE database, so a
+        // resolution persisted by the lane is immediately visible to the schedule publisher.
+        val analysisRepository = AnalysisRepository(database)
         val resolver = TrackAnalysisResolver(
             decodePort = decodePort,
             analyzer = Analyzer(FakeDetectionPort(bpm, key)),
-            analysisRepository = AnalysisRepository(database),
+            analysisRepository = analysisRepository,
             tagExtractor = tagExtractor,
             tagWriter = tagWriter,
         )
@@ -170,6 +204,7 @@ class MixerControllerTest {
             decks = mapOf(DeckId.DECK_1 to deck),
             audioEnginePort = audioEnginePort,
             trackAnalysisResolver = resolver,
+            analysisRepository = analysisRepository,
             automationResumeDelayMs = automationResumeDelayMs,
         )
         return Triple(controller, deck, tagWriter)
@@ -184,24 +219,69 @@ class MixerControllerTest {
         val audioEnginePort: FakeAudioEnginePort,
     )
 
-    private fun newTwoDeckController(totalFrames: Int = 5_000_000): TwoDeckFixture {
+    private fun newTwoDeckController(
+        totalFrames: Int = 5_000_000,
+        tagExtractor: TagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+    ): TwoDeckFixture {
         val decodePort = FakeDecodePort(totalFrames = totalFrames)
         val deck1 = Deck(decodePort) { _, count -> count }
         val deck2 = Deck(decodePort) { _, count -> count }
         val audioEnginePort = FakeAudioEnginePort()
+        val database = inMemoryDatabase()
+        val analysisRepository = AnalysisRepository(database)
         val resolver = TrackAnalysisResolver(
             decodePort = decodePort,
             analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
-            analysisRepository = AnalysisRepository(inMemoryDatabase()),
-            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagExtractor,
             tagWriter = FakeTagWriter(),
         )
         val controller = MixerController(
             decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2),
             audioEnginePort = audioEnginePort,
             trackAnalysisResolver = resolver,
+            analysisRepository = analysisRepository,
         )
         return TwoDeckFixture(controller, audioEnginePort)
+    }
+
+    /**
+     * Story 3.2 Task 4: a single-deck fixture exposing the recording engine fake directly, for
+     * the schedule-publisher tests (same wiring as [newController], with the fake in hand). The
+     * shared database/repository are exposed so tests can arrange sidecar states (e.g. a
+     * persisted sentinel grid) the resolver's cache path will trust verbatim.
+     */
+    private class ScheduleFixture(
+        val controller: MixerController,
+        val audioEnginePort: FakeAudioEnginePort,
+        val deck: Deck,
+        val database: AppDatabase,
+        val analysisRepository: AnalysisRepository,
+    )
+
+    private fun newScheduleController(
+        tagExtractor: TagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+        totalFrames: Int = 5_000_000,
+    ): ScheduleFixture {
+        val decodePort = FakeDecodePort(totalFrames = totalFrames)
+        val deck = Deck(decodePort) { _, count -> count }
+        val audioEnginePort = FakeAudioEnginePort()
+        val database = inMemoryDatabase()
+        val analysisRepository = AnalysisRepository(database)
+        val resolver = TrackAnalysisResolver(
+            decodePort = decodePort,
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+        val controller = MixerController(
+            decks = mapOf(DeckId.DECK_1 to deck),
+            audioEnginePort = audioEnginePort,
+            trackAnalysisResolver = resolver,
+            analysisRepository = analysisRepository,
+        )
+        return ScheduleFixture(controller, audioEnginePort, deck, database, analysisRepository)
     }
 
     @Test
@@ -291,7 +371,12 @@ class MixerControllerTest {
             tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
             tagWriter = FakeTagWriter(),
         )
-        val controller = MixerController(mapOf(DeckId.DECK_1 to deck), FakeAudioEnginePort(), resolver)
+        val controller = MixerController(
+            mapOf(DeckId.DECK_1 to deck),
+            FakeAudioEnginePort(),
+            resolver,
+            AnalysisRepository(database),
+        )
 
         controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
 
@@ -660,5 +745,138 @@ class MixerControllerTest {
         // Pausing keeps the deck's source selected (active) — only its pause flag flips.
         assertEquals(setOf(DeckId.DECK_1, DeckId.DECK_2), fixture.audioEnginePort.activeDecks())
         assertEquals(listOf("setDecodedSourcePaused(DECK_2, true)"), fixture.audioEnginePort.recordedCalls())
+    }
+
+    // --- Story 3.2 Task 4: MixerController as the committed-schedule publisher (AD-20) ---
+
+    private fun tagAnalyzedExtractor() = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 128f, musicalKey = "8A")))
+
+    @Test
+    fun `a tag-analyzed track publishes its committed bar-boundary schedule anchored past the true audible position`() {
+        val fixture = newScheduleController(tagExtractor = tagAnalyzedExtractor())
+        fixture.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 30_000L)
+
+        fixture.controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "T", source = source("a"))
+
+        waitUntil(timeoutMs = 5_000) {
+            fixture.audioEnginePort.lastPublishedSnapshot?.schedule?.decks?.get(DeckId.DECK_1) != null
+        }
+        val schedule = fixture.audioEnginePort.lastPublishedSnapshot!!.schedule.decks.getValue(DeckId.DECK_1)
+        // BeatGrid.fromBpm(128f, 48_000) -> interval 22_500, bar = 90_000. Audible 30_000 sits
+        // inside bar 0, so the first committed boundary is 90_000 - anchored on the grid's
+        // startFrame and computed from audiblePositionFrames (30_000).
+        assertEquals(90_000L, schedule.barTargetFrames.first())
+        assertEquals(90_000L, schedule.barTargetFrames[1] - schedule.barTargetFrames[0], "boundaries are one effective bar apart")
+        assertEquals(32, schedule.barTargetFrames.size, "the commit window is 32 bars")
+        assertEquals(0, schedule.baseCompletedTargets, "nothing has closed yet at first commit")
+    }
+
+    @Test
+    fun `an unanalyzed track publishes no schedule until detection lands, then publishes the detected grid's boundaries`() {
+        val fixture = newScheduleController() // default tag extractor: no tags -> NeedsDetection
+        fixture.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 30_000L)
+
+        fixture.controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "T", source = source("a"))
+        waitUntil { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
+        // AD-8: while analysis is still in flight the load-time publish must have revoked (never
+        // committed) this deck's schedule...
+        waitUntil { fixture.audioEnginePort.lastPublishedSnapshot != null }
+        assertEquals(
+            null,
+            fixture.audioEnginePort.lastPublishedSnapshot!!.schedule.decks[DeckId.DECK_1],
+            "an analysis-pending track must never carry a committed schedule",
+        )
+
+        // ...and when detection lands (DeckAnalysisResolved), the detected grid's boundaries commit.
+        waitUntil(timeoutMs = 10_000) { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
+        waitUntil { fixture.audioEnginePort.lastPublishedSnapshot?.schedule?.decks?.get(DeckId.DECK_1) != null }
+        val schedule = fixture.audioEnginePort.lastPublishedSnapshot!!.schedule.decks.getValue(DeckId.DECK_1)
+        // FakeDetectionPort.computeBeatGrid -> BeatGrid(startFrame = 0, intervalFrames = 1000);
+        // bar = 4_000 frames. Audible 30_000 -> first boundary 32_000.
+        assertEquals(32_000L, schedule.barTargetFrames.first())
+        assertEquals(4_000L, schedule.barTargetFrames[1] - schedule.barTargetFrames[0])
+    }
+
+    @Test
+    fun `a tempo change re-anchors the committed schedule onto the new effective bar length`() {
+        val fixture = newScheduleController(tagExtractor = tagAnalyzedExtractor())
+        fixture.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 30_000L)
+        fixture.controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "T", source = source("a"))
+        waitUntil {
+            fixture.audioEnginePort.lastPublishedSnapshot?.schedule?.decks?.get(DeckId.DECK_1)?.barTargetFrames?.firstOrNull() == 90_000L
+        }
+
+        fixture.controller.onTempoChanged(DeckId.DECK_1, 1.04f)
+
+        // round(22_500 / 1.04) = 21_635 frames per beat -> an 86_540-frame effective bar; audible
+        // 30_000 sits inside its bar 0, so the re-anchored first boundary is 86_540.
+        waitUntil(timeoutMs = 3_000) {
+            fixture.audioEnginePort.lastPublishedSnapshot?.schedule?.decks?.get(DeckId.DECK_1)?.barTargetFrames?.firstOrNull() == 86_540L
+        }
+    }
+
+    @Test
+    fun `stop revokes only the stopped deck's committed schedule and leaves the other deck's intact`() {
+        val fixture = newTwoDeckController(tagExtractor = tagAnalyzedExtractor())
+        fixture.controller.onTrackTap(DeckId.DECK_1, 1L, "A", source("a"))
+        waitUntil { fixture.audioEnginePort.lastPublishedSnapshot?.schedule?.decks?.get(DeckId.DECK_1) != null }
+        fixture.controller.onTrackTap(DeckId.DECK_2, 2L, "B", source("b"))
+        waitUntil { fixture.audioEnginePort.lastPublishedSnapshot?.schedule?.decks?.get(DeckId.DECK_2) != null }
+
+        fixture.controller.onStop(DeckId.DECK_1)
+        waitUntil { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED }
+        waitUntil { fixture.audioEnginePort.lastPublishedSnapshot?.schedule?.decks?.containsKey(DeckId.DECK_1) == false }
+
+        val schedule = fixture.audioEnginePort.lastPublishedSnapshot!!.schedule
+        assertEquals(null, schedule.decks[DeckId.DECK_1], "the stopped deck's schedule must be revoked")
+        assertTrue(schedule.decks.containsKey(DeckId.DECK_2), "deck 2's committed schedule must survive deck 1's stop")
+    }
+
+    @Test
+    fun `the publisher anchors on the true render-side audible position, never the decode-ahead proxy`() {
+        // Detected path (no tags) so the schedule publishes only after ~3.5s of real detection -
+        // by which time the fake decoder has long filled the real Deck's decode-ahead buffer, so
+        // deck.positionFrames (the proxy) sits far AHEAD of the deliberately-small audible value.
+        val fixture = newScheduleController()
+        fixture.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 30_000L)
+
+        fixture.controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "T", source = source("a"))
+
+        waitUntil(timeoutMs = 10_000) { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
+        waitUntil {
+            fixture.audioEnginePort.lastPublishedSnapshot?.schedule?.decks?.get(DeckId.DECK_1)?.barTargetFrames?.firstOrNull() == 32_000L
+        }
+        // Premise check: the proxy really was far ahead of the audible anchor at commit time -
+        // a proxy-derived first boundary would be >= 1_000_000, never 32_000.
+        waitUntil(timeoutMs = 3_000) { fixture.deck.positionFrames > 1_000_000 }
+    }
+
+    @Test
+    fun `a persisted sentinel grid revokes the deck's schedule instead of committing an empty entry`() {
+        val fixture = newScheduleController()
+        fixture.database.tracksQueries.insertOrIgnore(uri = "file:///a.wav", file_name = "a.wav.mp3", title = "Title")
+        // A degenerate producer (e.g. a legacy/degraded writer) can persist the empty-grid
+        // sentinel at the current version; the resolver's cache path returns it verbatim as a
+        // NON-NULL grid, so the publisher must revoke rather than commit zero targets.
+        fixture.analysisRepository.saveAnalysis(
+            1L,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = null,
+                musicalKey = null,
+                beatGrid = BeatGrid(startFrame = 0L, intervalFrames = 0L),
+            ),
+        )
+        fixture.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 30_000L)
+
+        fixture.controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "T", source = source("a"))
+
+        waitUntil { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
+        waitUntil { fixture.audioEnginePort.lastPublishedSnapshot != null }
+        assertEquals(
+            null,
+            fixture.audioEnginePort.lastPublishedSnapshot!!.schedule.decks[DeckId.DECK_1],
+            "an empty-boundary grid must revoke the schedule, never commit a present-but-empty entry",
+        )
     }
 }

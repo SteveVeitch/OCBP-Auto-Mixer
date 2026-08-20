@@ -1,6 +1,9 @@
 package com.ocbpautomixer.audio
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.ocbpautomixer.core.audio.DeckSchedule
+import com.ocbpautomixer.core.audio.MixSchedule
+import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.DeckId
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -133,6 +136,46 @@ class OboeAudioEngineInstrumentedTest {
 
         engine.clearDecodedTrackSource(DeckId.DECK_1)
         assertEquals(0L, engine.audiblePositionFrames(DeckId.DECK_1))
+    }
+
+    /**
+     * Story 3.2 (Task 5): the desktop schedule-evaluation contract, mirrored on the real
+     * Oboe/JNI path - a committed schedule closes its slots exactly when the driven deck's true
+     * audible position crosses each target frame, and the untouched deck's counter never moves.
+     * Targets at 48_000/96_000 frames = 1s/2s of real playback; deck 1 is fed 2.5s so both
+     * crossings happen underrun-free within the bounded wait. Content-correctness audio
+     * assertions remain out of scope per Story 2-17's disclosed limitation.
+     */
+    @Test
+    fun aCommittedScheduleClosesTargetsOnTheDrivenDeckAndNeverOnTheUntouchedDeck() {
+        engine.start()
+        pushSilenceSeconds(DeckId.DECK_1, seconds = 2.5)
+        pushSilenceSeconds(DeckId.DECK_2, seconds = 2.0)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        engine.useDecodedTrackSource(DeckId.DECK_2)
+
+        engine.publish(
+            RenderSnapshot(
+                schedule = MixSchedule(
+                    mapOf(
+                        // Deck 2 is deliberately ABSENT from the schedule: its counter must stay
+                        // at zero forever, even while its own audible position advances.
+                        DeckId.DECK_1 to DeckSchedule(baseCompletedTargets = 0, barTargetFrames = longArrayOf(48_000L, 96_000L)),
+                    ),
+                ),
+            ),
+        )
+
+        waitUntil(timeoutMs = 8_000L) { engine.completedScheduleTargets(DeckId.DECK_1) == 2 }
+        assertTrue(
+            "premise: the untouched deck's audible position really advanced",
+            engine.audiblePositionFrames(DeckId.DECK_2) > 0L,
+        )
+        assertEquals(
+            "deck 2 has no committed schedule - its counter must never close a slot",
+            0,
+            engine.completedScheduleTargets(DeckId.DECK_2),
+        )
     }
 
     /**

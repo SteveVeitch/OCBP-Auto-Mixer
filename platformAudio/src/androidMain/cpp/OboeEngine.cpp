@@ -187,6 +187,10 @@ void OboeEngine::stop() {
         mDecodeRingBuffers[static_cast<size_t>(deck)].clear();
         mDecodedSourcePaused[static_cast<size_t>(deck)].store(false, std::memory_order_relaxed);
         mAudibleFramesConsumed[static_cast<size_t>(deck)].store(0, std::memory_order_relaxed);
+        // Story 3.2: reset the schedule-completion counter on stop too - desktop resets on
+        // start() AND clearDecodedTrackSource, Android mirrors both (Story 2.13's code-review
+        // parity fix applied to the new counter as well).
+        mCompletedScheduleTargets[static_cast<size_t>(deck)].store(0, std::memory_order_relaxed);
     }
 }
 
@@ -214,6 +218,11 @@ void OboeEngine::clearDecodedTrackSource(int32_t deckIndex) {
     // Story 2.13: a fresh load (or an explicit clear) must never carry over a stale audible
     // position from whatever track this deck previously played.
     mAudibleFramesConsumed[deck].store(0, std::memory_order_relaxed);
+    // Story 3.2: the completion counter resets with it - a fresh load's schedule starts from
+    // base 0 against a zeroed position, so any stale count would corrupt closure indices.
+    // (The published schedule itself stays until the next publish, exactly like desktop,
+    // where the snapshot outlives a clear; the control-side publisher revokes it.)
+    mCompletedScheduleTargets[deck].store(0, std::memory_order_relaxed);
 }
 
 void OboeEngine::setDecodedSourcePaused(int32_t deckIndex, bool paused) {
@@ -226,6 +235,34 @@ int64_t OboeEngine::frameCount() const {
 
 int64_t OboeEngine::audiblePositionFrames(int32_t deckIndex) const {
     return mAudibleFramesConsumed[static_cast<size_t>(clampedDeckIndex(deckIndex))].load(std::memory_order_relaxed);
+}
+
+// Story 3.2 (AD-20): control-thread-observable "schedule slot closed" count for [deckIndex] -
+// advanced only by onAudioReady's evaluation, reset by stop()/clearDecodedTrackSource. Mirrors
+// DesktopAudioEngine's DeckSource.completedScheduleTargets exactly.
+int32_t OboeEngine::completedScheduleTargets(int32_t deckIndex) const {
+    return mCompletedScheduleTargets[static_cast<size_t>(clampedDeckIndex(deckIndex))].load(std::memory_order_relaxed);
+}
+
+void OboeEngine::setDeckSchedule(int32_t deckIndex, int32_t baseCompletedTargets, const int64_t *targets, int32_t count) {
+    const size_t deck = static_cast<size_t>(clampedDeckIndex(deckIndex));
+    if (count < 0) count = 0;
+    if (count > kMaxScheduleTargets) count = kMaxScheduleTargets;
+    // Control-thread only (called from publish via JNI - never per-callback). Copy into the
+    // fixed-capacity storage FIRST, then open the gate: base (relaxed) before the release-store
+    // of size, so a reader that acquire-observes the new size also observes the matching base
+    // and fully-written contents. A mid-republish reader can still see the OLD size against
+    // half-written contents for at most one callback (~10 ms) - the accepted TOCTOU documented
+    // on the members in OboeEngine.h; it self-corrects on the next callback because `counted`
+    // is re-derived from the counter every evaluation.
+    std::vector<int64_t> &storage = mScheduleTargets[deck];
+    storage.clear();
+    if (targets != nullptr && count > 0) {
+        storage.reserve(static_cast<size_t>(count));
+        storage.insert(storage.end(), targets, targets + static_cast<size_t>(count));
+    }
+    mScheduleBase[deck].store(baseCompletedTargets, std::memory_order_relaxed);
+    mScheduleSize[deck].store(count, std::memory_order_release);
 }
 
 int64_t OboeEngine::underrunCount() const {
@@ -300,7 +337,30 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
             // Story 2.13 (Prep D, AD-20): the ONLY place this deck's audible position advances -
             // by framesRead (frames genuinely consumed), never framesThisCallback, so a
             // partial/underrun read never claims audio that was not really there.
-            mAudibleFramesConsumed[static_cast<size_t>(deck)].fetch_add(framesRead, std::memory_order_relaxed);
+            const int64_t audibleNow =
+                mAudibleFramesConsumed[static_cast<size_t>(deck)].fetch_add(framesRead, std::memory_order_relaxed) + framesRead;
+            // Story 3.2 (AD-20/AD-14): evaluate THIS deck's committed schedule segment right where
+            // its audible position advanced - allocation-free, no locks, index math over the
+            // precomputed target storage only. Skipped exactly where the existing skips are above
+            // (a cleared or paused deck is never evaluated - a paused deck's slots cannot close,
+            // matching Story 2.13's pause-freeze semantics). Underrun-honest by construction: an
+            // underrun advances the position by the short-read count only, delaying closure by
+            // exactly the missing frames, never faking completion.
+            const int32_t scheduleSize = mScheduleSize[static_cast<size_t>(deck)].load(std::memory_order_acquire);
+            if (scheduleSize > 0) {
+                const int32_t base = mScheduleBase[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const std::vector<int64_t> &targets = mScheduleTargets[static_cast<size_t>(deck)];
+                int32_t counted = mCompletedScheduleTargets[static_cast<size_t>(deck)].load(std::memory_order_relaxed) - base;
+                if (counted < 0) counted = 0;
+                int32_t index = counted;
+                while (index < scheduleSize && index < static_cast<int32_t>(targets.size()) &&
+                       targets[static_cast<size_t>(index)] <= audibleNow) {
+                    index++;
+                }
+                if (index > counted) {
+                    mCompletedScheduleTargets[static_cast<size_t>(deck)].fetch_add(index - counted, std::memory_order_relaxed);
+                }
+            }
             if (framesRead < framesThisCallback) {
                 // Underrun policy (AD-13) for THIS deck: silence-fill the remainder, keep the
                 // clock advancing (below), count it off the hot path (a relaxed atomic increment

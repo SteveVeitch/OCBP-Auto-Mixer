@@ -3,7 +3,12 @@ package com.ocbpautomixer.core.core
 import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
 import com.ocbpautomixer.core.audio.AudioEnginePort
 import com.ocbpautomixer.core.audio.Deck
+import com.ocbpautomixer.core.audio.DeckSchedule
 import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.audio.MixSchedule
+import com.ocbpautomixer.core.audio.RenderSnapshot
+import com.ocbpautomixer.core.core.schedule.BarPhaseMath
+import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +48,11 @@ class MixerController(
     private val decks: Map<DeckId, Deck>,
     private val audioEnginePort: AudioEnginePort,
     private val trackAnalysisResolver: TrackAnalysisResolver,
+    // Story 3.2 Task 4: the schedule publisher reads resolved analyses (beat grids) through the
+    // single shared repository lane - never its own sidecar/DB access path (AD-9's "only the
+    // control thread touches the sidecar", and Story 2.2's contract that Epic 3 consumes the
+    // Analyzer/repository interface rather than opening its own lane).
+    private val analysisRepository: AnalysisRepository,
     // Story 2.7: test-injection seam ONLY — do not expose as a user-facing setting (see KDoc on
     // `onEqChanged`). Default is the real AD-4/AC-3 "3 seconds" requirement.
     private val automationResumeDelayMs: Long = 3_000L,
@@ -66,6 +76,83 @@ class MixerController(
     private val phaseResumeJobs = ConcurrentHashMap<DeckId, Job>()
 
     val state: StateFlow<MixerState> get() = store.state
+
+    // --- Story 3.2 Task 4: the committed-schedule publisher (AD-20) ---
+    //
+    // The controller is the sole production publisher of [RenderSnapshot]s (the only other
+    // publish() callers are Story 2.1's soak harnesses), so it safely owns the last-published
+    // snapshot here and merges each deck's schedule into it. Publishing is event-driven - called
+    // exactly when a schedule-relevant input changes (track resolved, tempo changed, deck
+    // stopped) - never on a polling cadence (AD-20).
+
+    private val publishLock = Any()
+    private var lastPublishedSnapshot = RenderSnapshot()
+
+    /**
+     * Recomputes [deckId]'s committed schedule segment and publishes the merged snapshot.
+     *
+     * A deck with no now-playing track, or whose track has no analysis yet (no beat grid -
+     * AD-8: analysis-pending is never scheduled on), gets its schedule REVOKED (absent from
+     * the snapshot). Otherwise the deck's bar boundaries over the next [SCHEDULE_WINDOW_BARS]
+     * bars are committed, anchored past the deck's TRUE render-side audible position
+     * ([AudioEnginePort.audiblePositionFrames] - never `Deck.positionFrames`, the decode-ahead
+     * proxy that only serves the progress line), with [DeckSchedule.baseCompletedTargets]
+     * sampled from the engine so re-publishes stay index-consistent with what the real-time
+     * side has already closed.
+     *
+     * Runs on the control thread under [publishLock]; the repository read is a fast local SQL
+     * lookup. The lock serializes publishes only - the audio side reads the published snapshot
+     * through the port's own lock-free boundary (AD-14).
+     *
+     * **Pause/resume deliberately does NOTHING here** (no trigger, no republish): the audible
+     * position freezes while a deck is paused (Story 2.13's proven pause-freeze semantics), so
+     * committed targets simply close later in real time and re-close nothing on resume. Do not
+     * "fix" this by republishing on play/pause - it is by design.
+     *
+     * Window exhaustion is handled lazily: every invocation recomputes the full window from the
+     * live audible position, so any subsequent event (tempo tweak, next analysis, and - from
+     * Story 3.5 onward - each auto-DJ cycle) extends the window naturally. There is deliberately
+     * NO periodic re-publish job to keep the window topped up: that would be exactly the polling
+     * cadence AD-20 forbids (see Dev Notes' accepted MVP interpretation).
+     */
+    private fun publishScheduleIfDue(deckId: DeckId) {
+        synchronized(publishLock) {
+            val deckState = store.state.value.decks[deckId]
+            val trackId = deckState?.nowPlayingTrackId
+            var deckSchedule: DeckSchedule? = null
+            if (trackId != null) {
+                val grid = runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()?.beatGrid
+                if (grid != null) {
+                    // Boundaries first, base LAST: sampling the completion counter as late as
+                    // possible (immediately before the publish) minimizes the window in which a
+                    // render-side closure of an old-window target could land between the sample
+                    // and the atomic publish. The residual microsecond race is the same shape
+                    // Story 2.13 accepted for its counters — accepted and disclosed, not
+                    // over-synchronized.
+                    val barTargetFrames = BarPhaseMath.nextBarBoundaries(
+                        grid = grid,
+                        tempo = deckState.tempo,
+                        fromFrameInclusive = audioEnginePort.audiblePositionFrames(deckId),
+                        count = SCHEDULE_WINDOW_BARS,
+                    ).toLongArray()
+                    // An empty boundary array (e.g. a persisted sentinel grid, or a fail-closed
+                    // tempo) must REVOKE the deck's schedule, not commit a present-but-empty
+                    // entry a presence-based consumer would misread as "committed" (AD-8).
+                    if (barTargetFrames.isNotEmpty()) {
+                        deckSchedule = DeckSchedule(
+                            baseCompletedTargets = audioEnginePort.completedScheduleTargets(deckId),
+                            barTargetFrames = barTargetFrames,
+                        )
+                    }
+                }
+            }
+            val merged = lastPublishedSnapshot.schedule.decks.toMutableMap()
+            if (deckSchedule == null) merged.remove(deckId) else merged[deckId] = deckSchedule
+            val snapshot = lastPublishedSnapshot.copy(schedule = MixSchedule(merged))
+            audioEnginePort.publish(snapshot)
+            lastPublishedSnapshot = snapshot
+        }
+    }
 
     /**
      * Starts the audio engine and the transport-sync polling loop. Call once, from the
@@ -147,6 +234,10 @@ class MixerController(
             deck.play()
             store.dispatch(Command.DeckTrackLoaded(deckId, trackId, title))
             store.dispatch(Command.DeckPlaying(deckId))
+            // Story 3.2: the new track's identity is now live - publish immediately so a
+            // previously-committed schedule for this deck is revoked while analysis is still
+            // pending (AD-8), or committed at once if the track is already analyzed.
+            publishScheduleIfDue(deckId)
 
             // review, code review 2026-08-15: launched as a structured CHILD of this load
             // coroutine (via the block's own CoroutineScope receiver, not a sibling
@@ -165,6 +256,9 @@ class MixerController(
                         store.dispatch(
                             Command.DeckAnalysisResolved(deckId, trackId, resolution.result.bpm, resolution.result.beatGrid),
                         )
+                        // Story 3.2: the grid just landed - commit this deck's schedule (AD-8's
+                        // "commit requires analysis" now satisfied).
+                        publishScheduleIfDue(deckId)
                     }
 
                     is TrackAnalysisResolver.Resolution.NeedsDetection -> {
@@ -176,6 +270,8 @@ class MixerController(
                             store.dispatch(
                                 Command.DeckAnalysisResolved(deckId, trackId, detected.result.bpm, detected.result.beatGrid),
                             )
+                            // Story 3.2: same commit-on-resolution as the Instant arm above.
+                            publishScheduleIfDue(deckId)
                         }
                         store.dispatch(
                             Command.DeckAnalysisFinished(
@@ -225,6 +321,10 @@ class MixerController(
             deck.stop()
             audioEnginePort.clearDecodedTrackSource(deckId)
             store.dispatch(Command.DeckStopped(deckId))
+            // Story 3.2: publish AFTER the DeckStopped dispatch so the publisher observes the
+            // cleared now-playing identity and revokes this deck's schedule (deck-scoped - the
+            // other deck's committed schedule is untouched).
+            publishScheduleIfDue(deckId)
         }
     }
 
@@ -290,6 +390,10 @@ class MixerController(
      */
     fun onTempoChanged(deckId: DeckId, value: Float) {
         store.dispatch(Command.DeckTempoChanged(deckId, value, isUserInitiated = true))
+        // Story 3.2: the effective bar length just changed - re-anchor this deck's committed
+        // boundaries onto the new tempo (upcoming targets move; already-closed slots stay
+        // counted via baseCompletedTargets).
+        publishScheduleIfDue(deckId)
         tempoResumeJobs[deckId]?.cancel()
         tempoResumeJobs[deckId] = scope.launch {
             delay(automationResumeDelayMs)
@@ -326,5 +430,8 @@ class MixerController(
 
     private companion object {
         const val TRANSPORT_SYNC_INTERVAL_MS = 200L
+
+        /** Story 3.2: how many bars of boundaries each publish commits ahead of the deck. */
+        const val SCHEDULE_WINDOW_BARS = 32
     }
 }

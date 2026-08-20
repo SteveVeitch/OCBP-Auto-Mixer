@@ -103,6 +103,16 @@ public:
     // See OboeEngine.cpp's onAudioReady for the exact advance site and DesktopAudioEngine.kt's
     // matching Kotlin implementation for the full cross-platform contract this mirrors.
     int64_t audiblePositionFrames(int32_t deckIndex) const;
+    // Story 3.2 (AD-20): monotonic per-deck count of committed schedule targets whose frame that
+    // deck's audible position has passed since the last reset - the control-thread-observable
+    // "schedule slot closed" signal. Advanced ONLY inside onAudioReady (see the evaluation site
+    // there); mirrors DesktopAudioEngine's DeckSource.completedScheduleTargets exactly.
+    int32_t completedScheduleTargets(int32_t deckIndex) const;
+    // Story 3.2: control-thread push of one deck's committed schedule (from OboeAudioEngine.publish,
+    // a control-thread JNI crossing - never per-callback). Copies [count] targets (clamped to
+    // kMaxScheduleTargets) into the deck's fixed storage, then release-stores base-then-size so
+    // the real-time side only ever evaluates a fully-written array.
+    void setDeckSchedule(int32_t deckIndex, int32_t baseCompletedTargets, const int64_t *targets, int32_t count);
     int32_t sampleRate() const;
     int32_t framesPerBurst() const;
     bool isUsingLowLatencyPath() const;
@@ -140,6 +150,17 @@ private:
     // genuinely read from that deck's ring (underrun-honest - a partial read never claims
     // audio that was not really there).
     std::array<std::atomic<int64_t>, kMaxDecks> mAudibleFramesConsumed{};
+    // Story 3.2 (AD-20/AD-14): committed-schedule state per deck. Targets live in fixed-capacity
+    // storage written once per publish by the control thread (setDeckSchedule); the real-time side
+    // reads them only after the mScheduleSize release-store opens the gate, so onAudioReady never
+    // allocates and never takes a lock. A mid-republish torn read by at most one callback can at
+    // worst delay or advance a single slot closure - the same accepted TOCTOU shape Story 2.13
+    // documented for its counters (disclosed, deliberately not over-synchronized).
+    static constexpr int32_t kMaxScheduleTargets = 256;
+    std::array<std::vector<int64_t>, kMaxDecks> mScheduleTargets;
+    std::array<std::atomic<int32_t>, kMaxDecks> mScheduleBase{};
+    std::array<std::atomic<int32_t>, kMaxDecks> mScheduleSize{};
+    std::array<std::atomic<int32_t>, kMaxDecks> mCompletedScheduleTargets{};
 };
 
 } // namespace ocbp

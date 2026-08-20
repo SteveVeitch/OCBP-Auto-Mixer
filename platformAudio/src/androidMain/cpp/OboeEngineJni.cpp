@@ -47,6 +47,26 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetAudiblePositionFrames(JNIE
     return static_cast<jlong>(engineInstance()->audiblePositionFrames(deckIndex));
 }
 
+// Story 3.2 (AD-20): control-thread push of one deck's committed schedule segment. `targets` is
+// a plain long[] of bar-boundary frames in ascending order; an empty/null array revokes the
+// deck's schedule (size gate 0 - no targets can close). JNI_ABORT on release: we only read.
+JNIEXPORT void JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetDeckSchedule(JNIEnv *env, jobject, jint deckIndex, jint baseCompletedTargets, jlongArray targets) {
+    const jsize count = targets == nullptr ? 0 : env->GetArrayLength(targets);
+    jlong *elements = count > 0 ? env->GetLongArrayElements(targets, nullptr) : nullptr;
+    engineInstance()->setDeckSchedule(deckIndex, baseCompletedTargets,
+                                       reinterpret_cast<const int64_t *>(elements), static_cast<int32_t>(count));
+    if (elements != nullptr) {
+        env->ReleaseLongArrayElements(targets, elements, JNI_ABORT);
+    }
+}
+
+// Story 3.2: control-thread read of the render-side completion counter for [deckIndex].
+JNIEXPORT jint JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetCompletedScheduleTargets(JNIEnv *, jobject, jint deckIndex) {
+    return engineInstance()->completedScheduleTargets(deckIndex);
+}
+
 JNIEXPORT jint JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetSampleRate(JNIEnv *, jobject) {
     return static_cast<jint>(engineInstance()->sampleRate());

@@ -3,18 +3,21 @@ package com.ocbpautomixer.core.audio
 import com.ocbpautomixer.core.core.DeckId
 
 /**
- * Seed placeholder for the render graph's committed state.
+ * The render graph's committed-state channel (Story 2.1 introduced it to prove the lock-free
+ * publish/read discipline; Story 2.5 built the full MixerState/command-pipeline/reducer as the
+ * control-side authority this snapshot is projected FROM — this type remains the render-side
+ * half of that split, and Story 3.2 adds [schedule] to it: the per-deck frame-position targets
+ * the control side has committed for the real-time path to evaluate).
  *
- * Story 2.1 introduced this only to prove the lock-free publish/read
- * discipline via a synthetic test signal - it deliberately does NOT build Story
- * 2.5's full MixerState/command-pipeline/reducer. Story 2.5 replaces/expands this
- * type into the real MixerState (deck state, per-deck EQ/volume/gain, crossfader,
- * tempo/jog phase, automation-engaged flags). Do not add EQ/gain/crossfader fields
- * here - that is out of scope until then.
+ * Still deliberately NOT a second MixerState: only values the real-time path actually consumes
+ * belong here. Do not add UI-facing state (EQ/gain/crossfader live in [com.ocbpautomixer.core.core.MixerState]
+ * and reach the audio graph through each engine's own parameter path).
  */
 data class RenderSnapshot(
     val testToneAmplitude: Float = 0f,
     val testToneFrequencyHz: Float = 0f,
+    /** Story 3.2: the committed bar-boundary schedule; defaults to [MixSchedule.NONE] (no deck scheduled). */
+    val schedule: MixSchedule = MixSchedule.NONE,
 )
 
 /**
@@ -79,6 +82,23 @@ interface AudioEnginePort {
      *    that remains Story 3.2's job, built on top of this true position.
      */
     fun audiblePositionFrames(deckId: DeckId): Long
+
+    /**
+     * Story 3.2 (AD-20): monotonic per-deck count of committed schedule targets whose frame has
+     * been passed by that deck's TRUE audible position (see [audiblePositionFrames]) since the
+     * last reset ([clearDecodedTrackSource] for that deck, or an engine stop/start). Advanced
+     * ONLY inside the real-time path — the audio callback / dedicated writer thread, same
+     * discipline as [currentFrame] and [audiblePositionFrames] — never by this getter, never by
+     * the control thread. This is the control-thread-observable "schedule slot closed" signal:
+     * consumers (Stories 3.4/3.6) decide how to await it; nothing here wakes anyone.
+     *
+     * Closure is underrun-honest by construction: evaluation compares against the framesRead-
+     * advanced audible position only, so an underrun delays slot closure by exactly the missing
+     * frames and never fakes completion. A paused deck's slots cannot close (its audible position
+     * is frozen). Targets correspond to counter values via [DeckSchedule.baseCompletedTargets],
+     * keeping indices consistent across republishes.
+     */
+    fun completedScheduleTargets(deckId: DeckId): Int
 
     /**
      * Story 2.3: pushes decoded audio frames (interleaved stereo float, 48 kHz - AD-15) from a

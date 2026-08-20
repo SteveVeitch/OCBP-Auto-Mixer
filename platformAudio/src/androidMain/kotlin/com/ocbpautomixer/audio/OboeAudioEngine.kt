@@ -57,6 +57,18 @@ class OboeAudioEngine : AudioEnginePort {
     override fun publish(snapshot: RenderSnapshot) {
         snapshotHolder.publish(snapshot)
         nativeSetTestSignal(snapshot.testToneAmplitude, snapshot.testToneFrequencyHz)
+        // Story 3.2 (AD-20): push each deck's committed schedule segment across JNI - a
+        // control-thread crossing, never per-callback. A deck absent from the schedule gets an
+        // empty array, which revokes its previously committed targets on the native side
+        // (size gate 0 - no slots can close until the next publish re-commits it).
+        for (deckId in DeckId.entries) {
+            val deckSchedule = snapshot.schedule.decks[deckId]
+            if (deckSchedule == null) {
+                nativeSetDeckSchedule(deckId.deckIndex(), 0, LongArray(0))
+            } else {
+                nativeSetDeckSchedule(deckId.deckIndex(), deckSchedule.baseCompletedTargets, deckSchedule.barTargetFrames)
+            }
+        }
     }
 
     override fun currentFrame(): Long = nativeGetFrameCount()
@@ -66,6 +78,10 @@ class OboeAudioEngine : AudioEnginePort {
     /** Story 2.13 (Prep D, AD-20): see `AudioEnginePort.audiblePositionFrames`'s KDoc for the
      *  exact semantics this native call exposes through the port. */
     override fun audiblePositionFrames(deckId: DeckId): Long = nativeGetAudiblePositionFrames(deckId.deckIndex())
+
+    // Story 3.2 Task 3: the real render-side completion counter, read across JNI from the
+    // native engine (see AudioEnginePort.completedScheduleTargets' KDoc for the semantics).
+    override fun completedScheduleTargets(deckId: DeckId): Int = nativeGetCompletedScheduleTargets(deckId.deckIndex())
 
     override fun pushDecodedFrames(deckId: DeckId, frames: FloatArray, count: Int): Int =
         nativePushDecodedFrames(deckId.deckIndex(), frames, count)
@@ -105,6 +121,8 @@ class OboeAudioEngine : AudioEnginePort {
     private external fun nativeGetFrameCount(): Long
     private external fun nativeGetUnderrunCount(): Long
     private external fun nativeGetAudiblePositionFrames(deckIndex: Int): Long
+    private external fun nativeSetDeckSchedule(deckIndex: Int, baseCompletedTargets: Int, targets: LongArray)
+    private external fun nativeGetCompletedScheduleTargets(deckIndex: Int): Int
     private external fun nativeGetSampleRate(): Int
     private external fun nativeGetFramesPerBurst(): Int
     private external fun nativeIsUsingLowLatencyPath(): Boolean

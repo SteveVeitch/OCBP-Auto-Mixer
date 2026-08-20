@@ -8,6 +8,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.EnumMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
@@ -65,6 +66,18 @@ private class DeckSource {
      * never the full chunk size (underrun-honest: real silence is not simulated track progress).
      */
     val audibleFramesConsumed = AtomicLong(0)
+
+    /**
+     * Story 3.2 (AD-20/AD-14): monotonic count of committed schedule targets whose frame this
+     * deck's TRUE audible position has passed, since the last reset ([clearDecodedTrackSource]
+     * or engine start). Advanced ONLY inside [DesktopAudioEngine.mixDeckChunk] (the writer
+     * thread) — the control-thread-observable "schedule slot closed" signal exposed through
+     * `AudioEnginePort.completedScheduleTargets`. Underrun-honest by construction: evaluation
+     * compares against the framesRead-advanced audible position only, so an underrun delays slot
+     * closure by exactly the missing frames and never fakes completion; a paused deck is skipped
+     * entirely (its slots cannot close), matching Story 2.13's pause-freeze semantics.
+     */
+    val completedScheduleTargets = AtomicInteger(0)
 }
 
 /**
@@ -129,6 +142,9 @@ class DesktopAudioEngine : AudioEnginePort {
                 // stale value could survive a restart with no intervening clearDecodedTrackSource
                 // call, a platform-parity gap the code review caught.
                 it.audibleFramesConsumed.set(0)
+                // Story 3.2: same parity discipline for the schedule-completion counter - desktop
+                // resets on start() AND in clearDecodedTrackSource; Android mirrors both.
+                it.completedScheduleTargets.set(0)
             }
 
             // Pre-fill the entire fixed buffer with silence BEFORE starting playback, so the
@@ -190,6 +206,10 @@ class DesktopAudioEngine : AudioEnginePort {
      *  exact semantics this getter exposes through the port. */
     override fun audiblePositionFrames(deckId: DeckId): Long = deckSources.getValue(deckId).audibleFramesConsumed.get()
 
+    // Story 3.2 Task 3: the real per-deck render-side completion counter (see
+    // DeckSource.completedScheduleTargets' KDoc for the exact semantics).
+    override fun completedScheduleTargets(deckId: DeckId): Int = deckSources.getValue(deckId).completedScheduleTargets.get()
+
     override fun pushDecodedFrames(deckId: DeckId, frames: FloatArray, count: Int): Int =
         deckSources.getValue(deckId).decodeRingBuffer.tryWrite(frames, count)
 
@@ -205,6 +225,9 @@ class DesktopAudioEngine : AudioEnginePort {
         // Story 2.13: a fresh load (or an explicit clear) must never carry over a stale audible
         // position from whatever track this deck previously played.
         source.audibleFramesConsumed.set(0)
+        // Story 3.2: the completion counter resets with it - a fresh load's schedule starts from
+        // base 0 against a zeroed position, so any stale count would corrupt closure indices.
+        source.completedScheduleTargets.set(0)
     }
 
     override fun setDecodedSourcePaused(deckId: DeckId, paused: Boolean) {
@@ -249,7 +272,23 @@ class DesktopAudioEngine : AudioEnginePort {
             // Story 2.13 (Prep D, AD-20): the ONLY place this deck's audible position advances -
             // by framesRead (frames genuinely consumed), never by `frames` (the requested chunk
             // size), so a partial/underrun read never claims audio that was not really there.
-            source.audibleFramesConsumed.addAndGet(framesRead.toLong())
+            val audibleNow = source.audibleFramesConsumed.addAndGet(framesRead.toLong())
+            // Story 3.2 (AD-20/AD-14): evaluate THIS deck's committed schedule segment right where
+            // its audible position advanced - allocation-free, no boxing, index math over the
+            // precomputed LongArray only. Skipped exactly where the existing skips are above (a
+            // cleared or paused deck is never evaluated - a paused deck's slots cannot close,
+            // matching Story 2.13's pause-freeze semantics). Underrun-honest by construction: an
+            // underrun advances the position by the short-read count only, delaying closure by
+            // exactly the missing frames, never faking completion.
+            val deckSchedule = snapshotHolder.current().schedule.decks[deckId]
+            if (deckSchedule != null) {
+                val targets = deckSchedule.barTargetFrames
+                var counted = source.completedScheduleTargets.get() - deckSchedule.baseCompletedTargets
+                if (counted < 0) counted = 0
+                var index = counted
+                while (index < targets.size && targets[index] <= audibleNow) index++
+                if (index > counted) source.completedScheduleTargets.addAndGet(index - counted)
+            }
             if (framesRead < frames) {
                 java.util.Arrays.fill(target, framesRead * CHANNELS, frames * CHANNELS, 0f)
                 anyPartialRead = true

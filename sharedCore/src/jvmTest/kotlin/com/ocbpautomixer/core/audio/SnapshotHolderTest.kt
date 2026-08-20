@@ -3,6 +3,7 @@ package com.ocbpautomixer.core.audio
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import com.ocbpautomixer.core.core.DeckId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -41,6 +42,37 @@ class SnapshotHolderTest {
         holder.publish(RenderSnapshot(testToneAmplitude = 0.9f, testToneFrequencyHz = 900f))
 
         assertEquals(RenderSnapshot(testToneAmplitude = 0.9f, testToneFrequencyHz = 900f), holder.current())
+    }
+
+    @Test
+    fun `a snapshot carrying a non-NONE schedule round-trips through publish and current`() {
+        // Story 3.2, Task 2: the holder itself needs no code change - this proves the existing
+        // lock-free channel carries the new payload intact. DeckSchedule's LongArray breaks
+        // data-class equality by default, so a passing content-equality assertion here also
+        // proves the custom equals/hashCode actually work (an identity-equality bug would fake
+        // neither direction of this comparison).
+        val holder = SnapshotHolder()
+        val deckSchedule = DeckSchedule(baseCompletedTargets = 7, barTargetFrames = longArrayOf(1_000L, 5_000L, 9_000L))
+        val published = RenderSnapshot(
+            testToneAmplitude = 0.3f,
+            testToneFrequencyHz = 220f,
+            schedule = MixSchedule(decks = mapOf(DeckId.DECK_1 to deckSchedule)),
+        )
+
+        holder.publish(published)
+
+        assertEquals(published, holder.current())
+        val carried = holder.current().schedule.decks.getValue(DeckId.DECK_1)
+        assertEquals(7, carried.baseCompletedTargets)
+        assertTrue(carried.barTargetFrames.contentEquals(longArrayOf(1_000L, 5_000L, 9_000L)))
+        assertFalse(holder.current().schedule.decks.containsKey(DeckId.DECK_2), "deck-scoping: only the committed deck appears")
+    }
+
+    @Test
+    fun `MixSchedule NONE is the empty-decks default and RenderSnapshot defaults to it`() {
+        assertEquals(MixSchedule(emptyMap()), MixSchedule.NONE)
+        assertEquals(MixSchedule.NONE, RenderSnapshot().schedule)
+        assertTrue(MixSchedule.NONE.decks.isEmpty())
     }
 
     @Test
