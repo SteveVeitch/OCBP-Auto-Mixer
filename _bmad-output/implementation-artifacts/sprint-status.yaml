@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-08-17 (2-17 done, code review)
+last_updated: 2026-08-17 (3-1 done, code review)
 project: OCBP Auto Mixer
 project_key: NOKEY
 tracking_system: file-system
@@ -84,8 +84,8 @@ development_status:
   # deferring again. Epic 2 stays in-progress until this closes.
   2-17-android-instrumented-audio-regression-harness: done
 
-  epic-3: backlog
-  3-1-harmonic-bpm-picker: backlog
+  epic-3: in-progress
+  3-1-harmonic-bpm-picker: done
   3-2-beat-grid-bar-phase-scheduling: backlog
   3-3-mixplan-commit-gating-survival: backlog
   3-4-transition-scheduling-volume-envelope: backlog
@@ -145,3 +145,8 @@ action_items:
     action: "Add adb emu fold/unfold cold-boot recovery to the standing E2E method notes (black-frame hazard from 2.6/2.9)"
     owner: "Amelia (Dev)"
     status: open
+  - epic: 3
+    action: "Investigate MixerControllerTest's polling-loop test flakiness ('the polling loop's dispatched DeckTransportSynced carries the live Deck's current positionFrames-totalFrames') — real-thread/8s-2s-bounded-wait timing test now failing intermittently, possibly a recurrence of the aggregate-suite-pressure class of fragility Story 2.12 already fixed once for this same test"
+    owner: "Amelia (Dev)"
+    status: open
+    note: "Discovered during Story 3-1's code-review patch verification (2026-08-17); rigorously confirmed pre-existing and unrelated to Story 3.1 via git stash to clean HEAD (81e75aa) — reproduced on the unmodified baseline too, alongside at least one clean pass on that same baseline. Not fixed as part of Story 3.1 (out of scope, belongs to an already-done story's test file)."

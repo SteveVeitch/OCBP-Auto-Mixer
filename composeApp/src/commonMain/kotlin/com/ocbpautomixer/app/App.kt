@@ -46,6 +46,7 @@ import com.ocbpautomixer.core.metadata.LibraryFilterOptions
 import com.ocbpautomixer.core.metadata.LibraryRepository
 import com.ocbpautomixer.core.metadata.LibraryTrack
 import com.ocbpautomixer.core.metadata.NameValidationResult
+import com.ocbpautomixer.core.metadata.audioSourceFor
 import com.ocbpautomixer.core.metadata.validateManagedFolderName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -143,12 +144,10 @@ fun App(
     }
 
     fun onTrackTap(track: LibraryTrack) {
-        val source = AudioSource.FilePath(uri = track.uri, path = track.uri).let {
-            // The stored uri may be a content:// URI (Android) or a plain path (desktop) — both
-            // AudioSource variants carry the same string; DecodePort implementations dispatch on
-            // the concrete type they expect for their platform (matches Story 1.2's precedent).
-            if (track.uri.startsWith("content://")) AudioSource.ContentUri(track.uri) else it
-        }
+        // Story 3.1 (Task 1): the content://-prefix-vs-plain-path check previously lived inline
+        // here; promoted to sharedCore's audioSourceFor(uri) so HarmonicBpmPicker (sharedCore) can
+        // build the same AudioSource without depending on composeApp (AD-18). Behavior unchanged.
+        val source = audioSourceFor(track.uri)
         // Story 2.10 (AC-1): the Library load flow targets whichever deck asked for it — dispatch
         // and the "new load" navigation check both compare against loadTargetDeck's state.
         val targetState = when (loadTargetDeck) {
