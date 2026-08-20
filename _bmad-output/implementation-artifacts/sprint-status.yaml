@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-08-17 (2-16 done)
+last_updated: 2026-08-17 (2-17 done, code review)
 project: OCBP Auto Mixer
 project_key: NOKEY
 tracking_system: file-system
@@ -79,6 +79,10 @@ development_status:
   2-14-norepeat-pool-and-commit-gating: done
   2-15-tempo-audio-consumer-spike: done
   2-16-schema-migration-unification: done
+  # Prep H (correct-course, 2026-08-17): androidTest/Robolectric decision made at Epic 3
+  # kickoff (action item #2) — invest now via a small instrumented-test harness rather than
+  # deferring again. Epic 2 stays in-progress until this closes.
+  2-17-android-instrumented-audio-regression-harness: done
 
   epic-3: backlog
   3-1-harmonic-bpm-picker: backlog
@@ -101,11 +105,13 @@ action_items:
   - epic: 1
     action: "Unify the two schema-migration mechanisms (desktop hand-rolled ALTER vs. Android PRAGMA user_version) onto a single path"
     owner: "Amelia (Dev)"
-    status: open
+    status: done
+    note: "Resolved by Story 2-16 (2026-08-17): DesktopDatabaseDriverFactory now reads PRAGMA user_version, detects legacy DBs, calls Schema.migrate(), matching Android's path."
   - epic: 1
     action: "Decide on androidTest/Robolectric investment for Android-native path coverage (SAF grant/rename today; Oboe/Media3 Android-specific code ahead)"
     owner: "Murat (Test) / Amelia (Dev)"
-    status: open
+    status: done
+    note: "Decision made 2026-08-17 (correct-course, Epic 3 kickoff): invest now via Story 2-17 (small androidTest/connectedAndroidTest harness targeting the Oboe/JNI path), not Robolectric (cannot exercise real native code) and not deferred again."
   - epic: 1
     action: "Investigate the adb input tap gap on top-app-bar TextButtons in ocbp_fold, or formally adopt the uiautomator/screenshot fallback as the standing E2E method"
     owner: "Amelia (Dev)"
@@ -113,23 +119,28 @@ action_items:
   - epic: 2
     action: "Unify the two schema-migration mechanisms onto one path — now Prep G of the pre-Epic-3 readiness phase; resolve before Epic 4 session restore traverses the boundary"
     owner: "Amelia (Dev)"
-    status: open
+    status: done
+    note: "Resolved by Story 2-16 (2026-08-17)."
   - epic: 2
     action: "androidTest/Robolectric decision — revisit at Epic 3 kickoff given continuous unattended operation on the zero-automated-coverage Oboe/JNI backbone"
     owner: "Murat (Test) / Amelia (Dev)"
-    status: open
+    status: done
+    note: "Decision made 2026-08-17: invest now via Story 2-17, ahead of Story 3.1."
   - epic: 2
     action: "Adopt checkbox discipline — no task marked [x] without recorded evidence (2.1/2.2/2.3 asserted-done pattern); kept as reviewer cross-check"
     owner: "Amelia (Dev)"
     status: open
+    note: "Concrete violation found by 2-17's code review (2026-08-17): Story 2-15's Dev Agent Record checked off '[x] Verified :platformAudio:assembleDebug compiles with SoundTouch linked' — git show b504184 (2-15's own commit) proves the exact broken CMakeLists.txt path was already present then, so that checkbox was never true. Story 2-16 re-hit the same failure and dismissed it as pre-existing/unrelated without root-causing it. Story 2-17 finally found and fixed the real bug. Still open — this is evidence for the item, not a resolution of it."
   - epic: 2
     action: "Stand up the 7-gap readiness prep phase as stories (Prep A-G) before Story 3.1; register in sprint-status; create via bmad-create-story"
     owner: "Amelia (Dev)"
-    status: open
+    status: done
+    note: "All 7 prep stories (2-10..2-16) done as of 2026-08-17."
   - epic: 2
     action: "Reframe Epic 3 stories 3.1 (BPM source), 3.2 (AD-20 frame targets), 3.3 (no-repeat/pool + commit-gating), 3.4 (gain node + envelope) to build on prep foundations"
     owner: "Winston (Arch) + Alice (PM)"
-    status: open
+    status: done
+    note: "Done via bmad-correct-course 2026-08-17 — see sprint-change-proposal-2026-08-17.md; epics.md Stories 3.1-3.4 updated with 'Reframed 2026-08-17' notes."
   - epic: 2
     action: "Add adb emu fold/unfold cold-boot recovery to the standing E2E method notes (black-frame hazard from 2.6/2.9)"
     owner: "Amelia (Dev)"

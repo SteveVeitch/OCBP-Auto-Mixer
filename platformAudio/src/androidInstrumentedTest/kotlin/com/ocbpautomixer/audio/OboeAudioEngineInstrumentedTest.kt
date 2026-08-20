@@ -1,0 +1,238 @@
+package com.ocbpautomixer.audio
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.ocbpautomixer.core.core.DeckId
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Story 2.17 (Prep H): instrumented regression harness for the Oboe/JNI native audio path.
+ *
+ * SCOPE BOUNDARY: this file covers ONLY the native `OboeAudioEngine`/`ocbp_audio` path - the one
+ * piece of this codebase that Robolectric categorically cannot exercise (it shadows the Android
+ * framework on the JVM but never loads a real native library). Robolectric-based coverage of the
+ * Android-Kotlin-only classes that touch zero native code (`AndroidLibraryPicker`,
+ * `AndroidTagExtractor`/`AndroidTagWriter`, `AndroidDecodePort`, `AndroidLibraryGrantVerifier`) is
+ * a separate, larger, un-started future investment - do not expand this file to cover them.
+ *
+ * `OboeAudioEngine` has no synchronous test seam equivalent to desktop's `internal fun
+ * mixDeckChunk` (`DesktopAudioEngineTest.kt`) - all mixing happens inside the native
+ * `onAudioReady` callback, invisible to Kotlin. Every test here therefore drives behavior through
+ * the public [AudioEnginePort][com.ocbpautomixer.core.audio.AudioEnginePort] surface and polls
+ * over real elapsed time with generous, documented timeouts rather than asserting on a single
+ * synchronous call.
+ *
+ * The underlying native engine (`OboeEngineJni.cpp`'s `engineInstance()`) is a process-wide
+ * singleton (Story 2.10 Dev Notes) - every test in this class runs sequentially in the same test
+ * APK process, so [tearDown] unconditionally resets both decks and stops the engine after every
+ * test. This is required for test isolation, not optional cleanup.
+ */
+@RunWith(AndroidJUnit4::class)
+class OboeAudioEngineInstrumentedTest {
+
+    private lateinit var engine: OboeAudioEngine
+
+    @Before
+    fun setUp() {
+        engine = OboeAudioEngine()
+    }
+
+    @After
+    fun tearDown() {
+        // Guard required: if setUp() itself failed before `engine` was assigned (e.g. a
+        // hypothetical native-library-load failure), touching `engine` here would throw
+        // UninitializedPropertyAccessException and mask the real failure behind a confusing
+        // secondary one (code review, Story 2.17).
+        if (!::engine.isInitialized) return
+        engine.clearDecodedTrackSource(DeckId.DECK_1)
+        engine.clearDecodedTrackSource(DeckId.DECK_2)
+        // IMPORTANT: engine.stop()'s re-entrancy guard (`running`) is scoped to THIS Kotlin
+        // wrapper instance, not the native process-wide singleton (OboeEngineJni.cpp's
+        // engineInstance()) - it only reaches the native reset (nativeStop(), which clears every
+        // deck's ring/position and the underrun counter) if THIS instance's start() was called
+        // first. Every @Test in this class must call engine.start(), or this teardown silently
+        // no-ops and leaks native state into the next test (code review, Story 2.17).
+        engine.stop()
+    }
+
+    @Test
+    fun startAndStopCompletesWithoutThrowingOrUnsatisfiedLinkError() {
+        // Constructing `engine` in setUp() already ran `OboeAudioEngine`'s companion
+        // `System.loadLibrary("ocbp_audio")` - if that failed, every test in this class would
+        // already have failed with an UnsatisfiedLinkError before reaching this assertion.
+        engine.start()
+        assertEquals("native openStream/requestStart should report the Oboe OK result", 0, engine.lastOpenResultCode)
+        engine.stop()
+    }
+
+    @Test
+    fun pushingFramesToBothDecksAdvancesIndependentlyWithNoCrossDeckLeakage() {
+        engine.start()
+        assertEquals(0L, engine.audiblePositionFrames(DeckId.DECK_1))
+        assertEquals(0L, engine.audiblePositionFrames(DeckId.DECK_2))
+
+        // Different amounts on purpose so the two decks are distinguishable, and both comfortably
+        // outlast the poll window below without starving (ring capacity is 3s per deck).
+        pushSilenceSeconds(DeckId.DECK_1, seconds = 2.5)
+        pushSilenceSeconds(DeckId.DECK_2, seconds = 2.0)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        engine.useDecodedTrackSource(DeckId.DECK_2)
+
+        waitUntil(timeoutMs = 3_000L) {
+            engine.audiblePositionFrames(DeckId.DECK_1) > 0L && engine.audiblePositionFrames(DeckId.DECK_2) > 0L
+        }
+
+        val deck1Position = engine.audiblePositionFrames(DeckId.DECK_1)
+        val deck2Position = engine.audiblePositionFrames(DeckId.DECK_2)
+        assertTrue("Deck 1 should have advanced", deck1Position > 0L)
+        assertTrue("Deck 2 should have advanced", deck2Position > 0L)
+
+        // No cross-deck leakage: clearing Deck 2 must never affect Deck 1's independently-tracked
+        // position (mirrors DesktopAudioEngineTest's "two decks... track independently"). A
+        // one-off non-decrease check would still pass if a leakage bug froze/paused Deck 1, so
+        // this instead requires Deck 1 to keep genuinely advancing past its pre-clear position -
+        // proving it is still live and unaffected, not just "not yet visibly broken" (code
+        // review, Story 2.17).
+        engine.clearDecodedTrackSource(DeckId.DECK_2)
+        assertEquals(0L, engine.audiblePositionFrames(DeckId.DECK_2))
+        waitUntil(timeoutMs = 3_000L) {
+            engine.audiblePositionFrames(DeckId.DECK_1) > deck1Position
+        }
+    }
+
+    @Test
+    fun pausingADeckFreezesAudiblePositionFramesAndResumingContinuesAdvancing() {
+        engine.start()
+        pushSilenceSeconds(DeckId.DECK_1, seconds = 2.5)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        waitUntil { engine.audiblePositionFrames(DeckId.DECK_1) > 0L }
+
+        engine.setDecodedSourcePaused(DeckId.DECK_1, true)
+        val frozenAt = engine.audiblePositionFrames(DeckId.DECK_1)
+        Thread.sleep(400L)
+        assertEquals(
+            "a paused deck's audiblePositionFrames must not advance",
+            frozenAt,
+            engine.audiblePositionFrames(DeckId.DECK_1),
+        )
+
+        engine.setDecodedSourcePaused(DeckId.DECK_1, false)
+        waitUntil(timeoutMs = 3_000L) { engine.audiblePositionFrames(DeckId.DECK_1) > frozenAt }
+    }
+
+    @Test
+    fun clearDecodedTrackSourceResetsAudiblePositionFramesToZero() {
+        engine.start()
+        pushSilenceSeconds(DeckId.DECK_1, seconds = 1.0)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        waitUntil { engine.audiblePositionFrames(DeckId.DECK_1) > 0L }
+
+        engine.clearDecodedTrackSource(DeckId.DECK_1)
+        assertEquals(0L, engine.audiblePositionFrames(DeckId.DECK_1))
+    }
+
+    /**
+     * Best-effort (Task 5): real device/emulator timing cannot deterministically force a partial
+     * ring read the way the desktop unit tests can. The hard, always-meaningful assertion is that
+     * [OboeAudioEngine.underrunCount] never goes negative or decreases; whether a genuine underrun
+     * was actually observed within the bounded wait is logged, not hard-asserted, per this story's
+     * documented scope (Dev Notes: "do not silently mark a flaky hard assertion done").
+     */
+    @Test
+    fun anInsufficientBufferIsSanelyReflectedByUnderrunCount() {
+        engine.start()
+        // `before` is only a genuine clean baseline because the native OboeEngine::stop() resets
+        // mStubUnderrunCount to 0 on every teardown (OboeEngine.cpp) - this test relies on that
+        // cross-file reset happening every time, not on anything asserted in this file (code
+        // review, Story 2.17).
+        val before = engine.underrunCount()
+
+        // Deliberately far less than a real-time deck needs to avoid draining dry.
+        pushSilenceSeconds(DeckId.DECK_1, seconds = 0.15)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+
+        val underrunObserved = try {
+            waitUntil(timeoutMs = 3_000L) { engine.underrunCount() > before }
+            true
+        } catch (e: AssertionError) {
+            // Narrow on purpose: only waitUntil's own "condition not met within ...ms" timeout
+            // means "underrun genuinely not observed in time" - anything else thrown in this
+            // scope is a real failure and must not be silently downgraded to a soft-pass (code
+            // review, Story 2.17).
+            if (e.message?.contains("condition not met within") == true) {
+                false
+            } else {
+                throw e
+            }
+        }
+
+        val after = engine.underrunCount()
+        assertTrue("underrunCount() must never go negative or decrease", after >= before)
+        if (!underrunObserved) {
+            println(
+                "OboeAudioEngineInstrumentedTest: underrun not observed within the bounded wait " +
+                    "(before=$before, after=$after) - accepted per Story 2.17 Task 5's documented " +
+                    "best-effort scope; real device/emulator audio timing is not deterministic.",
+            )
+        }
+    }
+
+    /**
+     * Pushes [seconds] worth of silence to [deckId], mirroring `Deck.kt`'s own decode-ahead push
+     * loop shape (`decodeAheadLoop`: push a chunk, back off briefly if the ring signals full via
+     * a non-positive accepted count, otherwise advance by the accepted frame count).
+     */
+    private fun pushSilenceSeconds(deckId: DeckId, seconds: Double) {
+        val totalFrames = (SAMPLE_RATE * seconds).toInt()
+        val chunk = FloatArray(CHUNK_FRAMES * CHANNELS)
+        var offset = 0
+        var backoffAttempts = 0
+        while (offset < totalFrames && backoffAttempts < MAX_BACKOFF_ATTEMPTS) {
+            val remaining = totalFrames - offset
+            val framesThisCall = minOf(CHUNK_FRAMES, remaining)
+            val slice = if (framesThisCall == CHUNK_FRAMES) chunk else chunk.copyOf(framesThisCall * CHANNELS)
+            val accepted = engine.pushDecodedFrames(deckId, slice, framesThisCall)
+            if (accepted > 0) {
+                offset += accepted
+                backoffAttempts = 0
+            } else {
+                backoffAttempts++
+                Thread.sleep(BACKOFF_MS)
+            }
+        }
+        // Every call site today pushes well under the ring's 3s capacity, so this never fires in
+        // practice - but if the ring ever stayed full for all MAX_BACKOFF_ATTEMPTS, silently
+        // returning fewer frames than requested would leave a test running against less buffered
+        // audio than it assumed, with no signal. Fail loudly instead (code review, Story 2.17).
+        check(offset >= totalFrames) {
+            "pushSilenceSeconds($deckId, seconds=$seconds) only pushed $offset/$totalFrames frames " +
+                "before giving up after $MAX_BACKOFF_ATTEMPTS backoff attempts - ring stayed full"
+        }
+    }
+
+    /**
+     * Mirrors `MixerControllerTest`'s `waitUntil` idiom (sharedCore/jvmTest convention) in shape -
+     * bounded poll, not exact defaults: this file's 5000ms/20ms default is deliberately more
+     * generous than that desktop test's 3000ms/10ms, since real device/emulator audio timing is
+     * not deterministic to the millisecond (see class KDoc). (code review, Story 2.17)
+     */
+    private fun waitUntil(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20L)
+        }
+        assertTrue("condition not met within ${timeoutMs}ms", condition())
+    }
+
+    private companion object {
+        const val SAMPLE_RATE = 48_000
+        const val CHANNELS = 2
+        const val CHUNK_FRAMES = 4_096
+        const val BACKOFF_MS = 5L
+        const val MAX_BACKOFF_ATTEMPTS = 2_000
+    }
+}

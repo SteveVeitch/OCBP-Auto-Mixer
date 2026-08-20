@@ -427,21 +427,34 @@ So that I can shape the mix and see where each track is (FR-2.2, FR-2.4).
 Set the stage; the app beat-matches, phrase-aligns, and crossfades indefinitely.
 **FRs covered:** FR-3.1, FR-3.2, FR-3.3, FR-3.4, FR-3.5, FR-3.6, FR-4.1
 
+**Prerequisite:** Story 2.17 (Android instrumented audio regression harness, Prep H — see Epic 2's
+prep-phase note) must be `done` before Story 3.1 starts. Stories 3.1-3.4 below were reframed
+2026-08-17 (`sprint-change-proposal-2026-08-17.md`) against the 7 completed pre-Epic-3 prep stories
+(2-10..2-16) — see each story's "Reframed" note for what changed and why.
+
 ### Story 3.1: Harmonic + BPM picker
 
 As a user,
 I want the engine to choose the best next track from my library,
 So that consecutive tracks sit within BPM range and sit harmonically on the Camelot wheel (FR-3.3).
 
+> **Reframed 2026-08-17** (Sprint Change Proposal, post-Epic-2-prep-phase): grounded in the concrete
+> classes Prep B/C/E actually built, and closes the "where does key come from" question Story 2.11
+> deliberately left open for this story. [Source: `sprint-change-proposal-2026-08-17.md`]
+
 **Acceptance Criteria:**
 
-**Given** the candidate pool (library rows meeting the active filters, minus no-repeat exclusions, minus non-decodable-on-this-target tracks),
-**When** the picker scores candidates for the playing track,
-**Then** a candidate is scored `best` when its BPM sits within ±8–10% of the playing BPM **and** its key is harmonically compatible per the Camelot Harmonic Wheel — same key, ±1 number with same letter, or same number with opposite letter.
+**Given** the candidate pool assembled from `LibraryRepository.list(activeFilter)` (Epic 1),
+**When** the picker builds it,
+**Then** it excludes: tracks in `NoRepeatPoolRepository.excludedTrackIds(sessionId)` after first calling `purgeExpired` (AD-6/AD-7 — the repository itself is unbounded; the picker owns bounding it, a Story 2.14 deferred item), tracks that fail `Deck.canLoad()` (AD-23's "decodable on this target" pool predicate, Story 2.12), and the currently playing track.
+**And** each remaining candidate's BPM and Camelot key are read via `AnalysisRepository.loadAnalysis(trackId)` (one call per candidate; no bulk query exists and none is needed at NFR-3's hundreds-of-files scale) — a candidate with no analysis yet (bpm/key both null) is analysis-pending and is scored last-resort only, never as a `best`/harmonic match (AD-8: the commit-time bounded-wait for these is Story 3.3's job, not this story's).
+**And** the playing track's reference BPM is read from `DeckState.bpm` (already populated by Story 2.11) — never re-derived.
+**And** a candidate is scored `best` when its BPM sits within ±8–10% of the playing BPM **and** its key is harmonically compatible per the Camelot Harmonic Wheel — same key, ±1 number with same letter, or same number with opposite letter.
 **And** a candidate in range whose key does not harmonically fit is still eligible, ranked below every harmonic match.
 **And** when no harmonic candidate fits at all, the picker falls back to BPM + no-repeat (AD-7).
 **And** the picker never selects the currently playing track and never violates the no-repeat pool (AD-6/AD-7).
-**And** all scoring inputs and the winning pick are recorded in a decision record for the MixPlan (AD-6).
+**And** all scoring inputs and the winning pick populate a `MixPlan` (Story 2.14's already-defined data class — populate it, do not redefine it), persisted via `MixPlanRepository.recordPlan()` (AD-6).
+**And** `musicalKey` is read directly from `AnalysisRepository`, never added to `DeckState`/`MixerState` (Story 2.11's explicit scope boundary — the picker is a control-thread-only read, not a UI-facing value).
 
 ### Story 3.2: Beat grid + bar/phase scheduling
 
@@ -449,11 +462,17 @@ As a user,
 I want every mix decision aligned to the music's bars and phase,
 So that transitions land on beat-grid and bar boundaries, not mid-bar (FR-3.1, FR-3.2).
 
+> **Reframed 2026-08-17** (Sprint Change Proposal, post-Epic-2-prep-phase): Story 2.13 deliberately
+> built ONLY the true render-side position primitive and explicitly deferred the frame-position
+> target scheduling/publish mechanism itself to this story — that mechanism does not exist yet.
+> [Source: `sprint-change-proposal-2026-08-17.md`, `2-13-ad20-frame-position-targets.md`]
+
 **Acceptance Criteria:**
 
-**Given** a track analyzed through the `Analyzer` (Story 2.2 contract),
+**Given** a track analyzed through the `Analyzer` (Story 2.2 contract) with `bpm`/`beatGrid` already resolved into `DeckState` (Story 2.11),
 **When** the engine schedules any target on it,
-**Then** it reads the beat grid + bar-phase from the versioned sidecar (AD-9) — the engine never opens its own decode-ahead ring or sidecar writer.
+**Then** it reads the beat grid + bar-phase from the versioned sidecar (AD-9) via `AnalysisRepository` — the engine never opens its own decode-ahead ring or sidecar writer.
+**And** this story builds the frame-position target scheduling/publish mechanism for the first time — committing a target frame, the render side evaluating a committed schedule segment, event-driven publish on state-change/schedule-slot-close, never a polling cadence — consuming `AudioEnginePort.audiblePositionFrames(deckId)` (Story 2.13's true per-deck render-side position, built specifically for this story) — never `Deck.positionFrames` (the decode-ahead proxy, which remains unchanged and continues to serve only the progress-line UI, FR-2.2).
 **And** the master frame clock converts musical positions (bar/beat/phase) into frame-position targets using the committed tempo (AD-20) — never wall-clock.
 **And** MVP scope is BPM + key + beat grid + bar-phase only; phrase/structure detection is not required (AD-10).
 **And** a track lacking sidecar data is treated as analysis-pending and is not scheduled on until analysis lands (AD-8).
@@ -464,13 +483,19 @@ As a user,
 I want the engine to commit to a next track with a recorded, replayable decision,
 So that I can see why any pick happened and the set survives weak candidates (AD-6, AD-7).
 
+> **Reframed 2026-08-17** (Sprint Change Proposal, post-Epic-2-prep-phase): defines what "commit"
+> concretely means against Story 2.12's already-bounded `Deck.load()`, and names the exact
+> repositories (Story 2.14) this story populates instead of a generic "MixPlan artifact."
+> [Source: `sprint-change-proposal-2026-08-17.md`]
+
 **Acceptance Criteria:**
 
 **Given** a pending mix cycle,
 **When** the picker returns a candidate,
 **Then** the engine commits only candidates that are fully analyzed; an un-analyzed candidate is never committed (AD-8).
 **And** commit waits a bounded time for the nearest completing analysis, surfacing a loading state meanwhile (AD-8).
-**And** every commit is recorded as a MixPlan artifact — candidate pool → filter no-repeat/pool → score harmonic+BPM → choose best → commit — inspectable, serializable, replayable, persisted (AD-6).
+**And** "commit" means calling `Deck.load()` (Story 2.12's already-bounded, generation-guarded implementation) on the freed deck — a load timeout or failure (`Deck.lastError` set) is treated as candidate failure, not a hang: the engine falls through to the next-best candidate per AD-7's stepwise softening, and the failed candidate is still recorded in the `MixPlan` as attempted-but-failed.
+**And** every commit is recorded via `MixPlanRepository.recordPlan()` (Story 2.14) — candidate pool → filter no-repeat/pool → score harmonic+BPM → choose best → commit — inspectable, serializable, replayable, persisted (AD-6). `PoolStateRepository` (Story 2.14) carries the `exhausted` flag this story sets when softening exhausts all candidates.
 **And** when no good match exists, the engine softens stepwise (widen BPM tolerance, then key tolerance) and picks the least-bad candidate; the currently playing track is never the fallback (AD-7).
 **And** a fully exhausted pool shows the pool-exhausted state (UX-DR24) rather than dead air or a re-pick of the current track.
 
@@ -480,12 +505,20 @@ As a user,
 I want mixes that start on a bar, crossfade in/out smoothly, and honor my chosen mix window,
 So that I can leave the app running and the transitions sound intentional (FR-3.4, FR-3.5).
 
+> **Reframed 2026-08-17** (Sprint Change Proposal, post-Epic-2-prep-phase): two gaps confirmed by
+> direct source inspection, neither previously assigned anywhere in Epic 3 — SoundTouch (Story 2.15)
+> is wired nowhere in the live audio path (zero references in `Deck.kt`/`DesktopAudioEngine.kt`/
+> `OboeEngine.cpp`; moving the tempo slider today has no audible effect), and the per-deck gain node
+> is a literal no-op passthrough (`applyGainPassthrough`, unused parameters) in both engines today.
+> [Source: `sprint-change-proposal-2026-08-17.md`]
+
 **Acceptance Criteria:**
 
 **Given** a committed next track,
 **When** the mix window approaches,
-**Then** the transition is scheduled to start on a bar at a bar-phase aligned to the playing pattern (FR-3.4, AD-20).
-**And** the volume envelope runs through the per-deck gain node (between EQ and mixer): incoming low → near parity → outgoing fade (FR-3.4, AD-21); the crossfader control is not moved by automation (AD-21).
+**Then** the transition is scheduled to start on a bar at a bar-phase aligned to the playing pattern, using Story 3.2's frame-position target mechanism (FR-3.4, AD-20).
+**And** the incoming deck's playback is tempo-shifted to the playing deck's BPM via the SoundTouch bridge (Story 2.15's validated JNI bridge — `SoundTouchPort`/`DesktopSoundTouchBridge`/the Android JNI equivalent) wired into the live per-deck render-graph path for the first time (it is a standalone, unwired proof-of-concept today) — "BPM exactly matched" (UJ-4) requires this; moving the tempo slider today has no audible effect and this story is what makes it real.
+**And** the volume envelope replaces the literal no-op `applyGainPassthrough` (both `DesktopAudioEngine.kt` and `OboeEngine.cpp`, seeded as a named, empty seam by Story 2.1 specifically for this story) with real per-deck gain-ramp math: incoming low → near parity → outgoing fade (FR-3.4, AD-21); the crossfader control is not moved by automation (AD-21).
 **And** the default mix window is 8 bars (~10–12s at 174 BPM) (FR-3.5).
 **And** fade-length buttons live-adjust the pattern for upcoming transitions — the change applies to future transitions, never retroactively (FR-3.5, UX-DR15).
 **And** the UI shows "Next track in 8 bars" style microcopy ahead of the transition (UX-DR25).

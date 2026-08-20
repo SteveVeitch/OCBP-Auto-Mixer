@@ -46,6 +46,21 @@ kotlin {
                 implementation(kotlin("test"))
             }
         }
+        // Story 2.17 (Prep H): instrumented tests running on real ART + the real ocbp_audio
+        // native library via connectedAndroidTest - the only mechanism that can exercise the
+        // Oboe/JNI path (Robolectric shadows the Android framework but never loads real
+        // native code). KGP auto-creates this source set for any androidTarget(); `by getting`
+        // resolves it directly, matching the existing commonMain/androidMain/desktopMain style.
+        val androidInstrumentedTest by getting {
+            dependencies {
+                implementation(libs.androidx.test.runner)
+                implementation(libs.androidx.test.ext.junit)
+                // Deliberately no kotlin("test") here - this suite is written entirely against
+                // org.junit.* (unlike commonTest/desktopTest, which use kotlin.test); adding it
+                // back would be an unused dependency (code review, Story 2.17).
+                implementation(libs.junit)
+            }
+        }
     }
 }
 
@@ -56,6 +71,8 @@ android {
 
     defaultConfig {
         minSdk = libs.versions.android.minSdk.get().toInt()
+        // Story 2.17 (Prep H): required for connectedAndroidTest to run instrumented tests.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         externalNativeBuild {
             cmake {

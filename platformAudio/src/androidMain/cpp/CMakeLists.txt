@@ -9,7 +9,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # SoundTouch 2.4.1 (LGPL-2.1) — vendored source for real-time time-stretch/pitch (AD-16).
-set(SOUNDTOUCH_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../nativeInterop/cpp/soundtouch)
+set(SOUNDTOUCH_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../nativeInterop/cpp/soundtouch)
 
 add_library(ocbp_audio SHARED
         OboeEngineJni.cpp
