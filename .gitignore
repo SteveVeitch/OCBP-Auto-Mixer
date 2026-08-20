@@ -6,6 +6,7 @@ assets/audio/engines/Examples/
 .bmad-loop/runs/
 .bmad-loop/cache/
 .bmad-loop/policy.toml
+.bmad-loop/profiles/
 
 # Gradle / Kotlin
 .gradle/
