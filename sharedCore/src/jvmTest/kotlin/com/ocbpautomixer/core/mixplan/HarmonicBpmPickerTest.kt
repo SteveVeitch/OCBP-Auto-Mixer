@@ -476,4 +476,210 @@ class HarmonicBpmPickerTest {
         assertEquals(fx.id("/m/technoMatch.mp3"), plan.chosenTrackId)
         assertEquals(1, plan.candidatePool.size, "the House track must never enter the pool at all")
     }
+
+    // ---- Story 3.3 (Task 1): ranked-candidate API implementing the AD-7 softening ladder ----
+
+    @Test
+    fun `ladder orders harmonic in-tolerance above widened-harmonic above any-key above least-bad above pending`() {
+        val fx = Fixture(inMemoryDatabase())
+        fx.ingest(
+            mapOf(
+                "/m/playing.mp3" to tags("Zero"),
+                "/m/s0.mp3" to tags("AsZero"), // 127f "9A" - in +/-10%, harmonic -> stage 0
+                "/m/s1.mp3" to tags("Aone"), // 145f "9A" - ~13% off, harmonic -> stage 1
+                "/m/s2.mp3" to tags("Atwo"), // 130f "3B" - in +/-10%, NOT harmonic -> stage 2
+                "/m/s3near.mp3" to tags("Athree"), // 152f "8A" - ~19% off -> stage 3
+                "/m/s3far.mp3" to tags("Afour"), // 165f "3B" - ~29% off -> stage 3, farther
+                "/m/pending.mp3" to tags("Afive"), // unanalyzed -> pending tail
+            ),
+        )
+        fx.analyze("/m/playing.mp3", bpm = 128f, key = "8A")
+        fx.analyze("/m/s0.mp3", bpm = 127f, key = "9A")
+        fx.analyze("/m/s1.mp3", bpm = 145f, key = "9A")
+        fx.analyze("/m/s2.mp3", bpm = 130f, key = "3B")
+        fx.analyze("/m/s3near.mp3", bpm = 152f, key = "8A")
+        fx.analyze("/m/s3far.mp3", bpm = 165f, key = "3B")
+
+        val ranked = fx.picker().rankCandidates(
+            sessionId = "s1",
+            decisionFrame = 0L,
+            activeFilter = LibraryFilter(),
+            playingTrackId = fx.id("/m/playing.mp3"),
+            playingBpm = 128f,
+        )
+
+        assertEquals(
+            listOf(
+                fx.id("/m/s0.mp3"),
+                fx.id("/m/s1.mp3"),
+                fx.id("/m/s2.mp3"),
+                fx.id("/m/s3near.mp3"),
+                fx.id("/m/s3far.mp3"),
+                fx.id("/m/pending.mp3"),
+            ),
+            ranked.ordered.map { it.track.id },
+            "one ORDERED list, stage order preserved best-to-worst",
+        )
+        assertEquals(
+            listOf(
+                MatchType.HARMONIC,
+                MatchType.HARMONIC,
+                MatchType.BPM_ONLY,
+                MatchType.LEAST_BAD,
+                MatchType.LEAST_BAD,
+                MatchType.BPM_ONLY,
+            ),
+            ranked.ordered.map { it.matchType },
+        )
+    }
+
+    @Test
+    fun `stage 1 still requires harmonic compatibility at the widened tolerance`() {
+        val fx = Fixture(inMemoryDatabase())
+        fx.ingest(
+            mapOf(
+                "/m/playing.mp3" to tags("Zero"),
+                "/m/widenedHarmonic.mp3" to tags("Aone"), // 145f "9A" - harmonic, ~13% off -> stage 1
+                "/m/widenedNonharmonic.mp3" to tags("Atwo"), // 145f "3B" - non-harmonic, ~13% off -> NOT stage 1
+            ),
+        )
+        fx.analyze("/m/playing.mp3", bpm = 128f, key = "8A")
+        fx.analyze("/m/widenedHarmonic.mp3", bpm = 145f, key = "9A")
+        fx.analyze("/m/widenedNonharmonic.mp3", bpm = 145f, key = "3B")
+
+        val ranked = fx.picker().rankCandidates(
+            sessionId = "s1",
+            decisionFrame = 0L,
+            activeFilter = LibraryFilter(),
+            playingTrackId = fx.id("/m/playing.mp3"),
+            playingBpm = 128f,
+        )
+
+        assertEquals(fx.id("/m/widenedHarmonic.mp3"), ranked.ordered[0].track.id)
+        assertEquals(MatchType.HARMONIC, ranked.ordered[0].matchType)
+        // The non-harmonic widened candidate misses stage 1 AND stage 2 (outside +/-10%), so it
+        // survives only as least-bad (LEAST_BAD), after every tighter-stage candidate.
+        assertEquals(fx.id("/m/widenedNonharmonic.mp3"), ranked.ordered[1].track.id)
+        assertEquals(MatchType.LEAST_BAD, ranked.ordered[1].matchType)
+    }
+
+    @Test
+    fun `stage 3 orders least-bad candidates by absolute bpm distance`() {
+        val fx = Fixture(inMemoryDatabase())
+        fx.ingest(
+            mapOf(
+                "/m/playing.mp3" to tags("Zero"),
+                "/m/far.mp3" to tags("Aone"), // 160f - distance 32
+                "/m/near.mp3" to tags("Atwo"), // 140f - distance 12
+            ),
+        )
+        fx.analyze("/m/playing.mp3", bpm = 128f, key = "8A")
+        fx.analyze("/m/far.mp3", bpm = 160f, key = "8A")
+        fx.analyze("/m/near.mp3", bpm = 140f, key = "8A")
+
+        val ranked = fx.picker().rankCandidates(
+            sessionId = "s1",
+            decisionFrame = 0L,
+            activeFilter = LibraryFilter(),
+            playingTrackId = fx.id("/m/playing.mp3"),
+            playingBpm = 128f,
+        )
+
+        assertEquals(
+            listOf(fx.id("/m/near.mp3"), fx.id("/m/far.mp3")),
+            ranked.ordered.map { it.track.id },
+            "least-bad walk tries the nearest-BPM candidate first",
+        )
+    }
+
+    @Test
+    fun `an unknown playing bpm yields a single last-resort stage in library order`() {
+        val fx = Fixture(inMemoryDatabase())
+        fx.ingest(
+            mapOf(
+                "/m/playing.mp3" to tags("Zero"),
+                "/m/aFirst.mp3" to tags("AFirst"),
+                "/m/bSecond.mp3" to tags("BSecond"),
+            ),
+        )
+        fx.analyze("/m/aFirst.mp3", bpm = 128f, key = "8A")
+        fx.analyze("/m/bSecond.mp3", bpm = 140f, key = "3B")
+
+        val ranked = fx.picker().rankCandidates(
+            sessionId = "s1",
+            decisionFrame = 0L,
+            activeFilter = LibraryFilter(),
+            playingTrackId = fx.id("/m/playing.mp3"),
+            playingBpm = null,
+        )
+
+        assertEquals(
+            listOf(fx.id("/m/aFirst.mp3"), fx.id("/m/bSecond.mp3")),
+            ranked.ordered.map { it.track.id },
+            "no reference BPM - no comparison is possible; library order is the whole list",
+        )
+        assertTrue(ranked.ordered.all { it.matchType == MatchType.BPM_ONLY })
+    }
+
+    @Test
+    fun `rankCandidates excludes no-repeat playing and undecodable tracks and never records a plan`() {
+        val fx = Fixture(inMemoryDatabase())
+        fx.ingest(
+            mapOf(
+                "/m/playing.mp3" to tags("Zero"),
+                "/m/excluded.mp3" to tags("Aone"),
+                "/m/undecodable.mp3" to tags("Atwo"),
+                "/m/eligible.mp3" to tags("Athree"),
+            ),
+        )
+        fx.analyze("/m/playing.mp3", bpm = 128f, key = "8A")
+        fx.analyze("/m/excluded.mp3", bpm = 128f, key = "8A")
+        fx.analyze("/m/undecodable.mp3", bpm = 128f, key = "8A")
+        fx.analyze("/m/eligible.mp3", bpm = 128f, key = "8A")
+        fx.noRepeatPoolRepository.markPlayed(fx.id("/m/excluded.mp3"), frame = 0L, sessionId = "s1")
+
+        val ranked = fx.picker(canDecode = { source -> source.uri != "/m/undecodable.mp3" }).rankCandidates(
+            sessionId = "s1",
+            decisionFrame = 0L,
+            activeFilter = LibraryFilter(),
+            playingTrackId = fx.id("/m/playing.mp3"),
+            playingBpm = 128f,
+        )
+
+        val orderedIds = ranked.ordered.map { it.track.id }
+        assertTrue(fx.id("/m/playing.mp3") !in orderedIds, "playing track never ranked")
+        assertTrue(fx.id("/m/excluded.mp3") !in orderedIds, "no-repeat exclusion always holds")
+        assertTrue(fx.id("/m/undecodable.mp3") !in orderedIds, "undecodable track never ranked")
+        assertEquals(listOf(fx.id("/m/eligible.mp3")), orderedIds)
+        assertEquals(listOf(fx.id("/m/eligible.mp3")), ranked.candidateRecords.map { it.trackId })
+        assertNull(
+            fx.mixPlanRepository.getLatestPlan("s1"),
+            "ranking alone records nothing - the engine owns plan recording after commit",
+        )
+    }
+
+    @Test
+    fun `rankCandidates reports pool size and analysis-pending count for the pool-state snapshot`() {
+        val fx = Fixture(inMemoryDatabase())
+        fx.ingest(
+            mapOf(
+                "/m/playing.mp3" to tags("Zero"),
+                "/m/analyzed.mp3" to tags("Aone"),
+                "/m/pending.mp3" to tags("Atwo"),
+            ),
+        )
+        fx.analyze("/m/playing.mp3", bpm = 128f, key = "8A")
+        fx.analyze("/m/analyzed.mp3", bpm = 128f, key = "8A")
+
+        val ranked = fx.picker().rankCandidates(
+            sessionId = "s1",
+            decisionFrame = 0L,
+            activeFilter = LibraryFilter(),
+            playingTrackId = fx.id("/m/playing.mp3"),
+            playingBpm = 128f,
+        )
+
+        assertEquals(2, ranked.totalPoolSize, "pool size after exclusions")
+        assertEquals(1, ranked.analysisPendingCount, "only the unanalyzed candidate counts as pending")
+    }
 }
