@@ -173,5 +173,17 @@ sealed interface Command {
 
         /** The exact can't-play message Story 2.3's `App.kt` used — carried forward verbatim. */
         const val CANNOT_PLAY_MESSAGE = "This file can't be played on this device."
+
+        /**
+         * Story 3.3: surfaced on the freed deck when a mix cycle exhausts every candidate
+         * (AD-7's floor) — driver-safe UX-DR25 tone, no dead air promise is made here.
+         */
+        const val POOL_EXHAUSTED_MESSAGE = "No suitable next track found in this library."
+
+        /**
+         * Story 3.3: surfaced on the freed deck when a mix cycle refuses because that deck was
+         * not stopped — the set keeps playing untouched.
+         */
+        const val MIX_CYCLE_REFUSED_MESSAGE = "That deck isn't free - the mix will hold."
     }
 }

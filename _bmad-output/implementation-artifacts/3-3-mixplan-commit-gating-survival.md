@@ -1,11 +1,11 @@
 ---
 baseline_commit: 4755b425afa8d480ad989e58eb7364b71c5999b4
-status: in-progress
+status: review
 ---
 
 # Story 3.3: MixPlan + commit gating + survival
 
-Status: in-progress
+Status: review
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -34,15 +34,15 @@ So that I can see why any pick happened and the set survives weak candidates (AD
 
 ## Tasks / Subtasks
 
-- [ ] Task 1: Ranked-candidate API with softening ladder in `HarmonicBpmPicker` (AC: survival + ordered fall-through)
+- [x] Task 1: Ranked-candidate API with softening ladder in `HarmonicBpmPicker` (AC: survival + ordered fall-through)
   - [ ] `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/mixplan/HarmonicBpmPicker.kt` — test-first: add a ranked-candidate API implementing the softening ladder (S0 strict ±10% + Camelot → S1 BPM ±20% + Camelot → S2 BPM ±10% any key → S3 least-bad by BPM distance among analyzed candidates, emitting `LEAST_BAD`); preserve `pickNext` behavior and existing tests
-- [ ] Task 2: Additive MixPlan fields (AC: attempted-but-failed recorded)
+- [x] Task 2: Additive MixPlan fields (AC: attempted-but-failed recorded)
   - [ ] `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/mixplan/MixPlan.kt` + `MixPlanRepositoryTest.kt` — additive `attemptFailed`/`exhausted` fields with defaults + JSON round-trip including legacy rows
-- [ ] Task 3: MixCycleEngine (ACs: gating, fall-through, survival, exhaustion)
+- [x] Task 3: MixCycleEngine (ACs: gating, fall-through, survival, exhaustion)
   - [ ] `sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixCycleEngine.kt` + `MixCycleEngineTest.kt` — NEW engine covering the full I/O matrix with fakes; analysis wait bound injectable; detection kicked through the existing resolver lane (`audioSourceFor(uri)`), never a private decode/sidecar path
-- [ ] Task 4: MixerController integration (AC: integration holds true-state)
+- [x] Task 4: MixerController integration (AC: integration holds true-state)
   - [ ] `sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt` + `MixerControllerTest.kt` — `sessionId = Uuid.random().toString()` per instance; `requestMixCycle(activeFilter, playingDeckId, freedDeckId)` launches the engine on the controller scope; success path mirrors `onTrackTap`'s dispatch sequence; loading/exhausted/refusal `DeckMessage`s; `markPlayed`; pool-state writes; `publishScheduleIfDue(freedDeck)` after commit
-- [ ] Task 5: Composition-root wiring (composition proof on both targets)
+- [x] Task 5: Composition-root wiring (composition proof on both targets)
   - [ ] `composeApp/src/desktopMain/kotlin/com/ocbpautomixer/app/main.kt` + `composeApp/src/androidMain/kotlin/com/ocbpautomixer/app/MainActivity.kt` — construct and inject the new collaborators (wiring-only)
 - [ ] Task 6: Full regression per Verification, real parsed JUnit counts as evidence (checkbox discipline)
 
@@ -117,20 +117,94 @@ So that I can see why any pick happened and the set survives weak candidates (AD
 
 ### Implementation Plan
 
+- Task 1: `rankCandidates` softening ladder in `HarmonicBpmPicker` — S0 ±10%+Camelot → S1 ±20%+Camelot
+  (`WIDENED_BPM_TOLERANCE_FRACTION = 0.20f`) → S2 ±10% any key → S3 least-bad by BPM distance among
+  analyzed candidates → stage-4 tail (pending, or all when no reference BPM); per-stage score-desc
+  stable sorts; pure (records nothing); `pickNext` untouched.
+- Task 2: additive `CandidateRecord.attemptFailed` / `MixPlan.exhausted` fields with defaults;
+  round-trip + legacy-blob tests in `MixPlanRepositoryTest`.
+- Task 3: NEW `MixCycleEngine` (jvmAndAndroidMain) — one-shot pick → gate → commit → fall-through
+  cycle over the existing repositories/resolver lane; bounded analysis wait measured against the
+  MASTER FRAME CLOCK (`AudioEnginePort.currentFrame()`, default 480_000 frames = 10 s @48 kHz);
+  pool-state upsert at decision time (the `.sq` UPDATE is a silent no-op on a missing row);
+  exhausted plan uses the `-1L` choice sentinel with `exhausted = true`; commit mechanics mirror
+  `onTrackTap`'s load sequence exactly.
+- Task 4: `MixerController.requestMixCycle(...)` — per-instance `sessionId = Uuid.random()` (the
+  first production sessionId source), engine launched on the controller scope, engine events/outcomes
+  translated into commands (loading message; on commit: clear → `DeckTrackLoaded` →
+  `DeckAnalysisResolved` → `DeckPlaying` → `publishScheduleIfDue`, mirroring `onTrackTap`;
+  exhausted/refusal messages as new `Command` constants); entry cancels the freed deck's stale
+  automation-resume timers and any prior cycle.
+- Task 5: composition-root wiring in `main.kt` + `MainActivity.kt` — picker + engine constructed
+  from the same repositories/decode port everything else uses; injected into `MixerController`.
+
 ### Debug Log
 
 - 2026-08-21 (session 1, manual dev after bmad-loop retired): Read all Code Map sources in full
   (picker, MixPlan, repositories, Deck, MixerController, AudioEnginePort, Command, resolver,
   CamelotWheel, AudioSource + existing picker/repository tests). Wrote RED tests for Task 1's
   `rankCandidates` softening ladder (6 new tests appended to `HarmonicBpmPickerTest.kt`).
-  First gradle run blocked on JAVA_HOME — resolved: use Android Studio's bundled JBR
-  (`$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"` before `.\gradlew.bat`).
-  RED run was interrupted by end of session; **next session: run the RED check, then implement
-  GREEN** (`RankedCandidate`/`RankedPool` types + `rankCandidates` in `HarmonicBpmPicker.kt`,
-  preserving `pickNext` untouched). Tasks 2-6 not started.
+  First gradle run blocked on JAVA_HOME — **correction to the note below**: Android Studio's JBR
+  (Java 25) is REJECTED by Gradle 8.14.5 ("What went wrong: 25.0.2"); the working JDK is Gradle's
+  auto-provisioned Adoptium 17 (`$env:USERPROFILE\.gradle\jdks\eclipse_adoptium-17-amd64-windows.2`).
+  RED run was interrupted by end of session; resumed session 2 same day.
+- 2026-08-21 (session 2): RED confirmed for Task 1 (Unresolved `rankCandidates`), then GREEN:
+  ladder implemented; one ladder-ordering test had a fixture bug (152 BPM candidate was within
+  widened ±20% AND harmonic → legitimately stage 1; moved to 158 BPM ≈23% off). Task 2 RED/GREEN
+  (legacy JSON blob inserted directly via `recordPlan` decodes false defaults). Task 3: engine +
+  6 tests green after three fixes — (a) test-helper name clashes resolved by prefixing
+  (`EngineFakeTrackDecoder`, `engineInMemoryDatabase`, `engineSource`; note PowerShell `-replace`
+  is case-insensitive and briefly double-prefixed one rename); (b) fake decode streams drained in
+  milliseconds so decks raced PLAYING→STOPPED — fixed with an always-full ring `{ _, _ -> 0 }`,
+  which parks decode-ahead deterministically; (c) bounded-wait test hung because
+  `cancelAndJoin` blocked ~35 s behind paced decode (switched to plain `cancel()`, orphaned-
+  bounded-work precedent = Deck stuck-open) and an `.apply { this.advancePerCall = ... }`
+  receiver-shadowing bug froze the fake frame clock (fixed via `this@Fixture`). Task 4 RED/GREEN:
+  refusal assertion initially raced the async dispatch (wrapped in `waitUntil`) and the phantom
+  playing-track id `1L` collided with the real inserted candidate row id `1L`, emptying the pool
+  via the playing-track exclusion (tap now uses phantom id `101L`). Task 5 wiring hit the same
+  `MixPlanRepository` package slip (it lives in `core.mixplan`, not `core.metadata`) plus a missing
+  explicit `MixCycleEngine` import in both composition roots. Task 6: full suite green
+  (43 suites / 354 tests / 0 failures / 0 skipped, parsed from JUnit XML); the known-flaky
+  polling-loop test failed once and passed on rerun with zero code changes between runs — clean-HEAD
+  comparison is not possible here because `57082f8` intentionally contains failing RED tests;
+  treated as the documented pre-existing flake. Builds green; greps clean (only KDoc mentions of
+  Story 3.6's future `MatchType.OVERRIDE`; no wall-clock calls; no `.sq`/SoundTouch/gain edits).
 
 ### Completion Notes
 
+- All six tasks done test-first; every AC exercised by tests named for it (ladder ordering,
+  attempted-but-failed recording, legacy round-trip, gating/bounded wait/fall-through/survival/
+  exhaustion/refusal, controller integration, both-target composition).
+- AD compliance notes: bounded wait uses the master frame clock, never wall-clock (AD-20 spirit);
+  the engine opens no private decode/sidecar path — detection kicks through the existing resolver
+  lane and reads go through `AnalysisRepository` (AD-9/Story 2.2 contract); all state changes flow
+  through the command pipeline so UI stays a pure projection (AD-3); pool-state upsert precedes any
+  `markExhausted` UPDATE; the currently playing track can never be picked (excluded by identity)
+  and exhaustion surfaces instead of dead air or a re-pick (AD-7).
+- Deliberate scope boundaries honored: no skip/force override paths (3.6), no transition scheduling
+  or envelope work (3.4), no SoundTouch/gain-passthrough changes, no `.sq` schema changes.
+
 ## File List
 
+- sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/mixplan/HarmonicBpmPicker.kt (modified — ranked-candidate ladder)
+- sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/mixplan/MixPlan.kt (modified — additive attemptFailed/exhausted)
+- sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixCycleEngine.kt (new)
+- sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt (modified — requestMixCycle integration)
+- sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/Command.kt (modified — POOL_EXHAUSTED_MESSAGE / MIX_CYCLE_REFUSED_MESSAGE)
+- sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/mixplan/HarmonicBpmPickerTest.kt (modified — 7 new tests)
+- sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/mixplan/MixPlanRepositoryTest.kt (modified — 2 new tests)
+- sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixCycleEngineTest.kt (new — 6 tests)
+- sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixerControllerTest.kt (modified — 4 new tests)
+- composeApp/src/desktopMain/kotlin/com/ocbpautomixer/app/main.kt (modified — wiring)
+- composeApp/src/androidMain/kotlin/com/ocbpautomixer/app/MainActivity.kt (modified — wiring)
+
 ## Change Log
+
+- 2026-08-21: Story 3.3 implemented (Tasks 1–6, test-first). HarmonicBpmPicker gains the
+  `rankCandidates` softening ladder (AD-7); MixPlan carries additive `attemptFailed`/`exhausted`
+  (AD-6); new MixCycleEngine gates commits on completed analysis with a frame-clock-bounded wait,
+  falls through failed loads to the next-best candidate, records every decision via
+  MixPlanRepository, and marks pool exhaustion (AD-8/AD-7/AD-6); MixerController exposes
+  `requestMixCycle` translating engine outcomes into commands with a per-instance sessionId
+  (AD-3); both composition roots wire the new collaborators. Status → review.

@@ -1,4 +1,4 @@
-# generated: 2026-08-13
+﻿# generated: 2026-08-13
 # last_updated: 2026-08-14
 # project: OCBP Auto Mixer
 # project_key: NOKEY
@@ -13,8 +13,8 @@
 #   - done: All stories in epic completed
 #
 # Epic Status Transitions:
-#   - backlog → in-progress: Automatically when first story is created (via create-story)
-#   - in-progress → done: Manually when all stories reach 'done' status
+#   - backlog â†’ in-progress: Automatically when first story is created (via create-story)
+#   - in-progress â†’ done: Manually when all stories reach 'done' status
 #
 # Story Status:
 #   - backlog: Story only exists in epic file
@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-08-21 (3-3 in-progress)
+last_updated: 2026-08-21 (3-3 review)
 project: OCBP Auto Mixer
 project_key: NOKEY
 tracking_system: file-system
@@ -80,14 +80,14 @@ development_status:
   2-15-tempo-audio-consumer-spike: done
   2-16-schema-migration-unification: done
   # Prep H (correct-course, 2026-08-17): androidTest/Robolectric decision made at Epic 3
-  # kickoff (action item #2) — invest now via a small instrumented-test harness rather than
+  # kickoff (action item #2) â€” invest now via a small instrumented-test harness rather than
   # deferring again. Epic 2 stays in-progress until this closes.
   2-17-android-instrumented-audio-regression-harness: done
 
   epic-3: in-progress
   3-1-harmonic-bpm-picker: done
   3-2-beat-grid-bar-phase-scheduling: done
-  3-3-mixplan-commit-gating-survival: in-progress
+  3-3-mixplan-commit-gating-survival: review
   3-4-transition-scheduling-volume-envelope: backlog
   3-5-continuous-auto-dj-loop: backlog
   3-6-override-support-skip-the-pick-or-force-a-track: backlog
@@ -117,20 +117,20 @@ action_items:
     owner: "Amelia (Dev)"
     status: done
   - epic: 2
-    action: "Unify the two schema-migration mechanisms onto one path — now Prep G of the pre-Epic-3 readiness phase; resolve before Epic 4 session restore traverses the boundary"
+    action: "Unify the two schema-migration mechanisms onto one path â€” now Prep G of the pre-Epic-3 readiness phase; resolve before Epic 4 session restore traverses the boundary"
     owner: "Amelia (Dev)"
     status: done
     note: "Resolved by Story 2-16 (2026-08-17)."
   - epic: 2
-    action: "androidTest/Robolectric decision — revisit at Epic 3 kickoff given continuous unattended operation on the zero-automated-coverage Oboe/JNI backbone"
+    action: "androidTest/Robolectric decision â€” revisit at Epic 3 kickoff given continuous unattended operation on the zero-automated-coverage Oboe/JNI backbone"
     owner: "Murat (Test) / Amelia (Dev)"
     status: done
     note: "Decision made 2026-08-17: invest now via Story 2-17, ahead of Story 3.1."
   - epic: 2
-    action: "Adopt checkbox discipline — no task marked [x] without recorded evidence (2.1/2.2/2.3 asserted-done pattern); kept as reviewer cross-check"
+    action: "Adopt checkbox discipline â€” no task marked [x] without recorded evidence (2.1/2.2/2.3 asserted-done pattern); kept as reviewer cross-check"
     owner: "Amelia (Dev)"
     status: open
-    note: "Concrete violation found by 2-17's code review (2026-08-17): Story 2-15's Dev Agent Record checked off '[x] Verified :platformAudio:assembleDebug compiles with SoundTouch linked' — git show b504184 (2-15's own commit) proves the exact broken CMakeLists.txt path was already present then, so that checkbox was never true. Story 2-16 re-hit the same failure and dismissed it as pre-existing/unrelated without root-causing it. Story 2-17 finally found and fixed the real bug. Still open — this is evidence for the item, not a resolution of it."
+    note: "Concrete violation found by 2-17's code review (2026-08-17): Story 2-15's Dev Agent Record checked off '[x] Verified :platformAudio:assembleDebug compiles with SoundTouch linked' â€” git show b504184 (2-15's own commit) proves the exact broken CMakeLists.txt path was already present then, so that checkbox was never true. Story 2-16 re-hit the same failure and dismissed it as pre-existing/unrelated without root-causing it. Story 2-17 finally found and fixed the real bug. Still open â€” this is evidence for the item, not a resolution of it."
   - epic: 2
     action: "Stand up the 7-gap readiness prep phase as stories (Prep A-G) before Story 3.1; register in sprint-status; create via bmad-create-story"
     owner: "Amelia (Dev)"
@@ -140,13 +140,13 @@ action_items:
     action: "Reframe Epic 3 stories 3.1 (BPM source), 3.2 (AD-20 frame targets), 3.3 (no-repeat/pool + commit-gating), 3.4 (gain node + envelope) to build on prep foundations"
     owner: "Winston (Arch) + Alice (PM)"
     status: done
-    note: "Done via bmad-correct-course 2026-08-17 — see sprint-change-proposal-2026-08-17.md; epics.md Stories 3.1-3.4 updated with 'Reframed 2026-08-17' notes."
+    note: "Done via bmad-correct-course 2026-08-17 â€” see sprint-change-proposal-2026-08-17.md; epics.md Stories 3.1-3.4 updated with 'Reframed 2026-08-17' notes."
   - epic: 2
     action: "Add adb emu fold/unfold cold-boot recovery to the standing E2E method notes (black-frame hazard from 2.6/2.9)"
     owner: "Amelia (Dev)"
     status: open
   - epic: 3
-    action: "Investigate MixerControllerTest's polling-loop test flakiness ('the polling loop's dispatched DeckTransportSynced carries the live Deck's current positionFrames-totalFrames') — real-thread/8s-2s-bounded-wait timing test now failing intermittently, possibly a recurrence of the aggregate-suite-pressure class of fragility Story 2.12 already fixed once for this same test"
+    action: "Investigate MixerControllerTest's polling-loop test flakiness ('the polling loop's dispatched DeckTransportSynced carries the live Deck's current positionFrames-totalFrames') â€” real-thread/8s-2s-bounded-wait timing test now failing intermittently, possibly a recurrence of the aggregate-suite-pressure class of fragility Story 2.12 already fixed once for this same test"
     owner: "Amelia (Dev)"
     status: open
-    note: "Discovered during Story 3-1's code-review patch verification (2026-08-17); rigorously confirmed pre-existing and unrelated to Story 3.1 via git stash to clean HEAD (81e75aa) — reproduced on the unmodified baseline too, alongside at least one clean pass on that same baseline. Not fixed as part of Story 3.1 (out of scope, belongs to an already-done story's test file)."
+    note: "Discovered during Story 3-1's code-review patch verification (2026-08-17); rigorously confirmed pre-existing and unrelated to Story 3.1 via git stash to clean HEAD (81e75aa) â€” reproduced on the unmodified baseline too, alongside at least one clean pass on that same baseline. Not fixed as part of Story 3.1 (out of scope, belongs to an already-done story's test file)."

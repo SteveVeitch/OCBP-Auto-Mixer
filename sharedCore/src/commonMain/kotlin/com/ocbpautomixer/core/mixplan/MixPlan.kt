@@ -44,6 +44,13 @@ data class CandidateRecord(
     val harmonicScore: Float,
     val bpmScore: Float,
     val totalScore: Float,
+    /**
+     * Story 3.3: the engine attempted `Deck.load()` on this candidate and the load failed or
+     * timed out (`Deck.lastError` set) — attempted-but-failed, recorded for AD-6 replayability.
+     * The engine then fell through to the next ranked candidate (AD-7). Defaults false so plans
+     * recorded before this story decode unchanged.
+     */
+    val attemptFailed: Boolean = false,
 )
 
 /**
@@ -76,4 +83,11 @@ data class MixPlan(
     val chosenKey: String?,
     val matchType: MatchType,
     val analysisPending: Boolean = false,
+    /**
+     * Story 3.3: true when the cycle's AD-7 softening exhausted every candidate (all excluded,
+     * failed to load, or analysis-pending past the bounded wait) and nothing was committed —
+     * [chosenTrackId] then carries the `-1L` "no commit" sentinel. The same exhaustion is flagged
+     * in `PoolStateRepository`. Defaults false so legacy plans decode unchanged.
+     */
+    val exhausted: Boolean = false,
 )

@@ -488,7 +488,7 @@ class HarmonicBpmPickerTest {
                 "/m/s0.mp3" to tags("AsZero"), // 127f "9A" - in +/-10%, harmonic -> stage 0
                 "/m/s1.mp3" to tags("Aone"), // 145f "9A" - ~13% off, harmonic -> stage 1
                 "/m/s2.mp3" to tags("Atwo"), // 130f "3B" - in +/-10%, NOT harmonic -> stage 2
-                "/m/s3near.mp3" to tags("Athree"), // 152f "8A" - ~19% off -> stage 3
+                "/m/s3near.mp3" to tags("Athree"), // 158f "8A" - ~23% off (> widened 20%) -> stage 3
                 "/m/s3far.mp3" to tags("Afour"), // 165f "3B" - ~29% off -> stage 3, farther
                 "/m/pending.mp3" to tags("Afive"), // unanalyzed -> pending tail
             ),
@@ -497,7 +497,7 @@ class HarmonicBpmPickerTest {
         fx.analyze("/m/s0.mp3", bpm = 127f, key = "9A")
         fx.analyze("/m/s1.mp3", bpm = 145f, key = "9A")
         fx.analyze("/m/s2.mp3", bpm = 130f, key = "3B")
-        fx.analyze("/m/s3near.mp3", bpm = 152f, key = "8A")
+        fx.analyze("/m/s3near.mp3", bpm = 158f, key = "8A")
         fx.analyze("/m/s3far.mp3", bpm = 165f, key = "3B")
 
         val ranked = fx.picker().rankCandidates(

@@ -10,6 +10,7 @@ import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.schedule.BarPhaseMath
 import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
+import com.ocbpautomixer.core.metadata.LibraryFilter
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +21,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 
 /**
  * Orchestrates the real side effects (`Deck`/`AudioEnginePort`/`TrackAnalysisResolver`) behind
@@ -44,6 +47,7 @@ import kotlinx.coroutines.withContext
  * by [deckId] all the way down to the deck-scoped [AudioEnginePort] calls, so two decks can be
  * playing simultaneously and pause/stop one without touching the other.
  */
+@OptIn(ExperimentalUuidApi::class)
 class MixerController(
     private val decks: Map<DeckId, Deck>,
     private val audioEnginePort: AudioEnginePort,
@@ -56,9 +60,24 @@ class MixerController(
     // Story 2.7: test-injection seam ONLY — do not expose as a user-facing setting (see KDoc on
     // `onEqChanged`). Default is the real AD-4/AC-3 "3 seconds" requirement.
     private val automationResumeDelayMs: Long = 3_000L,
+    // Story 3.3: the one-shot mix-cycle engine (pick → gate → commit → fall-through). Nullable
+    // only in the sense that tests of earlier stories construct the controller without one —
+    // production wiring (Task 5) always supplies it; a null engine makes requestMixCycle a no-op.
+    private val mixCycleEngine: MixCycleEngine? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val store = MixerStore()
+
+    /**
+     * Story 3.3: this controller instance's mix-session identity — originated HERE (the one
+     * production sessionId source, closing Story 3.1's "no production source exists" gap), used
+     * for every `requestMixCycle` the UI triggers. Random per app launch by design: a killed/
+     * restarted app starts a fresh session (Story 4.1 owns restore semantics).
+     */
+    private val sessionId: String = Uuid.random().toString()
+
+    /** Story 3.3: the in-flight mix cycle, if any — a new request supersedes (cancels) it. */
+    private var mixCycleJob: Job? = null
 
     // review, code review 2026-08-15: ConcurrentHashMap (not a plain mutableMapOf) — read/written
     // from launched coroutines running on Dispatchers.Default's multi-threaded pool; a plain
@@ -425,6 +444,67 @@ class MixerController(
         phaseResumeJobs[deckId] = scope.launch {
             delay(automationResumeDelayMs)
             store.dispatch(Command.PhaseAutomationResumed(deckId))
+        }
+    }
+
+    /**
+     * Story 3.3: one-shot mix-cycle entry — asks [MixCycleEngine] to pick, gate, and commit the
+     * next track onto [freedDeckId], translating engine events/outcomes into commands so ALL
+     * state changes flow through the one pipeline (AD-3; the UI stays a pure projection).
+     *
+     * The success path mirrors [onTrackTap]'s dispatch sequence exactly (message clear →
+     * `DeckTrackLoaded` → `DeckAnalysisResolved` → `DeckPlaying` → `publishScheduleIfDue`), so a
+     * committed candidate is indistinguishable in [MixerState] from a user-loaded one — including
+     * the resolved BPM/grid landing on `DeckState` (the engine gated on analysis, but only
+     * `DeckAnalysisResolved` puts it on the deck for the sync indicator and future tempo lock).
+     *
+     * Entry cancels the freed deck's pending automation-resume timers (the same stale-glow fix
+     * `onTrackTap` applies — a timer from the PREVIOUS track must never fire onto the committed
+     * one) and any still-in-flight cycle (a newer request supersedes). Refusal/exhaustion surface
+     * through the existing `statusMessage` channel in UX-DR25 tone. No-op when no engine was
+     * wired (earlier-story test controllers).
+     */
+    fun requestMixCycle(activeFilter: LibraryFilter, playingDeckId: DeckId, freedDeckId: DeckId) {
+        val engine = mixCycleEngine ?: return
+        cancelEqResumeJobs(freedDeckId)
+        cancelTempoResumeJobs(freedDeckId)
+        cancelPhaseResumeJobs(freedDeckId)
+        mixCycleJob?.cancel()
+        val playingState = store.state.value.decks[playingDeckId]
+        mixCycleJob = scope.launch {
+            val outcome = engine.runCycle(
+                sessionId = sessionId,
+                activeFilter = activeFilter,
+                playingDeckId = playingDeckId,
+                freedDeckId = freedDeckId,
+                playingTrackId = playingState?.nowPlayingTrackId,
+                playingBpm = playingState?.bpm,
+            ) { event ->
+                when (event) {
+                    is MixCycleEvent.Loading -> store.dispatch(Command.DeckMessage(event.deckId, event.message))
+                }
+            }
+            when (outcome) {
+                is MixCycleOutcome.Committed -> {
+                    store.dispatch(Command.DeckMessage(freedDeckId, ""))
+                    store.dispatch(Command.DeckTrackLoaded(freedDeckId, outcome.track.id, outcome.track.title))
+                    val analysis = runCatching { analysisRepository.loadAnalysis(outcome.track.id) }.getOrNull()
+                    store.dispatch(
+                        Command.DeckAnalysisResolved(
+                            deckId = freedDeckId,
+                            trackId = outcome.track.id,
+                            bpm = analysis?.bpm,
+                            beatGrid = analysis?.beatGrid,
+                        ),
+                    )
+                    store.dispatch(Command.DeckPlaying(freedDeckId))
+                    publishScheduleIfDue(freedDeckId)
+                }
+
+                is MixCycleOutcome.Exhausted -> store.dispatch(Command.DeckMessage(freedDeckId, Command.POOL_EXHAUSTED_MESSAGE))
+
+                is MixCycleOutcome.Refused -> store.dispatch(Command.DeckMessage(freedDeckId, Command.MIX_CYCLE_REFUSED_MESSAGE))
+            }
         }
     }
 

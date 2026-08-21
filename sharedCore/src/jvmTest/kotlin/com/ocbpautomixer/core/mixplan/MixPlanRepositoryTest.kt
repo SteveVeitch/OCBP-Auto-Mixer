@@ -5,6 +5,7 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -91,5 +92,69 @@ class MixPlanRepositoryTest {
         assertEquals("plan-1", repository.getLatestPlan("session-1")?.planId)
         assertEquals("plan-2", repository.getLatestPlan("session-2")?.planId)
         assertEquals(1, repository.getPlanHistory("session-1", limit = 10).size)
+    }
+
+    // ---- Story 3.3 (Task 2): additive attemptFailed/exhausted fields ----
+
+    @Test
+    fun `attemptFailed and exhausted round-trip through the JSON blob`() {
+        val repository = MixPlanRepository(inMemoryDatabase())
+        val recorded = plan("session-1", "plan-1", decisionFrame = 100L).copy(
+            exhausted = true,
+            candidatePool = listOf(
+                CandidateRecord(
+                    trackId = 1L,
+                    bpm = 128f,
+                    key = "8A",
+                    harmonicScore = 1f,
+                    bpmScore = 1f,
+                    totalScore = 2f,
+                ),
+                CandidateRecord(
+                    trackId = 2L,
+                    bpm = 130f,
+                    key = "3B",
+                    harmonicScore = 0f,
+                    bpmScore = 0.5f,
+                    totalScore = 0.5f,
+                    attemptFailed = true,
+                ),
+            ),
+        )
+
+        repository.recordPlan(recorded)
+
+        assertEquals(recorded, repository.getLatestPlan("session-1"))
+    }
+
+    @Test
+    fun `legacy plans recorded before Story 3-3 decode with false defaults for the new fields`() {
+        val driver: SqlDriver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, java.util.Properties())
+        AppDatabase.Schema.create(driver)
+        val database = AppDatabase(driver)
+        // A plan blob exactly as Story 3.1 wrote it — no attemptFailed/exhausted keys anywhere.
+        val legacyJson = """
+            {"sessionId":"session-1","planId":"plan-old","decisionFrame":100,"playingTrackId":10,
+             "playingBpm":128.0,"playingKey":"8A",
+             "candidatePool":[{"trackId":1,"bpm":127.0,"key":"8A","harmonicScore":1.0,"bpmScore":1.0,"totalScore":2.0}],
+             "filterApplied":{},"noRepeatExcluded":[],
+             "chosenTrackId":1,"chosenBpm":127.0,"chosenKey":"8A","matchType":"HARMONIC"}
+        """.trimIndent()
+        database.mixPlansQueries.recordPlan(
+            plan_id = "plan-old",
+            session_id = "session-1",
+            decision_frame = 100L,
+            serialized_plan = legacyJson.encodeToByteArray(),
+        )
+        val repository = MixPlanRepository(database)
+
+        val restored = repository.getLatestPlan("session-1")
+
+        checkNotNull(restored)
+        assertFalse(restored.exhausted, "legacy plans must decode as not-exhausted")
+        assertFalse(
+            restored.candidatePool.single().attemptFailed,
+            "legacy candidate records must decode as not-attempt-failed",
+        )
     }
 }

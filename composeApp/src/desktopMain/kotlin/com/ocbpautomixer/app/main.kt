@@ -12,13 +12,18 @@ import com.ocbpautomixer.core.analysis.Analyzer
 import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
 import com.ocbpautomixer.core.audio.Deck
 import com.ocbpautomixer.core.core.DeckId
+import com.ocbpautomixer.core.core.MixCycleEngine
 import com.ocbpautomixer.core.core.MixerController
 import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.JvmTagExtractor
 import com.ocbpautomixer.core.metadata.JvmTagWriter
 import com.ocbpautomixer.core.metadata.LibraryRepository
+import com.ocbpautomixer.core.metadata.NoRepeatPoolRepository
+import com.ocbpautomixer.core.metadata.PoolStateRepository
 import com.ocbpautomixer.core.metadata.db.AppDatabase
+import com.ocbpautomixer.core.mixplan.HarmonicBpmPicker
+import com.ocbpautomixer.core.mixplan.MixPlanRepository
 import java.io.File
 
 fun main() = application {
@@ -71,12 +76,38 @@ fun main() = application {
         // stays unchanged.
         val deck1 = remember { Deck(decodePort) { frames, count -> audioEngine.pushDecodedFrames(DeckId.DECK_1, frames, count) } }
         val deck2 = remember { Deck(decodePort) { frames, count -> audioEngine.pushDecodedFrames(DeckId.DECK_2, frames, count) } }
+        // Story 3.3: the one-shot mix-cycle engine (pick → gate → commit → fall-through), wired
+        // over the same repositories/lanes everything else uses - no new I/O paths.
+        val mixPlanRepository = remember { MixPlanRepository(database) }
+        val poolStateRepository = remember { PoolStateRepository(database) }
+        val noRepeatPoolRepository = remember { NoRepeatPoolRepository(database) }
+        val harmonicBpmPicker = remember {
+            HarmonicBpmPicker(
+                libraryRepository = repository,
+                analysisRepository = analysisRepository,
+                noRepeatPoolRepository = noRepeatPoolRepository,
+                mixPlanRepository = mixPlanRepository,
+            ) { source -> decodePort.canDecode(source) }
+        }
+        val mixCycleEngine = remember {
+            MixCycleEngine(
+                picker = harmonicBpmPicker,
+                decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2),
+                audioEnginePort = audioEngine,
+                analysisRepository = analysisRepository,
+                poolStateRepository = poolStateRepository,
+                noRepeatPoolRepository = noRepeatPoolRepository,
+                mixPlanRepository = mixPlanRepository,
+                trackAnalysisResolver = trackAnalysisResolver,
+            )
+        }
         val mixerController = remember {
             MixerController(
                 decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2),
                 audioEnginePort = audioEngine,
                 trackAnalysisResolver = trackAnalysisResolver,
                 analysisRepository = analysisRepository,
+                mixCycleEngine = mixCycleEngine,
             )
         }
         App(

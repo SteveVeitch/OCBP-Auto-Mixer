@@ -15,11 +15,17 @@ import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.audio.TrackDecoder
 import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
+import com.ocbpautomixer.core.metadata.LibraryFilter
+import com.ocbpautomixer.core.metadata.LibraryRepository
+import com.ocbpautomixer.core.metadata.NoRepeatPoolRepository
+import com.ocbpautomixer.core.metadata.PoolStateRepository
 import com.ocbpautomixer.core.metadata.TagExtractor
 import com.ocbpautomixer.core.metadata.TagReadResult
 import com.ocbpautomixer.core.metadata.TagWriter
 import com.ocbpautomixer.core.metadata.TrackTags
 import com.ocbpautomixer.core.metadata.db.AppDatabase
+import com.ocbpautomixer.core.mixplan.HarmonicBpmPicker
+import com.ocbpautomixer.core.mixplan.MixPlanRepository
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
@@ -878,5 +884,125 @@ class MixerControllerTest {
             fixture.audioEnginePort.lastPublishedSnapshot!!.schedule.decks[DeckId.DECK_1],
             "an empty-boundary grid must revoke the schedule, never commit a present-but-empty entry",
         )
+    }
+
+    // --- Story 3.3 Task 4: requestMixCycle — one-shot engine entry through the command pipeline ---
+
+    private class MixCycleFixture(
+        val controller: MixerController,
+        val audioEnginePort: FakeAudioEnginePort,
+        val database: AppDatabase,
+        val analysisRepository: AnalysisRepository,
+    )
+
+    private fun newMixCycleController(): MixCycleFixture {
+        val decodePort = FakeDecodePort()
+        // Always-full ring: a committed deck stays PLAYING deterministically (see MixCycleEngineTest).
+        val deck1 = Deck(decodePort) { _, _ -> 0 }
+        val deck2 = Deck(decodePort) { _, _ -> 0 }
+        val audioEnginePort = FakeAudioEnginePort()
+        val database = inMemoryDatabase()
+        val analysisRepository = AnalysisRepository(database)
+        val poolStateRepository = PoolStateRepository(database)
+        val noRepeatPoolRepository = NoRepeatPoolRepository(database)
+        val mixPlanRepository = MixPlanRepository(database)
+        val libraryRepository = LibraryRepository(
+            database,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            sourceFileName = { null },
+        )
+        val resolver = TrackAnalysisResolver(
+            decodePort = decodePort,
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagAnalyzedExtractor(),
+            tagWriter = FakeTagWriter(),
+        )
+        val picker = HarmonicBpmPicker(
+            libraryRepository = libraryRepository,
+            analysisRepository = analysisRepository,
+            noRepeatPoolRepository = noRepeatPoolRepository,
+            mixPlanRepository = mixPlanRepository,
+        ) { decodePort.canDecode(it) }
+        val engine = MixCycleEngine(
+            picker = picker,
+            decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2),
+            audioEnginePort = audioEnginePort,
+            analysisRepository = analysisRepository,
+            poolStateRepository = poolStateRepository,
+            noRepeatPoolRepository = noRepeatPoolRepository,
+            mixPlanRepository = mixPlanRepository,
+            trackAnalysisResolver = resolver,
+        )
+        val controller = MixerController(
+            decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2),
+            audioEnginePort = audioEnginePort,
+            trackAnalysisResolver = resolver,
+            analysisRepository = analysisRepository,
+            mixCycleEngine = engine,
+        )
+        return MixCycleFixture(controller, audioEnginePort, database, analysisRepository)
+    }
+
+    @Test
+    fun `requestMixCycle commits the best candidate onto the freed deck and mirrors the manual load sequence`() {
+        val fx = newMixCycleController()
+        val candidateId = insertTrack(fx.database, "file:///c.wav")
+        fx.analysisRepository.saveAnalysis(
+            candidateId,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 127f,
+                musicalKey = "8A",
+                beatGrid = BeatGrid.fromBpm(128f, 48_000),
+            ),
+        )
+        // A PHANTOM playing id (no library row) distinct from the candidate's real row id - the
+        // picker excludes the playing track by identity, so a collision here would empty the pool.
+        fx.controller.onTrackTap(DeckId.DECK_1, 101L, "A", source("a"))
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        waitUntil(timeoutMs = 8_000) {
+            val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+            deck2.nowPlayingTrackId == candidateId && deck2.transportState == DeckTransportState.PLAYING
+        }
+        val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+        assertEquals("Title", deck2.nowPlayingTitle)
+        assertEquals(127f, deck2.bpm, "the committed track's resolved BPM must land on DeckState like a manual load")
+        assertTrue(
+            fx.audioEnginePort.lastPublishedSnapshot?.schedule?.decks?.containsKey(DeckId.DECK_2) == true,
+            "commit must republish the freed deck's schedule",
+        )
+    }
+
+    @Test
+    fun `requestMixCycle on a busy freed deck surfaces the refusal message and changes nothing`() {
+        val fx = newMixCycleController()
+        fx.controller.onTrackTap(DeckId.DECK_2, 1L, "Busy", source("a"))
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING }
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        waitUntil {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).statusMessage == Command.MIX_CYCLE_REFUSED_MESSAGE
+        }
+        assertEquals(1L, fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId)
+        assertEquals(DeckTransportState.PLAYING, fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState)
+    }
+
+    @Test
+    fun `requestMixCycle with an empty pool surfaces the exhausted message on the freed deck`() {
+        val fx = newMixCycleController()
+        fx.controller.onTrackTap(DeckId.DECK_1, 1L, "A", source("a"))
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        waitUntil {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).statusMessage == Command.POOL_EXHAUSTED_MESSAGE
+        }
+        assertEquals(null, fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId)
     }
 }

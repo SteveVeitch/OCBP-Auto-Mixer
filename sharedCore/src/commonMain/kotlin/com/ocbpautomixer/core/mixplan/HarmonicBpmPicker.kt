@@ -12,6 +12,40 @@ import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
 /**
+ * One candidate's position in [HarmonicBpmPicker.rankCandidates]' ordered output (Story 3.3's
+ * AD-7 softening ladder). [stage] documents which rung admitted it (0 = strict ±10% + Camelot,
+ * 1 = widened ±20% + Camelot, 2 = strict ±10% any key, 3 = least-bad by BPM distance among
+ * analyzed candidates, 4 = analysis-pending last resort); [matchType] is the classification a
+ * committed plan would record for it ([MatchType.HARMONIC] for stages 0-1, [MatchType.BPM_ONLY]
+ * for stages 2 and 4, [MatchType.LEAST_BAD] for stage 3).
+ */
+data class RankedCandidate(
+    val track: LibraryTrack,
+    val bpm: Float?,
+    val key: String?,
+    val stage: Int,
+    val matchType: MatchType,
+    val bpmScore: Float,
+    val harmonicScore: Float,
+)
+
+/**
+ * The full ranked output of one mix-cycle ranking pass (Story 3.3): the ORDERED candidate walk
+ * list (best→worst across all ladder stages), the scored [CandidateRecord] trail for the cycle's
+ * `MixPlan` (identical shape to what [HarmonicBpmPicker.pickNext] records), and the pool-state
+ * snapshot numbers the engine persists via `PoolStateRepository`. Ranking alone records nothing —
+ * the engine owns plan recording after commit resolves.
+ */
+data class RankedPool(
+    val ordered: List<RankedCandidate>,
+    val candidateRecords: List<CandidateRecord>,
+    val excludedIds: List<Long>,
+    val playingKey: String?,
+    val totalPoolSize: Int,
+    val analysisPendingCount: Int,
+)
+
+/**
  * Harmonic + BPM next-track picker (Story 3.1, FR-3.3).
  *
  * A standalone, `commonMain`-pure, fully unit-testable class (AD-18) — it is **not** wired into
@@ -131,6 +165,134 @@ class HarmonicBpmPicker(
     }
 
     /**
+     * Ranks the whole eligible pool into ONE ordered walk list implementing Story 3.3's AD-7
+     * stepwise-softening ladder (survival: widen BPM tolerance before relaxing key requirements,
+     * then fall back to least-bad). The engine walks [RankedPool.ordered] best→worst and commits
+     * at the first candidate that survives analysis gating and a successful `Deck.load` — stage
+     * order IS the fall-through order.
+     *
+     * Ladder stages (each candidate appears exactly once, at its first admitting rung):
+     * 0. Strict ±[BPM_TOLERANCE_FRACTION] + Camelot-compatible → HARMONIC (the Story 3.1 tier-1 set).
+     * 1. Widened ±[WIDENED_BPM_TOLERANCE_FRACTION] + Camelot-compatible → HARMONIC (BPM widened first, key still required).
+     * 2. Strict ±[BPM_TOLERANCE_FRACTION], any key → BPM_ONLY (key requirement relaxed second).
+     * 3. Every remaining ANALYZED candidate by ascending |bpm − reference| → LEAST_BAD (AD-7's least-bad floor; analyzed-only per spec — analysis-pending candidates are never committed as least-bad).
+     * 4. Analysis-pending tail (bpm == null) in library order → BPM_ONLY — the engine's bounded-wait territory, never committed unanalyzed.
+     *
+     * With a null/non-positive reference BPM no comparison is possible for anyone: stages 0-3 are
+     * empty and every candidate lands in the stage-4 tail in library order — the same degenerate
+     * outcome [pickNext]'s tier-3 path produces, kept consistent deliberately.
+     *
+     * Exclusions are identical to [pickNext]: the playing track, the session's no-repeat pool
+     * (`purgeExpired` runs here too), and undecodable-on-this-target tracks never enter the list.
+     * Within a stage, ordering is that stage's score descending with [LibraryRepository.list]'s
+     * stable order as the deterministic tie-break; Kotlin's sorts are stable, so equal scores
+     * resolve identically on every run.
+     *
+     * Records NOTHING: unlike [pickNext], no plan is persisted here — the engine records the
+     * cycle's plan after commit resolves (with attempted-but-failed markers and the exhausted
+     * flag this method cannot know yet).
+     */
+    fun rankCandidates(
+        sessionId: String,
+        decisionFrame: Long,
+        activeFilter: LibraryFilter,
+        playingTrackId: Long,
+        playingBpm: Float?,
+    ): RankedPool {
+        noRepeatPoolRepository.purgeExpired(
+            currentFrame = decisionFrame,
+            ttlFrames = NO_REPEAT_TTL_FRAMES,
+            sessionId = sessionId,
+        )
+        val excludedIds = noRepeatPoolRepository.excludedTrackIds(sessionId)
+        val excludedSet = excludedIds.toSet()
+        val playingKey = analysisRepository.loadAnalysis(playingTrackId)?.musicalKey
+
+        val pool = libraryRepository.list(activeFilter).filter { track ->
+            track.id != playingTrackId &&
+                track.id !in excludedSet &&
+                canDecode(audioSourceFor(track.uri))
+        }
+
+        // Same per-candidate scoring inputs pickNext records in its trail, computed once here.
+        val candidateRecords = pool.map { track ->
+            val analysis = analysisRepository.loadAnalysis(track.id)
+            score(track, analysis?.bpm, analysis?.musicalKey, playingBpm, playingKey).toCandidateRecord()
+        }
+
+        data class LadderInput(val track: LibraryTrack, val bpm: Float?, val harmonic: Boolean)
+
+        val inputs = pool.map { track ->
+            val analysis = analysisRepository.loadAnalysis(track.id)
+            LadderInput(track, analysis?.bpm, CamelotWheel.isCompatible(analysis?.musicalKey, playingKey))
+        }
+
+        val rankedById = LinkedHashMap<Long, RankedCandidate>()
+
+        fun admit(stage: Int, matchType: MatchType, admitted: List<LadderInput>, bpmScoreOf: (LadderInput) -> Float) {
+            for (candidate in admitted) {
+                if (rankedById.containsKey(candidate.track.id)) continue
+                rankedById[candidate.track.id] = RankedCandidate(
+                    track = candidate.track,
+                    bpm = candidate.bpm,
+                    key = analysisRepository.loadAnalysis(candidate.track.id)?.musicalKey,
+                    stage = stage,
+                    matchType = matchType,
+                    bpmScore = bpmScoreOf(candidate),
+                    harmonicScore = if (candidate.harmonic) 1f else 0f,
+                )
+            }
+        }
+
+        if (playingBpm != null && playingBpm > 0f) {
+            fun inTolerance(bpm: Float, fraction: Float): Float? =
+                bpmToleranceScore(bpm, playingBpm, fraction)
+
+            val stage0 = inputs.mapNotNull { input ->
+                val bpm = input.bpm ?: return@mapNotNull null
+                if (!input.harmonic) return@mapNotNull null
+                val s = inTolerance(bpm, BPM_TOLERANCE_FRACTION) ?: return@mapNotNull null
+                input to s
+            }.sortedByDescending { it.second }.map { it.first }
+            admit(0, MatchType.HARMONIC, stage0) { c -> inTolerance(c.bpm!!, BPM_TOLERANCE_FRACTION)!! }
+
+            val stage1 = inputs.mapNotNull { input ->
+                val bpm = input.bpm ?: return@mapNotNull null
+                if (!input.harmonic) return@mapNotNull null
+                val s = inTolerance(bpm, WIDENED_BPM_TOLERANCE_FRACTION) ?: return@mapNotNull null
+                input to s
+            }.sortedByDescending { it.second }.map { it.first }
+            admit(1, MatchType.HARMONIC, stage1) { c -> inTolerance(c.bpm!!, WIDENED_BPM_TOLERANCE_FRACTION)!! }
+
+            val stage2 = inputs.mapNotNull { input ->
+                val bpm = input.bpm ?: return@mapNotNull null
+                val s = inTolerance(bpm, BPM_TOLERANCE_FRACTION) ?: return@mapNotNull null
+                input to s
+            }.sortedByDescending { it.second }.map { it.first }
+            admit(2, MatchType.BPM_ONLY, stage2) { c -> inTolerance(c.bpm!!, BPM_TOLERANCE_FRACTION)!! }
+
+            val stage3 = inputs.mapNotNull { input ->
+                val bpm = input.bpm ?: return@mapNotNull null
+                input to abs(bpm - playingBpm)
+            }.sortedBy { it.second }.map { it.first }
+            admit(3, MatchType.LEAST_BAD, stage3) { 0f }
+        }
+
+        // Stage 4 tail: whatever the ladder did not admit - unanalyzed candidates when a usable
+        // reference BPM exists, or EVERY candidate when it does not (library order preserved).
+        admit(4, MatchType.BPM_ONLY, inputs) { 0f }
+
+        return RankedPool(
+            ordered = rankedById.values.toList(),
+            candidateRecords = candidateRecords,
+            excludedIds = excludedIds,
+            playingKey = playingKey,
+            totalPoolSize = pool.size,
+            analysisPendingCount = inputs.count { it.bpm == null },
+        )
+    }
+
+    /**
      * Classifies and scores a single candidate. Tier 1 = harmonic-best (in tolerance + compatible
      * key). Tier 2 = in-range-non-harmonic (in tolerance, key absent or incompatible — this is
      * also where an AD-10-degraded "BPM known, key unresolved" candidate lands). Tier 3 =
@@ -203,6 +365,14 @@ class HarmonicBpmPicker(
          * softening would ever need to widen further. See Dev Notes for full rationale.
          */
         const val BPM_TOLERANCE_FRACTION = 0.10f
+
+        /**
+         * Story 3.3's AD-7 stepwise-softening rung: the widened BPM tolerance (ladder stage 1)
+        * applied BEFORE any key requirement is relaxed — BPM widens first, key compatibility
+         * stays mandatory until stage 2. Doubles the strict tolerance; no spec pins a number, so
+         * this is a tunable default documented here.
+         */
+        const val WIDENED_BPM_TOLERANCE_FRACTION = 0.20f
 
         /**
          * 45 minutes of frames at the fixed 48 kHz output anchor (AD-15) — no PRD/architecture doc

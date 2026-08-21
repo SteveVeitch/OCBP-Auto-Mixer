@@ -1,0 +1,310 @@
+package com.ocbpautomixer.core.core
+
+import com.ocbpautomixer.core.analysis.AnalysisResult
+import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
+import com.ocbpautomixer.core.audio.AudioEnginePort
+import com.ocbpautomixer.core.audio.Deck
+import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.metadata.AnalysisRepository
+import com.ocbpautomixer.core.metadata.AudioSource
+import com.ocbpautomixer.core.metadata.LibraryFilter
+import com.ocbpautomixer.core.metadata.LibraryTrack
+import com.ocbpautomixer.core.metadata.NoRepeatPoolRepository
+import com.ocbpautomixer.core.metadata.PoolStateRepository
+import com.ocbpautomixer.core.metadata.audioSourceFor
+import com.ocbpautomixer.core.mixplan.FilterSnapshot
+import com.ocbpautomixer.core.mixplan.HarmonicBpmPicker
+import com.ocbpautomixer.core.mixplan.MatchType
+import com.ocbpautomixer.core.mixplan.MixPlan
+import com.ocbpautomixer.core.mixplan.MixPlanRepository
+import com.ocbpautomixer.core.mixplan.RankedPool
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Progress events surfaced while a mix cycle runs (Story 3.3). */
+sealed interface MixCycleEvent {
+    /**
+     * The engine is waiting (bounded) for the next candidate's analysis to land before it can
+     * commit — the caller surfaces [message] on [deckId]'s existing `statusMessage` channel
+     * (UX-DR25 tone; production passes [Command.ANALYZING_MESSAGE]).
+     */
+    data class Loading(val deckId: DeckId, val message: String) : MixCycleEvent
+}
+
+/** How a mix cycle ended (Story 3.3). Recorded outcomes live inside [Committed.plan] / pool state. */
+sealed interface MixCycleOutcome {
+    /** A candidate was loaded and is playing on the freed deck; its decision record is [plan]. */
+    data class Committed(val deckId: DeckId, val track: LibraryTrack, val plan: MixPlan) : MixCycleOutcome
+
+    /**
+     * Every ranked candidate was excluded, failed to load, or stayed analysis-pending past the
+     * bounded wait — nothing was committed. The exhausted plan (sentinel choice `-1L`) is
+     * recorded and `PoolStateRepository` carries the flag.
+     */
+    data object Exhausted : MixCycleOutcome
+
+    /**
+     * The freed deck was not stopped, so the cycle refused up front: no state change, no plan,
+     * no pool-state write ("nothing recorded as a commit").
+     */
+    data object Refused : MixCycleOutcome
+}
+
+/**
+ * Story 3.3's pick → gate → commit → fall-through engine (AD-6/AD-7/AD-8): turns one
+ * [HarmonicBpmPicker.rankCandidates] walk into at most one real commit on a freed deck.
+ *
+ * One call = one mix cycle. The continuous loop that calls this repeatedly is Story 3.5's job;
+ * transition scheduling/envelope is 3.4's; skip/force overrides are 3.6's (`MatchType.OVERRIDE`
+ * stays unemitted here).
+ *
+ * Commit semantics (the story's definition): "commit" means driving the same load mechanics
+ * `MixerController.onTrackTap` uses — clear → bounded `Deck.load` → use → unpause → play — so a
+ * committed candidate behaves identically to a user-loaded one. A load timeout/failure
+ * (`Deck.lastError` set) is candidate failure, never a hang: the engine falls through to the
+ * next ranked candidate per AD-7's stepwise softening and records the failure as
+ * `CandidateRecord.attemptFailed` in the cycle's plan (AD-6 replayability).
+ *
+ * Analysis gating (AD-8): an unanalyzed candidate is never committed. Before giving up on one,
+ * the engine waits a bounded time for detection to land — detection is kicked through the single
+ * existing resolver lane ([TrackAnalysisResolver.resolve]/[TrackAnalysisResolver.detectAndPersist]
+ * over `audioSourceFor(track.uri)`), never a private decode/sidecar path (Story 2.2's contract).
+ * The wait bound is measured against the MASTER FRAME CLOCK ([AudioEnginePort.currentFrame]),
+ * not wall-clock (AD-20) — the playing deck keeps the clock advancing during a real mix, and
+ * tests drive the fake clock deterministically.
+ *
+ * Exhaustion (AD-7 end state): when nothing commits, an exhausted plan is recorded with the
+ * `-1L` sentinel `chosenTrackId` and `exhausted = true`; `MatchType.LEAST_BAD` documents that
+ * softening ran to the floor (the sentinel makes "no commit" unambiguous regardless of
+ * matchType). `PoolStateRepository.markExhausted` flags the session — safe because the cycle
+ * upserts the row at decision time before any exhaustion path can run (the `.sq` UPDATE alone
+ * would be a silent no-op on a missing row).
+ *
+ * Placement: `jvmAndAndroidMain`, beside [MixerController] (AD-18) — it needs [Deck] (JVM
+ * threads) and coroutines, exactly like the controller itself. Like the picker, it records plans
+ * only through repositories and never touches UI state directly; the caller translates
+ * [MixCycleEvent]s/[MixCycleOutcome]s into commands.
+ */
+class MixCycleEngine(
+    private val picker: HarmonicBpmPicker,
+    private val decks: Map<DeckId, Deck>,
+    private val audioEnginePort: AudioEnginePort,
+    private val analysisRepository: AnalysisRepository,
+    private val poolStateRepository: PoolStateRepository,
+    private val noRepeatPoolRepository: NoRepeatPoolRepository,
+    private val mixPlanRepository: MixPlanRepository,
+    private val trackAnalysisResolver: TrackAnalysisResolver,
+    /**
+     * Bounded-wait budget for one candidate's analysis to land, in MASTER-CLOCK frames
+     * (48 kHz anchor: 480_000 frames = 10 s). Injectable for tests.
+     */
+    private val analysisCommitWaitFrames: Long = DEFAULT_ANALYSIS_COMMIT_WAIT_FRAMES,
+    /** Poll pacing while waiting on detection (a pacing delay, not musical timing — AD-20 governs musical timing only). */
+    private val pollIntervalMs: Long = 250L,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * Runs one full mix cycle. See the class KDoc for semantics.
+     *
+     * @param playingTrackId the currently-playing track (identity exclusion already applied by
+     *   the picker; passed for plan recording), or null when nothing plays yet.
+     * @param playingBpm the reference BPM from `DeckState.bpm` (never re-derived here), or null
+     *   when unresolved — the picker then ranks everything last-resort in library order.
+     */
+    suspend fun runCycle(
+        sessionId: String,
+        activeFilter: LibraryFilter,
+        playingDeckId: DeckId,
+        freedDeckId: DeckId,
+        playingTrackId: Long?,
+        playingBpm: Float?,
+        onEvent: (MixCycleEvent) -> Unit,
+    ): MixCycleOutcome {
+        val freedDeck = decks[freedDeckId] ?: return MixCycleOutcome.Refused
+        if (freedDeck.transportState != DeckTransportState.STOPPED) {
+            return MixCycleOutcome.Refused
+        }
+
+        val decisionFrame = audioEnginePort.currentFrame()
+        val ranked = picker.rankCandidates(
+            sessionId = sessionId,
+            decisionFrame = decisionFrame,
+            activeFilter = activeFilter,
+            playingTrackId = playingTrackId ?: -1L,
+            playingBpm = playingBpm,
+        )
+        // Decision-time snapshot first: guarantees the pool_state row exists so the exhaustion
+        // path's markExhausted UPDATE can never be a silent no-op on a missing row.
+        poolStateRepository.upsert(
+            sessionId = sessionId,
+            totalPoolSize = ranked.totalPoolSize.toLong(),
+            analysisPendingCount = ranked.analysisPendingCount.toLong(),
+            exhausted = false,
+            lastUpdatedFrame = decisionFrame,
+        )
+
+        val failedTrackIds = mutableSetOf<Long>()
+        for (candidate in ranked.ordered) {
+            val source = audioSourceFor(candidate.track.uri)
+            var bpm = candidate.bpm
+            if (bpm == null) {
+                // AD-8: analysis-pending - surface loading, kick detection through the single
+                // resolver lane, and wait a bounded time. Never commit unanalyzed.
+                onEvent(MixCycleEvent.Loading(freedDeckId, Command.ANALYZING_MESSAGE))
+                val landed = awaitAnalysis(trackId = candidate.track.id, source = source)
+                if (landed == null || landed.bpm == null) continue
+                bpm = landed.bpm
+            }
+
+            audioEnginePort.clearDecodedTrackSource(freedDeckId)
+            freedDeck.load(source)
+            val loadError = freedDeck.lastError
+            if (loadError != null) {
+                failedTrackIds.add(candidate.track.id)
+                continue
+            }
+            audioEnginePort.useDecodedTrackSource(freedDeckId)
+            audioEnginePort.setDecodedSourcePaused(freedDeckId, false)
+            freedDeck.play()
+
+            val commitFrame = audioEnginePort.currentFrame()
+            noRepeatPoolRepository.markPlayed(trackId = candidate.track.id, frame = commitFrame, sessionId = sessionId)
+            val plan = buildPlan(
+                sessionId = sessionId,
+                activeFilter = activeFilter,
+                ranked = ranked,
+                chosen = candidate.track,
+                chosenBpm = bpm,
+                chosenKey = candidate.key,
+                matchType = candidate.matchType,
+                failedTrackIds = failedTrackIds,
+                decisionFrame = decisionFrame,
+                playingTrackId = playingTrackId,
+                playingBpm = playingBpm,
+                exhausted = false,
+            )
+            poolStateRepository.upsert(
+                sessionId = sessionId,
+                totalPoolSize = ranked.totalPoolSize.toLong(),
+                analysisPendingCount = ranked.analysisPendingCount.toLong(),
+                exhausted = false,
+                lastUpdatedFrame = commitFrame,
+            )
+            return MixCycleOutcome.Committed(freedDeckId, candidate.track, plan)
+        }
+
+        // Nothing committed: AD-7's floor. Record the exhausted plan + flag, surface the state.
+        val plan = buildPlan(
+            sessionId = sessionId,
+            activeFilter = activeFilter,
+            ranked = ranked,
+            chosen = null,
+            chosenBpm = null,
+            chosenKey = null,
+            matchType = MatchType.LEAST_BAD,
+            failedTrackIds = failedTrackIds,
+            decisionFrame = decisionFrame,
+            playingTrackId = playingTrackId,
+            playingBpm = playingBpm,
+            exhausted = true,
+        )
+        poolStateRepository.markExhausted(sessionId)
+        return MixCycleOutcome.Exhausted
+    }
+
+    /**
+     * Waits up to [analysisCommitWaitFrames] of MASTER-CLOCK time for [trackId]'s analysis to
+     * land, kicking detection through the single resolver lane. Returns the landed result, or
+     * null when the bound elapsed without a definitive answer. A CURRENT_VERSION sidecar row
+     * with a null BPM is definitive ("detection ran, found nothing") and returns immediately —
+     * an unanalyzable track must not stall every future cycle for the full bound.
+     */
+    private suspend fun awaitAnalysis(trackId: Long, source: AudioSource): AnalysisResult? {
+        // Fast path first: sidecar hit or plausible tag hit — resolve() never decodes.
+        val fast = withContext(Dispatchers.IO) {
+            runCatching { trackAnalysisResolver.resolve(trackId, source) }.getOrNull()
+        }
+        if (fast is TrackAnalysisResolver.Resolution.Instant) return fast.result
+
+        val detectionJob = scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { trackAnalysisResolver.detectAndPersist(trackId, source) }
+            }
+        }
+        try {
+            val startFrame = audioEnginePort.currentFrame()
+            while (audioEnginePort.currentFrame() - startFrame < analysisCommitWaitFrames) {
+                delay(pollIntervalMs)
+                val cached = runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()
+                if (cached != null && cached.analysisVersion == AnalysisResult.CURRENT_VERSION) {
+                    return cached
+                }
+            }
+            return null
+        } finally {
+            // Cancel WITHOUT joining: detectAndPersist blocks inside a paced native/JVM decode
+            // loop that cooperative cancellation cannot interrupt, and joining would stall the
+            // cycle for the full sampling window. The lane self-terminates (bounded 10s window),
+            // a late sidecar write is harmless (the next cycle's fast path trusts it), and the
+            // same "orphaned bounded work" precedent is Deck's own stuck-open handling.
+            detectionJob.cancel()
+        }
+    }
+
+    private fun buildPlan(
+        sessionId: String,
+        activeFilter: LibraryFilter,
+        ranked: RankedPool,
+        chosen: LibraryTrack?,
+        chosenBpm: Float?,
+        chosenKey: String?,
+        matchType: MatchType,
+        failedTrackIds: Set<Long>,
+        decisionFrame: Long,
+        playingTrackId: Long?,
+        playingBpm: Float?,
+        exhausted: Boolean,
+    ): MixPlan {
+        val plan = MixPlan(
+            sessionId = sessionId,
+            planId = "cycle-$decisionFrame-${chosen?.id ?: EXHAUSTED_CHOICE_SENTINEL}",
+            decisionFrame = decisionFrame,
+            playingTrackId = playingTrackId ?: NO_PLAYING_TRACK_SENTINEL,
+            playingBpm = playingBpm,
+            playingKey = ranked.playingKey,
+            candidatePool = ranked.candidateRecords.map { record ->
+                if (record.trackId in failedTrackIds) record.copy(attemptFailed = true) else record
+            },
+            filterApplied = FilterSnapshot(
+                genre = activeFilter.genre,
+                artist = activeFilter.artist,
+                album = activeFilter.album,
+                year = activeFilter.year,
+            ),
+            noRepeatExcluded = ranked.excludedIds,
+            chosenTrackId = chosen?.id ?: EXHAUSTED_CHOICE_SENTINEL,
+            chosenBpm = chosenBpm,
+            chosenKey = chosenKey,
+            matchType = matchType,
+            exhausted = exhausted,
+        )
+        mixPlanRepository.recordPlan(plan)
+        return plan
+    }
+
+    companion object {
+        /** 10 seconds at the fixed 48 kHz output anchor (AD-15) — the default bounded-wait budget. */
+        const val DEFAULT_ANALYSIS_COMMIT_WAIT_FRAMES = 10L * 48_000
+
+        /** `MixPlan.chosenTrackId` sentinel meaning "this cycle committed nothing" (exhaustion). */
+        const val EXHAUSTED_CHOICE_SENTINEL = -1L
+
+        /** `MixPlan.playingTrackId` sentinel for a cycle that ran with nothing playing. */
+        const val NO_PLAYING_TRACK_SENTINEL = -1L
+    }
+}

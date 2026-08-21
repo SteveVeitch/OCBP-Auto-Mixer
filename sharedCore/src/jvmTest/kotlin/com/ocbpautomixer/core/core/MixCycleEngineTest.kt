@@ -1,0 +1,417 @@
+package com.ocbpautomixer.core.core
+
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.ocbpautomixer.core.analysis.AnalysisResult
+import com.ocbpautomixer.core.analysis.Analyzer
+import com.ocbpautomixer.core.analysis.BeatGrid
+import com.ocbpautomixer.core.analysis.DetectionPort
+import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
+import com.ocbpautomixer.core.audio.AudioEnginePort
+import com.ocbpautomixer.core.audio.Deck
+import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.audio.DecodePort
+import com.ocbpautomixer.core.audio.RenderSnapshot
+import com.ocbpautomixer.core.audio.TrackDecoder
+import com.ocbpautomixer.core.metadata.AnalysisRepository
+import com.ocbpautomixer.core.metadata.AudioSource
+import com.ocbpautomixer.core.metadata.LibraryFilter
+import com.ocbpautomixer.core.metadata.LibraryRepository
+import com.ocbpautomixer.core.metadata.NoRepeatPoolRepository
+import com.ocbpautomixer.core.metadata.PoolStateRepository
+import com.ocbpautomixer.core.metadata.TagExtractor
+import com.ocbpautomixer.core.metadata.TagReadResult
+import com.ocbpautomixer.core.metadata.TagWriter
+import com.ocbpautomixer.core.metadata.db.AppDatabase
+import com.ocbpautomixer.core.mixplan.HarmonicBpmPicker
+import com.ocbpautomixer.core.mixplan.MatchType
+import com.ocbpautomixer.core.mixplan.MixPlanRepository
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+private class EngineFakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
+    private var delivered = 0
+    override fun decodeNextChunk(out: FloatArray): Int {
+        val outFrames = out.size / 2
+        val remaining = totalFrames - delivered
+        if (remaining <= 0) return 0
+        val toDeliver = minOf(outFrames, remaining)
+        for (i in 0 until toDeliver) {
+            out[i * 2] = 0.1f
+            out[i * 2 + 1] = 0.1f
+        }
+        delivered += toDeliver
+        return toDeliver
+    }
+
+    override fun totalFrames(): Long = totalFrames.toLong()
+
+    override fun close() = Unit
+}
+
+/** Same shape as MixerControllerTest's fake, plus per-uri open failures for the fall-through test. */
+private class EngineFakeDecodePort(
+    private val decodable: Boolean = true,
+    private val totalFrames: Int = 5_000_000,
+    private val openThrowsForUris: Set<String> = emptySet(),
+) : DecodePort {
+    override fun canDecode(source: AudioSource): Boolean = decodable
+    override fun openDecoder(source: AudioSource): TrackDecoder {
+        if (source.uri in openThrowsForUris) throw IllegalStateException("simulated stuck/failing codec open")
+        return EngineFakeTrackDecoder(totalFrames)
+    }
+}
+
+/**
+ * The engine measures its bounded analysis wait against the MASTER FRAME CLOCK (AD-20), so this
+ * fake exposes a settable frame value plus an optional per-call advance so the timeout test can
+ * drive the clock forward deterministically without wall-clock sleeps.
+ */
+private class EngineFakeAudioEnginePort : AudioEnginePort {
+    val nowFrames = AtomicLong(0L)
+    var advancePerCall: Long = 0L
+
+    private val activeDecks = mutableSetOf<DeckId>()
+    private val calls = mutableListOf<String>()
+
+    fun activeDecks(): Set<DeckId> = activeDecks.toSet()
+    fun recordedCalls(): List<String> = calls.toList()
+
+    override fun start() = Unit
+    override fun stop() = Unit
+    override fun publish(snapshot: RenderSnapshot) = Unit
+
+    override fun currentFrame(): Long {
+        val value = nowFrames.getAndAdd(advancePerCall)
+        return value
+    }
+
+    override fun underrunCount(): Long = 0L
+    override fun audiblePositionFrames(deckId: DeckId): Long = 0L
+    override fun completedScheduleTargets(deckId: DeckId): Int = 0
+    override fun pushDecodedFrames(deckId: DeckId, frames: FloatArray, count: Int): Int {
+        calls.add("pushDecodedFrames($deckId)")
+        return count
+    }
+
+    override fun useDecodedTrackSource(deckId: DeckId) {
+        calls.add("useDecodedTrackSource($deckId)")
+        activeDecks.add(deckId)
+    }
+
+    override fun clearDecodedTrackSource(deckId: DeckId) {
+        calls.add("clearDecodedTrackSource($deckId)")
+        activeDecks.remove(deckId)
+    }
+
+    override fun setDecodedSourcePaused(deckId: DeckId, paused: Boolean) {
+        calls.add("setDecodedSourcePaused($deckId, $paused)")
+    }
+}
+
+/** Detection that always throws — [TrackAnalysisResolver.detectAndPersist] turns this into Failed without writing anything. */
+private class ThrowingDetectionPort : DetectionPort {
+    override fun detectBpm(samples: FloatArray, sampleRate: Int): Float =
+        throw IllegalStateException("detection never lands")
+
+    override fun detectKey(samples: FloatArray, sampleRate: Int): String? =
+        throw IllegalStateException("detection never lands")
+
+    override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
+        throw IllegalStateException("detection never lands")
+}
+
+private class NoTagExtractor : TagExtractor {
+    override fun extract(source: AudioSource): TagReadResult = TagReadResult.Ok(null)
+}
+
+private class EngineTagWriter : TagWriter {
+    override fun writeAnalysisTags(source: AudioSource, bpm: Float, musicalKey: String?): Boolean = true
+}
+
+private fun engineInMemoryDatabase(): AppDatabase {
+    val driver: SqlDriver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, java.util.Properties())
+    AppDatabase.Schema.create(driver)
+    return AppDatabase(driver)
+}
+
+private fun engineSource(name: String) = AudioSource.FilePath(uri = "file:///$name.wav", path = "/$name.wav")
+
+/**
+ * Story 3.3 (Task 3): exercises [MixCycleEngine] end-to-end over REAL repositories/picker/decks
+ * wired to fakes (the established MixerControllerTest pattern), covering the story's full I/O
+ * matrix: happy commit, attempted-but-failed fall-through, bounded-wait analysis gating,
+ * exhaustion, and refusal.
+ */
+class MixCycleEngineTest {
+
+    private class Fixture(
+        decodable: Boolean = true,
+        detectionPort: DetectionPort = object : DetectionPort {
+            override fun detectBpm(samples: FloatArray, sampleRate: Int): Float = 128f
+            override fun detectKey(samples: FloatArray, sampleRate: Int): String? = "8A"
+            override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
+                BeatGrid(startFrame = startFrame, intervalFrames = 1000L)
+        },
+        openThrowsForUris: Set<String> = emptySet(),
+        val analysisCommitWaitFrames: Long = 4_800L,
+        val advancePerCall: Long = 0L,
+    ) {
+        val database = engineInMemoryDatabase()
+        val decodePort = EngineFakeDecodePort(decodable = decodable, openThrowsForUris = openThrowsForUris)
+        // Always-full ring ({ _, _ -> 0 }): the decode-ahead loop parks on backoff instead of
+        // draining the fake stream, so a committed deck stays PLAYING deterministically (a
+        // draining fake decoder would race the test's own assertion to end-of-stream).
+        val deck1 = Deck(decodePort) { _, _ -> 0 }
+        val deck2 = Deck(decodePort) { _, _ -> 0 }
+        val decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2)
+        val audioEnginePort = EngineFakeAudioEnginePort().apply { this.advancePerCall = this@Fixture.advancePerCall }
+        val analysisRepository = AnalysisRepository(database)
+        val poolStateRepository = PoolStateRepository(database)
+        val noRepeatPoolRepository = NoRepeatPoolRepository(database)
+        val mixPlanRepository = MixPlanRepository(database)
+        val libraryRepository = LibraryRepository(
+            database,
+            tagExtractor = NoTagExtractor(),
+            sourceFileName = { null },
+        )
+        val resolver = TrackAnalysisResolver(
+            decodePort = decodePort,
+            analyzer = Analyzer(detectionPort),
+            analysisRepository = analysisRepository,
+            tagExtractor = NoTagExtractor(),
+            tagWriter = EngineTagWriter(),
+        )
+        val picker = HarmonicBpmPicker(
+            libraryRepository = libraryRepository,
+            analysisRepository = analysisRepository,
+            noRepeatPoolRepository = noRepeatPoolRepository,
+            mixPlanRepository = mixPlanRepository,
+            canDecode = { decodePort.canDecode(it) },
+        )
+        val engine = MixCycleEngine(
+            picker = picker,
+            decks = decks,
+            audioEnginePort = audioEnginePort,
+            analysisRepository = analysisRepository,
+            poolStateRepository = poolStateRepository,
+            noRepeatPoolRepository = noRepeatPoolRepository,
+            mixPlanRepository = mixPlanRepository,
+            trackAnalysisResolver = resolver,
+            analysisCommitWaitFrames = analysisCommitWaitFrames,
+            pollIntervalMs = 25L,
+        )
+
+        fun insertTrack(uri: String): Long {
+            database.tracksQueries.insertOrIgnore(uri = uri, file_name = "$uri.mp3", title = "Title")
+            return database.tracksQueries.trackIdByUri(uri).executeAsOne()
+        }
+
+        fun analyze(trackId: Long, bpm: Float?, key: String?) {
+            analysisRepository.saveAnalysis(
+                trackId,
+                AnalysisResult(
+                    analysisVersion = AnalysisResult.CURRENT_VERSION,
+                    bpm = bpm,
+                    musicalKey = key,
+                    beatGrid = null,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun `happy commit loads and plays the best candidate on the freed deck and records its plan`() = runBlocking {
+        val fx = Fixture()
+        val committedId = fx.insertTrack("file:///a.wav")
+        fx.analyze(committedId, bpm = 127f, key = "8A")
+        fx.analyze(999L, bpm = 128f, key = "8A") // the "playing" reference track
+
+        val events = mutableListOf<MixCycleEvent>()
+        val outcome = withTimeout(20_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = 999L,
+                playingBpm = 128f,
+                onEvent = events::add,
+            )
+        }
+
+        val committed = assertIs<MixCycleOutcome.Committed>(outcome)
+        assertEquals(DeckId.DECK_2, committed.deckId)
+        assertEquals(committedId, committed.track.id)
+        assertEquals(MatchType.HARMONIC, committed.plan.matchType)
+        assertEquals(committedId, committed.plan.chosenTrackId)
+        assertFalse(committed.plan.exhausted)
+        assertTrue(committed.plan.candidatePool.single().let { it.trackId == committedId && !it.attemptFailed })
+        assertEquals(DeckTransportState.PLAYING, fx.deck2.transportState)
+        assertEquals(
+            listOf(
+                "clearDecodedTrackSource(DECK_2)",
+                "useDecodedTrackSource(DECK_2)",
+                "setDecodedSourcePaused(DECK_2, false)",
+            ),
+            fx.audioEnginePort.recordedCalls(),
+        )
+        assertTrue(fx.noRepeatPoolRepository.excludedTrackIds("s1").contains(committedId), "the committed track must be marked played")
+        val poolState = fx.poolStateRepository.get("s1")
+        assertTrue(poolState != null && !poolState.exhausted)
+        assertEquals(1L, poolState.totalPoolSize)
+        assertTrue(events.isEmpty(), "a fully-analyzed commit must never surface a loading event")
+    }
+
+    @Test
+    fun `a load failure falls through to the next ranked candidate and records attempted-but-failed`() = runBlocking {
+        val fx = Fixture(openThrowsForUris = setOf("file:///a.wav"))
+        val failingId = fx.insertTrack("file:///a.wav")
+        val goodId = fx.insertTrack("file:///b.wav")
+        fx.analyze(failingId, bpm = 127f, key = "8A") // harmonic -> ranked first
+        fx.analyze(goodId, bpm = 130f, key = "3B") // in-range non-harmonic -> ranked second
+        fx.analyze(999L, bpm = 128f, key = "8A")
+
+        val outcome = withTimeout(20_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = 999L,
+                playingBpm = 128f,
+                onEvent = {},
+            )
+        }
+
+        val committed = assertIs<MixCycleOutcome.Committed>(outcome)
+        assertEquals(goodId, committed.plan.chosenTrackId, "the failed candidate must be skipped, not committed")
+        assertEquals(MatchType.BPM_ONLY, committed.plan.matchType)
+        val failedRecord = committed.plan.candidatePool.single { it.trackId == failingId }
+        val goodRecord = committed.plan.candidatePool.single { it.trackId == goodId }
+        assertTrue(failedRecord.attemptFailed, "the failed load must be recorded as attempted-but-failed")
+        assertFalse(goodRecord.attemptFailed)
+        assertFalse(committed.plan.exhausted)
+        assertEquals(DeckTransportState.PLAYING, fx.deck2.transportState)
+    }
+
+    @Test
+    fun `an unanalyzed best candidate surfaces loading, waits bounded, and commits once detection lands`() = runBlocking {
+        val fx = Fixture()
+        val pendingId = fx.insertTrack("file:///a.wav") // no analysis saved - detection must run
+
+        val events = mutableListOf<MixCycleEvent>()
+        val outcome = withTimeout(30_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = null,
+                playingBpm = null,
+                onEvent = events::add,
+            )
+        }
+
+        val committed = assertIs<MixCycleOutcome.Committed>(outcome)
+        assertEquals(pendingId, committed.plan.chosenTrackId)
+        assertEquals(128f, committed.plan.chosenBpm, "the plan records what detection actually found")
+        assertTrue(
+            events.any { it is MixCycleEvent.Loading && it.deckId == DeckId.DECK_2 && it.message == Command.ANALYZING_MESSAGE },
+            "a pending candidate must surface the loading state before committing",
+        )
+        assertEquals(DeckTransportState.PLAYING, fx.deck2.transportState)
+    }
+
+    @Test
+    fun `detection that never lands skips the pending candidate within the bounded wait and exhausts the pool`() = runBlocking {
+        val fx = Fixture(
+            detectionPort = ThrowingDetectionPort(),
+            analysisCommitWaitFrames = 4_800L,
+            advancePerCall = 2_400L, // the fake master clock advances every read - deadline trips deterministically
+        )
+        val pendingId = fx.insertTrack("file:///a.wav")
+
+        val events = mutableListOf<MixCycleEvent>()
+        val outcome = withTimeout(20_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = null,
+                playingBpm = null,
+                onEvent = events::add,
+            )
+        }
+
+        assertIs<MixCycleOutcome.Exhausted>(outcome)
+        assertTrue(events.any { it is MixCycleEvent.Loading }, "the pending candidate must have surfaced loading before being skipped")
+        val plan = fx.mixPlanRepository.getLatestPlan("s1")
+        assertTrue(plan != null && plan.exhausted, "the cycle must record its exhausted plan")
+        assertEquals(-1L, plan.chosenTrackId, "no commit happened - the sentinel choice stands")
+        assertEquals(MatchType.LEAST_BAD, plan.matchType)
+        assertTrue(fx.poolStateRepository.get("s1")!!.exhausted, "pool state must carry the exhaustion flag")
+        assertEquals(DeckTransportState.STOPPED, fx.deck2.transportState, "an unanalyzable candidate must never be loaded")
+        assertTrue(!fx.noRepeatPoolRepository.excludedTrackIds("s1").contains(pendingId))
+    }
+
+    @Test
+    fun `a busy freed deck refuses the cycle without recording anything`() = runBlocking {
+        val fx = Fixture()
+        fx.insertTrack("file:///a.wav")
+        fx.deck2.load(engineSource("x"))
+        fx.deck2.play()
+
+        val outcome = withTimeout(20_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = null,
+                playingBpm = null,
+                onEvent = {},
+            )
+        }
+
+        assertIs<MixCycleOutcome.Refused>(outcome)
+        assertNull(fx.mixPlanRepository.getLatestPlan("s1"), "a refused cycle records nothing as a commit")
+        assertNull(fx.poolStateRepository.get("s1"), "a refused cycle leaves pool state untouched")
+        assertEquals(DeckTransportState.PLAYING, fx.deck2.transportState, "refusal must not disturb the busy deck")
+    }
+
+    @Test
+    fun `an empty pool records the exhausted plan with the sentinel choice`() = runBlocking {
+        val fx = Fixture() // no tracks inserted
+
+        val events = mutableListOf<MixCycleEvent>()
+        val outcome = withTimeout(20_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = null,
+                playingBpm = null,
+                onEvent = events::add,
+            )
+        }
+
+        assertIs<MixCycleOutcome.Exhausted>(outcome)
+        assertTrue(events.isEmpty())
+        val plan = fx.mixPlanRepository.getLatestPlan("s1")
+        assertTrue(plan != null && plan.exhausted)
+        assertEquals(-1L, plan.chosenTrackId)
+        val poolState = fx.poolStateRepository.get("s1")
+        assertTrue(poolState != null && poolState.exhausted)
+        assertEquals(0L, poolState.totalPoolSize)
+    }
+}
