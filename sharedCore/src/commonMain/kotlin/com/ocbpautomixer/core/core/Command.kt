@@ -185,5 +185,13 @@ sealed interface Command {
          * not stopped — the set keeps playing untouched.
          */
         const val MIX_CYCLE_REFUSED_MESSAGE = "That deck isn't free - the mix will hold."
+
+        /**
+         * Story 3.3 (code review): surfaced on the freed deck when the mix cycle itself fails
+         * unexpectedly — the engine's exception boundary translates the throw into this message
+         * instead of letting it escape the controller scope (an uncaught coroutine exception
+         * would crash the app on Android).
+         */
+        const val MIX_CYCLE_FAILED_MESSAGE = "Something went wrong starting the next track."
     }
 }

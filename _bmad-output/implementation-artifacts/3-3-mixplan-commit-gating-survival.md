@@ -1,11 +1,11 @@
 ---
 baseline_commit: 4755b425afa8d480ad989e58eb7364b71c5999b4
-status: review
+status: done
 ---
 
 # Story 3.3: MixPlan + commit gating + survival
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -35,16 +35,33 @@ So that I can see why any pick happened and the set survives weak candidates (AD
 ## Tasks / Subtasks
 
 - [x] Task 1: Ranked-candidate API with softening ladder in `HarmonicBpmPicker` (AC: survival + ordered fall-through)
-  - [ ] `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/mixplan/HarmonicBpmPicker.kt` — test-first: add a ranked-candidate API implementing the softening ladder (S0 strict ±10% + Camelot → S1 BPM ±20% + Camelot → S2 BPM ±10% any key → S3 least-bad by BPM distance among analyzed candidates, emitting `LEAST_BAD`); preserve `pickNext` behavior and existing tests
+  - [x] `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/mixplan/HarmonicBpmPicker.kt` — test-first: add a ranked-candidate API implementing the softening ladder (S0 strict ±10% + Camelot → S1 BPM ±20% + Camelot → S2 BPM ±10% any key → S3 least-bad by BPM distance among analyzed candidates, emitting `LEAST_BAD`); preserve `pickNext` behavior and existing tests
 - [x] Task 2: Additive MixPlan fields (AC: attempted-but-failed recorded)
-  - [ ] `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/mixplan/MixPlan.kt` + `MixPlanRepositoryTest.kt` — additive `attemptFailed`/`exhausted` fields with defaults + JSON round-trip including legacy rows
+  - [x] `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/mixplan/MixPlan.kt` + `MixPlanRepositoryTest.kt` — additive `attemptFailed`/`exhausted` fields with defaults + JSON round-trip including legacy rows
 - [x] Task 3: MixCycleEngine (ACs: gating, fall-through, survival, exhaustion)
-  - [ ] `sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixCycleEngine.kt` + `MixCycleEngineTest.kt` — NEW engine covering the full I/O matrix with fakes; analysis wait bound injectable; detection kicked through the existing resolver lane (`audioSourceFor(uri)`), never a private decode/sidecar path
+  - [x] `sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixCycleEngine.kt` + `MixCycleEngineTest.kt` — NEW engine covering the full I/O matrix with fakes; analysis wait bound injectable; detection kicked through the existing resolver lane (`audioSourceFor(uri)`), never a private decode/sidecar path
 - [x] Task 4: MixerController integration (AC: integration holds true-state)
-  - [ ] `sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt` + `MixerControllerTest.kt` — `sessionId = Uuid.random().toString()` per instance; `requestMixCycle(activeFilter, playingDeckId, freedDeckId)` launches the engine on the controller scope; success path mirrors `onTrackTap`'s dispatch sequence; loading/exhausted/refusal `DeckMessage`s; `markPlayed`; pool-state writes; `publishScheduleIfDue(freedDeck)` after commit
+  - [x] `sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt` + `MixerControllerTest.kt` — `sessionId = Uuid.random().toString()` per instance; `requestMixCycle(activeFilter, playingDeckId, freedDeckId)` launches the engine on the controller scope; success path mirrors `onTrackTap`'s dispatch sequence; loading/exhausted/refusal `DeckMessage`s; `markPlayed`; pool-state writes; `publishScheduleIfDue(freedDeck)` after commit
 - [x] Task 5: Composition-root wiring (composition proof on both targets)
-  - [ ] `composeApp/src/desktopMain/kotlin/com/ocbpautomixer/app/main.kt` + `composeApp/src/androidMain/kotlin/com/ocbpautomixer/app/MainActivity.kt` — construct and inject the new collaborators (wiring-only)
-- [ ] Task 6: Full regression per Verification, real parsed JUnit counts as evidence (checkbox discipline)
+  - [x] `composeApp/src/desktopMain/kotlin/com/ocbpautomixer/app/main.kt` + `composeApp/src/androidMain/kotlin/com/ocbpautomixer/app/MainActivity.kt` — construct and inject the new collaborators (wiring-only)
+- [x] Task 6: Full regression per Verification, real parsed JUnit counts as evidence (checkbox discipline)
+
+### Review Findings
+
+<!-- Code review 2026-08-21: 8 patch, 2 defer, 10 dismissed. The one decision-needed finding
+     (frozen master clock makes the bounded analysis wait infinite) was resolved by Steve as
+     "stalled-poll escape" and converted to a patch below. -->
+
+- [x] [Review][Patch] Refused/Exhausted cycle cancels freed-deck automation-resume timers; automation never re-engages (AD-4) [`sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt`:469]
+- [x] [Review][Patch] No exception boundary around engine.runCycle — an engine throw escapes scope.launch and crashes Android [`sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt`:476]
+- [x] [Review][Patch] planId omits sessionId vs global PRIMARY KEY + plain INSERT — cross-session duplicate throws [`sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixCycleEngine.kt`:275]
+- [x] [Review][Patch] Pending→landed candidate records chosenKey=null; detected key lost from the MixPlan [`sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixCycleEngine.kt`:183]
+- [x] [Review][Patch] rankCandidates calls loadAnalysis ~3× per candidate (+ misaligned KDoc `*`) [`sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/mixplan/HarmonicBpmPicker.kt`:168]
+- [x] [Review][Patch] Missing test: pending candidate times out and the NEXT ranked analyzed candidate commits (I/O matrix row uncovered) [`sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixCycleEngineTest.kt`]
+- [x] [Review][Patch] sprint-status.yaml mojibake + BOM from PS edit; story sub-task checkboxes left `[ ]`; spec frontmatter status stale `in-progress` [`_bmad-output/implementation-artifacts/sprint-status.yaml`:1]
+- [x] [Review][Patch] Frozen master clock makes the bounded analysis wait infinite when output is not running — stalled-poll escape per Steve's call [`sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixCycleEngine.kt`:228]
+- [x] [Review][Defer] DeckPlaying dispatch could override a user pause landing mid-commit race [`sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt`:503] — deferred, pre-existing onTrackTap pattern
+- [x] [Review][Defer] Rapid double requestMixCycle can leave superseded cycle's deck PLAYING, poisoning successor into spurious Refused [`sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt`:474] — deferred, "newer supersedes" design choice
 
 ## Dev Notes
 
@@ -170,6 +187,31 @@ So that I can see why any pick happened and the set survives weak candidates (AD
   comparison is not possible here because `57082f8` intentionally contains failing RED tests;
   treated as the documented pre-existing flake. Builds green; greps clean (only KDoc mentions of
   Story 3.6's future `MatchType.OVERRIDE`; no wall-clock calls; no `.sq`/SoundTouch/gain edits).
+- 2026-08-21 (session 3, code-review patches): All 8 patch findings applied (P1 resume-timer
+  cancels moved into the Committed branch only; P2 `try/catch` boundary around `engine.runCycle`
+  with rethrown `CancellationException` + new `Command.MIX_CYCLE_FAILED_MESSAGE`; P3 planId now
+  `$sessionId-cycle-$frame-$trackId`; P4 `chosenKey` taken from the landed analysis for
+  pending→committed candidates; P5 one `loadAnalysis` per candidate via an id-keyed map +
+  LadderInput carries its key + misaligned KDoc star fixed; P6 two new engine tests —
+  timed-out-pending falls through to the next ranked ANALYZED candidate, and a frozen master
+  clock expires the bounded wait via the new stalled-poll escape; P7 sprint-status.yaml
+  mojibake+BOM repaired by cp1252 round-trip, story sub-checkboxes ticked, spec frontmatter →
+  review; P8 stalled-poll escape in `awaitAnalysis` — N consecutive unchanged frame reads expire
+  the wait, default 12 polls ≈3 s, injectable, pure liveness guard not a timing source). The
+  happy-path pending test disables the escape (`maxStalledPolls = Int.MAX_VALUE`) because its
+  fake clock never advances. Verification: targeted suites green; full matrix green on rerun —
+  sharedCore jvmTest 278 tests / 0 failures / 0 skipped (parsed XML), testDebugUnitTest +
+  platformAudio:test + composeApp:test + all four compile/assemble tasks BUILD SUCCESSFUL.
+  FLAKE INVESTIGATION: the known-flaky polling-loop test failed repeatedly during this session,
+  so it was A/B tested properly — clean HEAD (`c10f2ad`, throwaway worktree) passed twice while
+  the patched tree failed 4×, then bisecting single files gave contradictory single-shot results,
+  until a control probe showed CLEAN HEAD ALSO FAILING the same single-method run minutes later:
+  the flake rate swings with machine state over time and every earlier "diff vs HEAD" sample was
+  noise. The test never calls any changed code path (requestMixCycle is unreferenced by it);
+  verdict: pre-existing environmental flake per its own documented thread-pressure history —
+  left untouched per the story Never-list. Also: the session's own PS `Set-Content -Encoding
+  utf8` edit briefly re-added a BOM to this story file; caught and stripped immediately
+  (python round-trip), content verified intact.
 
 ### Completion Notes
 
@@ -194,7 +236,7 @@ So that I can see why any pick happened and the set survives weak candidates (AD
 - sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/Command.kt (modified — POOL_EXHAUSTED_MESSAGE / MIX_CYCLE_REFUSED_MESSAGE)
 - sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/mixplan/HarmonicBpmPickerTest.kt (modified — 7 new tests)
 - sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/mixplan/MixPlanRepositoryTest.kt (modified — 2 new tests)
-- sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixCycleEngineTest.kt (new — 6 tests)
+- sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixCycleEngineTest.kt (new — 8 tests)
 - sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixerControllerTest.kt (modified — 4 new tests)
 - composeApp/src/desktopMain/kotlin/com/ocbpautomixer/app/main.kt (modified — wiring)
 - composeApp/src/androidMain/kotlin/com/ocbpautomixer/app/MainActivity.kt (modified — wiring)
@@ -208,3 +250,8 @@ So that I can see why any pick happened and the set survives weak candidates (AD
   MixPlanRepository, and marks pool exhaustion (AD-8/AD-7/AD-6); MixerController exposes
   `requestMixCycle` translating engine outcomes into commands with a per-instance sessionId
   (AD-3); both composition roots wire the new collaborators. Status → review.
+- 2026-08-21: Code review (bmad-code-review, run inline — subagent infra returned empty payloads):
+  8 patch findings all resolved, 2 deferred (deferred-work.md), 10 dismissed as noise; the one
+  decision-needed finding (frozen clock ⇒ infinite bounded wait) resolved by Steve as the
+  stalled-poll escape and implemented as a patch. sprint-status.yaml encoding repaired;
+  spec frontmatter synced. Status → done.

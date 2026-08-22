@@ -214,17 +214,21 @@ class HarmonicBpmPicker(
                 canDecode(audioSourceFor(track.uri))
         }
 
+        // ONE loadAnalysis call per candidate (code review 2026-08-21): records, ladder inputs,
+        // and admitted keys all read from this map — never a second/third repository hit.
+        val analysesById = pool.associate { it.id to analysisRepository.loadAnalysis(it.id) }
+
         // Same per-candidate scoring inputs pickNext records in its trail, computed once here.
         val candidateRecords = pool.map { track ->
-            val analysis = analysisRepository.loadAnalysis(track.id)
+            val analysis = analysesById[track.id]
             score(track, analysis?.bpm, analysis?.musicalKey, playingBpm, playingKey).toCandidateRecord()
         }
 
-        data class LadderInput(val track: LibraryTrack, val bpm: Float?, val harmonic: Boolean)
+        data class LadderInput(val track: LibraryTrack, val bpm: Float?, val key: String?, val harmonic: Boolean)
 
         val inputs = pool.map { track ->
-            val analysis = analysisRepository.loadAnalysis(track.id)
-            LadderInput(track, analysis?.bpm, CamelotWheel.isCompatible(analysis?.musicalKey, playingKey))
+            val analysis = analysesById[track.id]
+            LadderInput(track, analysis?.bpm, analysis?.musicalKey, CamelotWheel.isCompatible(analysis?.musicalKey, playingKey))
         }
 
         val rankedById = LinkedHashMap<Long, RankedCandidate>()
@@ -235,7 +239,7 @@ class HarmonicBpmPicker(
                 rankedById[candidate.track.id] = RankedCandidate(
                     track = candidate.track,
                     bpm = candidate.bpm,
-                    key = analysisRepository.loadAnalysis(candidate.track.id)?.musicalKey,
+                    key = candidate.key,
                     stage = stage,
                     matchType = matchType,
                     bpmScore = bpmScoreOf(candidate),
@@ -368,7 +372,7 @@ class HarmonicBpmPicker(
 
         /**
          * Story 3.3's AD-7 stepwise-softening rung: the widened BPM tolerance (ladder stage 1)
-        * applied BEFORE any key requirement is relaxed — BPM widens first, key compatibility
+         * applied BEFORE any key requirement is relaxed — BPM widens first, key compatibility
          * stays mandatory until stage 2. Doubles the strict tolerance; no spec pins a number, so
          * this is a tunable default documented here.
          */

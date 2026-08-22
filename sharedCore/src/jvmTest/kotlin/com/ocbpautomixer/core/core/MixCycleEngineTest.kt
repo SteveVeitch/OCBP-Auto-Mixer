@@ -163,6 +163,7 @@ class MixCycleEngineTest {
         openThrowsForUris: Set<String> = emptySet(),
         val analysisCommitWaitFrames: Long = 4_800L,
         val advancePerCall: Long = 0L,
+        val maxStalledPolls: Int = MixCycleEngine.DEFAULT_MAX_STALLED_POLLS,
     ) {
         val database = engineInMemoryDatabase()
         val decodePort = EngineFakeDecodePort(decodable = decodable, openThrowsForUris = openThrowsForUris)
@@ -207,10 +208,11 @@ class MixCycleEngineTest {
             trackAnalysisResolver = resolver,
             analysisCommitWaitFrames = analysisCommitWaitFrames,
             pollIntervalMs = 25L,
+            maxStalledPolls = maxStalledPolls,
         )
 
-        fun insertTrack(uri: String): Long {
-            database.tracksQueries.insertOrIgnore(uri = uri, file_name = "$uri.mp3", title = "Title")
+        fun insertTrack(uri: String, title: String = "Title"): Long {
+            database.tracksQueries.insertOrIgnore(uri = uri, file_name = "$uri.mp3", title = title)
             return database.tracksQueries.trackIdByUri(uri).executeAsOne()
         }
 
@@ -304,7 +306,10 @@ class MixCycleEngineTest {
 
     @Test
     fun `an unanalyzed best candidate surfaces loading, waits bounded, and commits once detection lands`() = runBlocking {
-        val fx = Fixture()
+        // This test's fake master clock NEVER advances (advancePerCall = 0), so the stalled-poll
+        // liveness guard would expire the wait before real IO-backed detection lands — disable it
+        // here; its own dedicated test exercises the guard below.
+        val fx = Fixture(maxStalledPolls = Int.MAX_VALUE)
         val pendingId = fx.insertTrack("file:///a.wav") // no analysis saved - detection must run
 
         val events = mutableListOf<MixCycleEvent>()
@@ -361,6 +366,77 @@ class MixCycleEngineTest {
         assertTrue(fx.poolStateRepository.get("s1")!!.exhausted, "pool state must carry the exhaustion flag")
         assertEquals(DeckTransportState.STOPPED, fx.deck2.transportState, "an unanalyzable candidate must never be loaded")
         assertTrue(!fx.noRepeatPoolRepository.excludedTrackIds("s1").contains(pendingId))
+    }
+
+    @Test
+    fun `a timed-out pending candidate falls through to the next ranked analyzed candidate`() = runBlocking {
+        // playingBpm is null so BOTH candidates land in the stage-4 tail in library order:
+        // the pending track first, the analyzed one second. Detection never lands for the
+        // pending head; the engine must skip it (never commit unanalyzed) and commit the
+        // next ranked ANALYZED candidate instead of exhausting.
+        val fx = Fixture(
+            detectionPort = ThrowingDetectionPort(),
+            advancePerCall = 2_400L, // fake master clock advances every read - deadline trips deterministically
+        )
+        val pendingId = fx.insertTrack("file:///a.wav", title = "A first") // no analysis - times out
+        val analyzedId = fx.insertTrack("file:///b.wav", title = "B second")
+        fx.analyze(analyzedId, bpm = 127f, key = "5A")
+
+        val events = mutableListOf<MixCycleEvent>()
+        val outcome = withTimeout(20_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = null,
+                playingBpm = null,
+                onEvent = events::add,
+            )
+        }
+
+        val committed = assertIs<MixCycleOutcome.Committed>(outcome)
+        assertEquals(analyzedId, committed.plan.chosenTrackId, "the timed-out pending head must be skipped, not fatal")
+        assertEquals(MatchType.BPM_ONLY, committed.plan.matchType)
+        assertEquals("5A", committed.plan.chosenKey, "the plan records the committed candidate's own key")
+        assertFalse(committed.plan.exhausted)
+        val pendingRecord = committed.plan.candidatePool.single { it.trackId == pendingId }
+        assertFalse(pendingRecord.attemptFailed, "analysis-skip is not an attempted load failure")
+        assertTrue(events.any { it is MixCycleEvent.Loading }, "the pending head must have surfaced loading before being skipped")
+        assertEquals(DeckTransportState.PLAYING, fx.deck2.transportState)
+        assertTrue(fx.noRepeatPoolRepository.excludedTrackIds("s1").contains(analyzedId))
+        assertTrue(
+            committed.plan.planId.startsWith("s1-cycle-"),
+            "planId must be session-scoped so distinct sessions cannot collide on the primary key",
+        )
+    }
+
+    @Test
+    fun `a frozen master frame clock expires the bounded wait via the stalled-poll escape`() = runBlocking {
+        // The frame-clock deadline can only advance while output runs; with a frozen clock and
+        // detection that never lands, only the stalled-poll liveness guard can end the wait -
+        // without it this cycle would hang forever (withTimeout below fails it).
+        val fx = Fixture(
+            detectionPort = ThrowingDetectionPort(),
+            advancePerCall = 0L, // clock frozen from the first read
+            maxStalledPolls = 3,
+        )
+        fx.insertTrack("file:///a.wav")
+
+        val outcome = withTimeout(10_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = null,
+                playingBpm = null,
+                onEvent = {},
+            )
+        }
+
+        assertIs<MixCycleOutcome.Exhausted>(outcome)
+        assertEquals(DeckTransportState.STOPPED, fx.deck2.transportState)
     }
 
     @Test

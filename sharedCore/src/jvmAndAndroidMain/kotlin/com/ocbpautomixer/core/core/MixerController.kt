@@ -12,6 +12,7 @@ import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.LibraryFilter
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -458,34 +459,44 @@ class MixerController(
      * the resolved BPM/grid landing on `DeckState` (the engine gated on analysis, but only
      * `DeckAnalysisResolved` puts it on the deck for the sync indicator and future tempo lock).
      *
-     * Entry cancels the freed deck's pending automation-resume timers (the same stale-glow fix
-     * `onTrackTap` applies — a timer from the PREVIOUS track must never fire onto the committed
-     * one) and any still-in-flight cycle (a newer request supersedes). Refusal/exhaustion surface
-     * through the existing `statusMessage` channel in UX-DR25 tone. No-op when no engine was
-     * wired (earlier-story test controllers).
+     * The freed deck's pending automation-resume timers are cancelled ONLY on commit (the same
+     * stale-glow fix `onTrackTap` applies — a timer from the PREVIOUS track must never fire onto
+     * the committed one). Refusal/exhaustion leave the deck untouched, so their in-flight timers
+     * keep running and AD-4's 3 s hand-back still lands. Any still-in-flight cycle is superseded
+     * at entry regardless of outcome. Refusal/exhaustion/failure surface through the existing
+     * `statusMessage` channel in UX-DR25 tone; an unexpected engine failure dispatches
+     * [Command.MIX_CYCLE_FAILED_MESSAGE] instead of escaping the scope (an uncaught exception
+     * here would take down the app on Android). No-op when no engine was wired.
      */
     fun requestMixCycle(activeFilter: LibraryFilter, playingDeckId: DeckId, freedDeckId: DeckId) {
         val engine = mixCycleEngine ?: return
-        cancelEqResumeJobs(freedDeckId)
-        cancelTempoResumeJobs(freedDeckId)
-        cancelPhaseResumeJobs(freedDeckId)
         mixCycleJob?.cancel()
         val playingState = store.state.value.decks[playingDeckId]
         mixCycleJob = scope.launch {
-            val outcome = engine.runCycle(
-                sessionId = sessionId,
-                activeFilter = activeFilter,
-                playingDeckId = playingDeckId,
-                freedDeckId = freedDeckId,
-                playingTrackId = playingState?.nowPlayingTrackId,
-                playingBpm = playingState?.bpm,
-            ) { event ->
-                when (event) {
-                    is MixCycleEvent.Loading -> store.dispatch(Command.DeckMessage(event.deckId, event.message))
+            val outcome = try {
+                engine.runCycle(
+                    sessionId = sessionId,
+                    activeFilter = activeFilter,
+                    playingDeckId = playingDeckId,
+                    freedDeckId = freedDeckId,
+                    playingTrackId = playingState?.nowPlayingTrackId,
+                    playingBpm = playingState?.bpm,
+                ) { event ->
+                    when (event) {
+                        is MixCycleEvent.Loading -> store.dispatch(Command.DeckMessage(event.deckId, event.message))
+                    }
                 }
-            }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                store.dispatch(Command.DeckMessage(freedDeckId, Command.MIX_CYCLE_FAILED_MESSAGE))
+                null
+            } ?: return@launch
             when (outcome) {
                 is MixCycleOutcome.Committed -> {
+                    cancelEqResumeJobs(freedDeckId)
+                    cancelTempoResumeJobs(freedDeckId)
+                    cancelPhaseResumeJobs(freedDeckId)
                     store.dispatch(Command.DeckMessage(freedDeckId, ""))
                     store.dispatch(Command.DeckTrackLoaded(freedDeckId, outcome.track.id, outcome.track.title))
                     val analysis = runCatching { analysisRepository.loadAnalysis(outcome.track.id) }.getOrNull()

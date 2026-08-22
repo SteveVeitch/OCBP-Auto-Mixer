@@ -105,6 +105,12 @@ class MixCycleEngine(
     private val analysisCommitWaitFrames: Long = DEFAULT_ANALYSIS_COMMIT_WAIT_FRAMES,
     /** Poll pacing while waiting on detection (a pacing delay, not musical timing — AD-20 governs musical timing only). */
     private val pollIntervalMs: Long = 250L,
+    /**
+     * Liveness guard for the bounded wait (code review 2026-08-21): consecutive polls with an
+     * unchanged master-frame count before the wait expires anyway. At the default 250 ms pacing
+     * this is ~3 s of frozen output clock. Injectable for tests (a large value disables it).
+     */
+    private val maxStalledPolls: Int = DEFAULT_MAX_STALLED_POLLS,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -152,6 +158,7 @@ class MixCycleEngine(
         for (candidate in ranked.ordered) {
             val source = audioSourceFor(candidate.track.uri)
             var bpm = candidate.bpm
+            var landedKey: String? = null
             if (bpm == null) {
                 // AD-8: analysis-pending - surface loading, kick detection through the single
                 // resolver lane, and wait a bounded time. Never commit unanalyzed.
@@ -159,6 +166,9 @@ class MixCycleEngine(
                 val landed = awaitAnalysis(trackId = candidate.track.id, source = source)
                 if (landed == null || landed.bpm == null) continue
                 bpm = landed.bpm
+                // The plan must record what detection actually found — the ranked candidate's key
+                // predates the landing and is null for every pending candidate (code review).
+                landedKey = landed.musicalKey
             }
 
             audioEnginePort.clearDecodedTrackSource(freedDeckId)
@@ -180,7 +190,7 @@ class MixCycleEngine(
                 ranked = ranked,
                 chosen = candidate.track,
                 chosenBpm = bpm,
-                chosenKey = candidate.key,
+                chosenKey = landedKey ?: candidate.key,
                 matchType = candidate.matchType,
                 failedTrackIds = failedTrackIds,
                 decisionFrame = decisionFrame,
@@ -223,6 +233,13 @@ class MixCycleEngine(
      * null when the bound elapsed without a definitive answer. A CURRENT_VERSION sidecar row
      * with a null BPM is definitive ("detection ran, found nothing") and returns immediately —
      * an unanalyzable track must not stall every future cycle for the full bound.
+     *
+     * The frame-clock deadline only advances while the audio output runs; if the clock freezes
+     * mid-wait (output stopped/lost after the cycle began), the deadline would never trip and
+     * the cycle would hang forever. The stalled-poll escape closes that: after
+     * [maxStalledPolls] consecutive polls with an unchanged frame count, the wait expires as if
+     * the bound had elapsed (code review 2026-08-21 — pure frame-clock discipline, no wall-clock
+     * scheduling: the stall counter is a liveness guard, not a timing source).
      */
     private suspend fun awaitAnalysis(trackId: Long, source: AudioSource): AnalysisResult? {
         // Fast path first: sidecar hit or plausible tag hit — resolve() never decodes.
@@ -238,12 +255,18 @@ class MixCycleEngine(
         }
         try {
             val startFrame = audioEnginePort.currentFrame()
+            var lastFrame = startFrame
+            var stalledPolls = 0
             while (audioEnginePort.currentFrame() - startFrame < analysisCommitWaitFrames) {
                 delay(pollIntervalMs)
                 val cached = runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()
                 if (cached != null && cached.analysisVersion == AnalysisResult.CURRENT_VERSION) {
                     return cached
                 }
+                val now = audioEnginePort.currentFrame()
+                stalledPolls = if (now == lastFrame) stalledPolls + 1 else 0
+                lastFrame = now
+                if (stalledPolls >= maxStalledPolls) return null
             }
             return null
         } finally {
@@ -272,7 +295,9 @@ class MixCycleEngine(
     ): MixPlan {
         val plan = MixPlan(
             sessionId = sessionId,
-            planId = "cycle-$decisionFrame-${chosen?.id ?: EXHAUSTED_CHOICE_SENTINEL}",
+            // planId is the MixPlans PRIMARY KEY: session-scoped so a fresh session's cycles can
+            // never collide with a prior session's rows on the same device (code review 2026-08-21).
+            planId = "$sessionId-cycle-$decisionFrame-${chosen?.id ?: EXHAUSTED_CHOICE_SENTINEL}",
             decisionFrame = decisionFrame,
             playingTrackId = playingTrackId ?: NO_PLAYING_TRACK_SENTINEL,
             playingBpm = playingBpm,
@@ -300,6 +325,12 @@ class MixCycleEngine(
     companion object {
         /** 10 seconds at the fixed 48 kHz output anchor (AD-15) — the default bounded-wait budget. */
         const val DEFAULT_ANALYSIS_COMMIT_WAIT_FRAMES = 10L * 48_000
+
+        /**
+         * Default stalled-poll budget for [awaitAnalysis]'s liveness guard: 12 consecutive polls
+         * with an unchanged master frame count (~3 s at the default pacing) expire the wait.
+         */
+        const val DEFAULT_MAX_STALLED_POLLS = 12
 
         /** `MixPlan.chosenTrackId` sentinel meaning "this cycle committed nothing" (exhaustion). */
         const val EXHAUSTED_CHOICE_SENTINEL = -1L

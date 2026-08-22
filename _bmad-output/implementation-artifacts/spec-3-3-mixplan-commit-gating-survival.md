@@ -2,7 +2,7 @@
 title: 'Story 3.3: MixPlan + commit gating + survival'
 type: 'feature'
 created: '2026-08-21'
-status: 'in-progress'
+status: 'review'
 baseline_revision: '4755b425afa8d480ad989e58eb7364b71c5999b4'
 review_loop_iteration: 0
 followup_review_recommended: false
