@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <android/log.h>
 #include <cmath>
+#include <limits>
 
 #define TAG "OboeEngine"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -30,11 +31,6 @@ constexpr int32_t kDecodeRingCapacityFrames = 48000 * 3;
 
 // Story 2.7 fills this in with the real per-deck 3-band EQ.
 void applyEqPassthrough(float * /*stereo*/, int32_t /*numFrames*/) {
-    // no-op this story
-}
-
-// Story 2.7/2.9 fills this in with the real per-deck gain/transition envelope.
-void applyGainPassthrough(float * /*stereo*/, int32_t /*numFrames*/) {
     // no-op this story
 }
 
@@ -114,7 +110,17 @@ void DecodeRingBuffer::clear() {
 }
 
 OboeEngine::OboeEngine()
-        : mDecodeRingBuffers{{DecodeRingBuffer(kDecodeRingCapacityFrames, kChannels), DecodeRingBuffer(kDecodeRingCapacityFrames, kChannels)}} {}
+        : mDecodeRingBuffers{{DecodeRingBuffer(kDecodeRingCapacityFrames, kChannels), DecodeRingBuffer(kDecodeRingCapacityFrames, kChannels)}} {
+    // Story 3.4, Task 5: configure each deck's SoundTouch processor once (48 kHz stereo - the
+    // stream contract) and seed the applied-tempo sentinel so the first engagement always calls
+    // setTempo. Construction happens here on whatever thread first touches the JNI singleton -
+    // never inside onAudioReady (AD-14).
+    for (size_t deck = 0; deck < static_cast<size_t>(kMaxDecks); ++deck) {
+        mSoundTouch[deck].setSampleRate(48000);
+        mSoundTouch[deck].setChannels(kChannels);
+        mAppliedTempo[deck].store(std::numeric_limits<float>::quiet_NaN(), std::memory_order_relaxed);
+    }
+}
 
 int32_t OboeEngine::clampedDeckIndex(int32_t deckIndex) const {
     if (deckIndex < 0) return 0;
@@ -191,6 +197,10 @@ void OboeEngine::stop() {
         // start() AND clearDecodedTrackSource, Android mirrors both (Story 2.13's code-review
         // parity fix applied to the new counter as well).
         mCompletedScheduleTargets[static_cast<size_t>(deck)].store(0, std::memory_order_relaxed);
+        // Story 3.4, Task 5: a full engine stop also empties each deck's SoundTouch FIFOs and
+        // forgets its applied tempo - a restarted engine never inherits stale stretch state
+        // (desktop parity: resetStretcher on start()).
+        resetDeckStretcher(deck);
     }
 }
 
@@ -223,6 +233,11 @@ void OboeEngine::clearDecodedTrackSource(int32_t deckIndex) {
     // (The published schedule itself stays until the next publish, exactly like desktop,
     // where the snapshot outlives a clear; the control-side publisher revokes it.)
     mCompletedScheduleTargets[deck].store(0, std::memory_order_relaxed);
+    // Story 3.4, Task 5: a fresh load must never inherit the previous track's stretched FIFO
+    // contents or applied tempo. The deck's using-flag is already false (first statement of this
+    // method), so at most one in-flight callback can still be inside stretchDeck - the accepted
+    // one-callback TOCTOU documented on the schedule storage.
+    resetDeckStretcher(static_cast<int32_t>(deck));
 }
 
 void OboeEngine::setDecodedSourcePaused(int32_t deckIndex, bool paused) {
@@ -263,6 +278,72 @@ void OboeEngine::setDeckSchedule(int32_t deckIndex, int32_t baseCompletedTargets
     }
     mScheduleBase[deck].store(baseCompletedTargets, std::memory_order_relaxed);
     mScheduleSize[deck].store(count, std::memory_order_release);
+}
+
+// --- Story 3.4, Task 5: per-deck SoundTouch tempo + transition envelope ---
+
+void OboeEngine::setDeckTempo(int32_t deckIndex, float tempo) {
+    const size_t deck = static_cast<size_t>(clampedDeckIndex(deckIndex));
+    // Zero/negative (revoked) or ~unity closes the stretch gate entirely - identity playback,
+    // processor untouched. Same epsilon contract as DesktopAudioEngine's IDENTITY_TEMPO_EPSILON.
+    const bool engaged = tempo > 0.0f && std::fabs(tempo - 1.0f) >= kIdentityTempoEpsilon;
+    mDeckTempo[deck].store(engaged ? tempo : 0.0f, std::memory_order_relaxed);
+    mStretchActive[deck].store(engaged ? 1 : 0, std::memory_order_release);
+}
+
+void OboeEngine::setDeckEnvelope(int32_t deckIndex, int64_t startFrame, int64_t endFrame, float startGain, float endGain) {
+    const size_t deck = static_cast<size_t>(clampedDeckIndex(deckIndex));
+    // Payload first, gate last: an observer that acquire-loads active==true sees fully-written,
+    // clamped values (same ordering argument as setDeckSchedule). Clamp defensively at the
+    // commit boundary - a bad control-side value must never reach samples unclamped.
+    mEnvStartFrame[deck].store(startFrame, std::memory_order_relaxed);
+    mEnvEndFrame[deck].store(endFrame, std::memory_order_relaxed);
+    mEnvStartGain[deck].store(std::clamp(startGain, 0.0f, 1.0f), std::memory_order_relaxed);
+    mEnvEndGain[deck].store(std::clamp(endGain, 0.0f, 1.0f), std::memory_order_relaxed);
+    mEnvelopeActive[deck].store(1, std::memory_order_release);
+}
+
+void OboeEngine::clearDeckEnvelope(int32_t deckIndex) {
+    mEnvelopeActive[static_cast<size_t>(clampedDeckIndex(deckIndex))].store(0, std::memory_order_release);
+}
+
+void OboeEngine::resetDeckStretcher(int32_t deckIndex) {
+    soundtouch::SoundTouch &st = mSoundTouch[static_cast<size_t>(clampedDeckIndex(deckIndex))];
+    st.clear();
+    st.setTempo(1.0f);
+    mAppliedTempo[static_cast<size_t>(clampedDeckIndex(deckIndex))].store(
+            std::numeric_limits<float>::quiet_NaN(), std::memory_order_relaxed);
+}
+
+int32_t OboeEngine::stretchDeck(int32_t deckIndex, float *target, int32_t framesIn, int32_t maxFrames) {
+    const size_t deck = static_cast<size_t>(clampedDeckIndex(deckIndex));
+    soundtouch::SoundTouch &st = mSoundTouch[deck];
+    const float tempo = mDeckTempo[deck].load(std::memory_order_relaxed);
+    if (mAppliedTempo[deck].load(std::memory_order_relaxed) != tempo) {
+        st.setTempo(tempo);
+        mAppliedTempo[deck].store(tempo, std::memory_order_relaxed);
+    }
+    if (framesIn > 0) {
+        // CORRECTED STEREO ARITHMETIC (SoundTouchJni.cpp:73-84, verbatim): numSamples means
+        // FRAMES (interleaved stereo pairs) for putSamples/receiveSamples - never multiply by
+        // the channel count; FIFOSampleBuffer's internal memcpy already does numSamples *
+        // channels. (The 2x mistake caused a real EXCEPTION_ACCESS_VIOLATION once.)
+        st.putSamples(reinterpret_cast<const soundtouch::SAMPLETYPE *>(target), static_cast<uint>(framesIn));
+    }
+    // Unclaimed output stays in SoundTouch's own FIFO - receiveSamples takes what fits, so a
+    // short receive is FIFO priming/latency (~100 ms, AD-16), NOT starvation; the caller
+    // silence-fills the tail without counting an underrun. This also bounds sub-unity backlog:
+    // surplus waits inside SoundTouch instead of being dropped or forced out.
+    const uint received = st.receiveSamples(reinterpret_cast<soundtouch::SAMPLETYPE *>(target), static_cast<uint>(maxFrames));
+    return static_cast<int32_t>(received);
+}
+
+float OboeEngine::envelopeGainAt(int64_t position, int64_t startFrame, int64_t endFrame, float startGain, float endGain) {
+    if (position < startFrame) return 1.0f;     // before the ramp: identity (desktop GainRamp parity)
+    if (position >= endFrame) return endGain;   // hold endGain - outgoing stays silent until stopped
+    if (endFrame <= startFrame) return endGain; // degenerate span guard (commit side validates too)
+    const double t = static_cast<double>(position - startFrame) / static_cast<double>(endFrame - startFrame);
+    return startGain + (endGain - startGain) * static_cast<float>(t);
 }
 
 int64_t OboeEngine::underrunCount() const {
@@ -333,12 +414,43 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
             }
             float *target = anySounding ? scratch : stereo;
             anySounding = true;
+            // Story 3.4: the OUTPUT-timeline position of this chunk's first frame. Envelopes are
+            // indexed against post-stretch audible positions - what is actually heard.
+            const int64_t chunkStartAudible =
+                mAudibleFramesConsumed[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
             const int32_t framesRead = mDecodeRingBuffers[static_cast<size_t>(deck)].tryRead(target, framesThisCallback);
+
+            // --- Story 3.4, Task 5: live SoundTouch time-stretch ---
+            // Identity-bypassed unless the control side opened mStretchActive (committed tempo
+            // genuinely non-unity): bit-exact pre-Story-3.4 path otherwise.
+            int32_t outFrames = framesRead;
+            if (mStretchActive[static_cast<size_t>(deck)].load(std::memory_order_acquire)) {
+                outFrames = stretchDeck(static_cast<int32_t>(deck), target, framesRead, framesThisCallback);
+            }
+
+            // --- Story 3.4, Task 5: real per-deck transition envelope (replaces applyGainPassthrough) ---
+            // Evaluated per output frame at that frame's own audible position, BEFORE the mixer
+            // sum - exactly where AD-21 places the envelope (on each deck's own signal). A
+            // revoked/absent envelope leaves samples untouched (identity gain).
+            if (mEnvelopeActive[static_cast<size_t>(deck)].load(std::memory_order_acquire) && outFrames > 0) {
+                const int64_t envStart = mEnvStartFrame[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const int64_t envEnd = mEnvEndFrame[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float g0 = mEnvStartGain[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float g1 = mEnvEndGain[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                int64_t position = chunkStartAudible;
+                for (int32_t i = 0; i < outFrames; ++i, ++position) {
+                    const float gain = envelopeGainAt(position, envStart, envEnd, g0, g1);
+                    target[static_cast<size_t>(i) * kChannels + 0] *= gain;
+                    target[static_cast<size_t>(i) * kChannels + 1] *= gain;
+                }
+            }
+
             // Story 2.13 (Prep D, AD-20): the ONLY place this deck's audible position advances -
-            // by framesRead (frames genuinely consumed), never framesThisCallback, so a
-            // partial/underrun read never claims audio that was not really there.
+            // Story 3.4 semantics shift: by OUT frames genuinely produced (post-stretch), never
+            // framesThisCallback or raw framesRead, so a partial/underrun read or a FIFO still
+            // priming never claims audio that was not really there.
             const int64_t audibleNow =
-                mAudibleFramesConsumed[static_cast<size_t>(deck)].fetch_add(framesRead, std::memory_order_relaxed) + framesRead;
+                mAudibleFramesConsumed[static_cast<size_t>(deck)].fetch_add(outFrames, std::memory_order_relaxed) + outFrames;
             // Story 3.2 (AD-20/AD-14): evaluate THIS deck's committed schedule segment right where
             // its audible position advanced - allocation-free, no locks, index math over the
             // precomputed target storage only. Skipped exactly where the existing skips are above
@@ -361,13 +473,15 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
                     mCompletedScheduleTargets[static_cast<size_t>(deck)].fetch_add(index - counted, std::memory_order_relaxed);
                 }
             }
-            if (framesRead < framesThisCallback) {
-                // Underrun policy (AD-13) for THIS deck: silence-fill the remainder, keep the
-                // clock advancing (below), count it off the hot path (a relaxed atomic increment
-                // is not a blocking call - a control-thread poller logs deltas instead, see
-                // OboeAudioEngine's underrun watcher).
-                std::fill(target + static_cast<size_t>(framesRead) * kChannels,
+            // Story 3.4: silence-fill discipline splits in two. A short RING read is a genuine
+            // underrun (counted below); a short STRETCHER receive is FIFO latency (~100 ms,
+            // AD-16) and must NOT count as starvation - both cases leave the tail zeroed so
+            // nothing stale leaks into the mix.
+            if (outFrames < framesThisCallback) {
+                std::fill(target + static_cast<size_t>(outFrames) * kChannels,
                           target + static_cast<size_t>(framesThisCallback) * kChannels, 0.0f);
+            }
+            if (framesRead < framesThisCallback) {
                 anyPartialRead = true;
             }
             if (target == scratch) {
@@ -397,7 +511,6 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
     }
 
     applyEqPassthrough(stereo, framesThisCallback);
-    applyGainPassthrough(stereo, framesThisCallback);
     writeToSink(out, stereo, framesThisCallback, channels, hasData);
     if (framesThisCallback < numFrames) {
         // Defensive tail-fill if Oboe ever requests more than our fixed

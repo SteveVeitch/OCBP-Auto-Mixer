@@ -1,0 +1,169 @@
+package com.ocbpautomixer.core.core.schedule
+
+import com.ocbpautomixer.core.analysis.BeatGrid
+import com.ocbpautomixer.core.audio.GainRamp
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+
+/**
+ * Story 3.4, Task 1: pure transition math — bar-aligned start selection over a [BeatGrid] +
+ * committed tempo (single-lane via [BarPhaseMath]), plus the two-space envelope pair.
+ *
+ * Hand-computable fixture (matching `BarPhaseMathTest`): interval 1000 @ tempo 1 -> bar = 4000.
+ */
+class TransitionPlannerTest {
+
+    @Test
+    fun `planTransition picks the first boundary a full bar ahead with an exact full-window fade`() {
+        val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
+        // now=5000 sits mid-bar [4000,8000): b0=8000 (only ~3000 ahead, less than one full bar),
+        // so the MIN_LEAD_BARS=1 constraint lands on the NEXT boundary, 12000.
+        val plan = TransitionPlanner.planTransition(
+            playingGrid = grid,
+            playingTempo = 1f,
+            playingAudibleNow = 5000L,
+            playingRemainingAudibleFrames = 10_000_000L,
+            mixWindowBars = 8,
+        )
+        assertEquals(12000L, plan?.startBoundaryFrame)
+        // Window = nextBarBoundaries anchored AT 12000, count=9: [12000..44000] -> 32000 frames
+        // (= 8 bars x 4000, derived by list arithmetic, never hand-multiplied).
+        assertEquals(GainRamp(startFrame = 12000L, endFrame = 44000L, startGain = 1f, endGain = 0f), plan?.outgoing)
+        assertEquals(GainRamp(startFrame = 0L, endFrame = 32000L, startGain = 0f, endGain = 1f), plan?.incoming)
+    }
+
+    @Test
+    fun `when even the lead-honoring boundary would overrun the coda the plan degrades to the earliest possible boundary`() {
+        val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
+        // Limit = 5000 + 37000 = 42000. Lead boundary 12000 + 32000 window = 44000 > limit;
+        // every later boundary ends even further out (fixed window length), so ALL fail and the
+        // planner degrades to the FIRST boundary >= audibleNow: 8000 (overrun disclosed upstream).
+        val plan = TransitionPlanner.planTransition(
+            playingGrid = grid,
+            playingTempo = 1f,
+            playingAudibleNow = 5000L,
+            playingRemainingAudibleFrames = 37_000L,
+            mixWindowBars = 8,
+        )
+        assertEquals(8000L, plan?.startBoundaryFrame)
+        assertEquals(GainRamp(startFrame = 8000L, endFrame = 40000L, startGain = 1f, endGain = 0f), plan?.outgoing)
+    }
+
+    @Test
+    fun `a boundary exactly on audibleNow counts as reachable for the degraded start`() {
+        val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
+        // now=8000 sits ON a bar edge; remaining=1 makes every fit impossible (limit 8001).
+        // Degraded start = the boundary we're standing on: 8000 itself.
+        val plan = TransitionPlanner.planTransition(
+            playingGrid = grid,
+            playingTempo = 1f,
+            playingAudibleNow = 8000L,
+            playingRemainingAudibleFrames = 1L,
+            mixWindowBars = 8,
+        )
+        assertEquals(8000L, plan?.startBoundaryFrame)
+        assertEquals(GainRamp(startFrame = 8000L, endFrame = 40000L, startGain = 1f, endGain = 0f), plan?.outgoing)
+    }
+
+    @Test
+    fun `the committed tempo scales both the start boundary and the window`() {
+        val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
+        // Effective beat interval at 1.04f = round(1000/1.04) = 962 -> bar = 3848.
+        // now=0 is exactly on the anchor boundary, so b0=0, b1=3848 -> lead start = 3848.
+        val plan = TransitionPlanner.planTransition(
+            playingGrid = grid,
+            playingTempo = 1.04f,
+            playingAudibleNow = 0L,
+            playingRemainingAudibleFrames = 10_000_000L,
+            mixWindowBars = 8,
+        )
+        assertEquals(3848L, plan?.startBoundaryFrame)
+        assertEquals(GainRamp(startFrame = 3848L, endFrame = 34632L, startGain = 1f, endGain = 0f), plan?.outgoing)
+        assertEquals(30784L, plan?.incoming?.endFrame)
+    }
+
+    @Test
+    fun `the two ramps live in different deck spaces by construction`() {
+        val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
+        val plan = TransitionPlanner.planTransition(
+            playingGrid = grid,
+            playingTempo = 1f,
+            playingAudibleNow = 5000L,
+            playingRemainingAudibleFrames = 10_000_000L,
+            mixWindowBars = 8,
+        )!!
+        // Outgoing: PLAYING deck's audible space, anchored at the shared start boundary.
+        assertEquals(12000L, plan.outgoing.startFrame)
+        assertEquals(plan.startBoundaryFrame, plan.outgoing.startFrame)
+        // Incoming: ITS OWN audible space, counted from 0 (it has not sounded yet).
+        assertEquals(0L, plan.incoming.startFrame)
+        assertEquals(plan.outgoing.endFrame - plan.outgoing.startFrame, plan.incoming.endFrame)
+        // Envelope shape: incoming low -> near parity; outgoing mirrored fade.
+        assertEquals(0f, plan.incoming.startGain)
+        assertEquals(1f, plan.incoming.endGain)
+        assertEquals(1f, plan.outgoing.startGain)
+        assertEquals(0f, plan.outgoing.endGain)
+    }
+
+    @Test
+    fun `fail-closed inputs yield null`() {
+        val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
+        assertNull(
+            TransitionPlanner.planTransition(
+                BeatGrid(startFrame = 0L, intervalFrames = 0L), 1f, 5000L, 10_000_000L, 8,
+            ),
+            "empty grid",
+        )
+        assertNull(
+            TransitionPlanner.planTransition(grid, 1f, 5000L, 0L, 8),
+            "zero runway",
+        )
+        assertNull(
+            TransitionPlanner.planTransition(grid, 1f, 5000L, -1L, 8),
+            "negative runway",
+        )
+        assertNull(
+            TransitionPlanner.planTransition(grid, 1f, 5000L, 10_000_000L, 0),
+            "zero mix window",
+        )
+        assertNull(
+            TransitionPlanner.planTransition(grid, 1f, 5000L, 10_000_000L, -3),
+            "negative mix window",
+        )
+        assertNull(
+            TransitionPlanner.planTransition(grid, Float.NaN, 5000L, 10_000_000L, 8),
+            "NaN tempo",
+        )
+        assertNull(
+            TransitionPlanner.planTransition(grid, 0f, 5000L, 10_000_000L, 8),
+            "zero tempo",
+        )
+    }
+
+    @Test
+    fun `gainAt interpolates linearly holds after the end and is identity before the start`() {
+        val fadeIn = GainRamp(startFrame = 100L, endFrame = 300L, startGain = 0f, endGain = 1f)
+        assertEquals(1f, fadeIn.gainAt(99L), "before the ramp: untouched")
+        assertEquals(0f, fadeIn.gainAt(100L), "ramp head")
+        assertEquals(0.5f, fadeIn.gainAt(200L), "midpoint")
+        assertEquals(1f, fadeIn.gainAt(300L), "ramp tail")
+        assertEquals(1f, fadeIn.gainAt(999L), "after the end: HOLD endGain")
+
+        val fadeOut = GainRamp(startFrame = 100L, endFrame = 300L, startGain = 1f, endGain = 0f)
+        assertEquals(1f, fadeOut.gainAt(99L))
+        assertEquals(0.25f, fadeOut.gainAt(250L))
+        assertEquals(0f, fadeOut.gainAt(300L))
+        assertEquals(0f, fadeOut.gainAt(999L), "an outgoing deck stays silent until stopped")
+    }
+
+    @Test
+    fun `GainRamp construction guards fail closed`() {
+        assertFailsWith<IllegalArgumentException> { GainRamp(100L, 100L, 0f, 1f) }
+        assertFailsWith<IllegalArgumentException> { GainRamp(200L, 100L, 0f, 1f) }
+        assertFailsWith<IllegalArgumentException> { GainRamp(100L, 300L, Float.NaN, 1f) }
+        assertFailsWith<IllegalArgumentException> { GainRamp(100L, 300L, 0f, 1.5f) }
+        assertFailsWith<IllegalArgumentException> { GainRamp(100L, 300L, -0.1f, 1f) }
+    }
+}

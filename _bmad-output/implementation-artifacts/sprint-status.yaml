@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-08-22 (3-4 ready-for-dev)
+last_updated: 2026-08-25 (3-4 done)
 project: OCBP Auto Mixer
 project_key: NOKEY
 tracking_system: file-system
@@ -88,7 +88,7 @@ development_status:
   3-1-harmonic-bpm-picker: done
   3-2-beat-grid-bar-phase-scheduling: done
   3-3-mixplan-commit-gating-survival: done
-  3-4-transition-scheduling-volume-envelope: ready-for-dev
+  3-4-transition-scheduling-volume-envelope: done
   3-5-continuous-auto-dj-loop: backlog
   3-6-override-support-skip-the-pick-or-force-a-track: backlog
   3-7-versioned-mixerstate-mixplan-serialization-contract: backlog

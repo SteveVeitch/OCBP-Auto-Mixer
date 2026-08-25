@@ -15,4 +15,11 @@ data class MixerState(
     val decks: Map<DeckId, DeckState> = DeckId.entries.associateWith { DeckState(id = it) },
     val crossfader: Float = 0.5f,
     val masterVolume: Float = 1.0f,
+    /**
+     * FR-3.5: the mix window for UPCOMING transitions (Story 3.4) — global user preference,
+     * defaulting to [Command.DEFAULT_MIX_WINDOW_BARS] (8 bars, ~10–12s at 174 BPM). Transition
+     * envelopes are computed at arm time from this value, so changing it applies to future
+     * transitions only, never retroactively.
+     */
+    val mixWindowBars: Int = Command.DEFAULT_MIX_WINDOW_BARS,
 )

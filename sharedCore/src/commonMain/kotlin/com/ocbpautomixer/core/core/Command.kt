@@ -119,10 +119,12 @@ sealed interface Command {
      * bumped value; they never disagree." Clears `ControlId.TEMPO`'s automation-engaged flag
      * (AD-4).
      *
-     * **Scope boundary (identical to `DeckEqChanged`, Story 2.7):** `isUserInitiated = false` has
-     * **no production caller this story** — it exists solely so [MixerReducerTest] can prove the
-     * pipeline's AC-2 bidirectional contract with a synthetic "automation wrote a value" dispatch.
-     * Do not wire any UI control to dispatch this with `isUserInitiated = false`.
+     * **Production callers:** `isUserInitiated = true` flows through `MixerController.onTempoChanged`
+     * (slider + speed-bump). `isUserInitiated = false` is Story 3.4 Task 6's first real automation
+     * write: `requestMixCycle`'s commit-time BPM auto-lock (`playing/chosen`, reducer-coerced into
+     * [TEMPO_MIN]/[TEMPO_MAX]) — it engages the TEMPO flag and starts NO resume timer (AD-4's 3 s
+     * hand-back belongs to user-touched controls; an auto-locked deck stays automation-held until
+     * the user touches the slider or bump).
      */
     data class DeckTempoChanged(val deckId: DeckId, val value: Float, val isUserInitiated: Boolean) : Command
 
@@ -160,6 +162,17 @@ sealed interface Command {
      */
     data class CrossfaderChanged(val value: Float) : Command
 
+    /**
+     * Sets [MixerState.mixWindowBars] (Story 3.4, FR-3.5). The third global (deck-less) command,
+     * alongside [MasterVolumeChanged]/[CrossfaderChanged] — same "always user, no automation
+     * variant, never will be" shape. The mix window is a user PREFERENCE about future transitions,
+     * not a control automation ever writes (AD-21 adjacency: envelopes are computed at arm time
+     * from whatever the setting is then, so the change applies to FUTURE transitions only, never
+     * retroactively). Out-of-set values are snapped to the nearest entry of
+     * [ALLOWED_MIX_WINDOW_BARS] by the reducer (defensive; the UI only ever offers allowed values).
+     */
+    data class MixWindowChanged(val bars: Int) : Command
+
     companion object {
         /** FR-3.3's ±8% DJ-standard BPM tolerance — the real, reducer-enforced tempo range (Story 2.8; promoted from `DeckColumn`'s Story 2.6 display-only constants). */
         const val TEMPO_MIN = 0.92f
@@ -193,5 +206,39 @@ sealed interface Command {
          * would crash the app on Android).
          */
         const val MIX_CYCLE_FAILED_MESSAGE = "Something went wrong starting the next track."
+
+        /**
+         * Story 3.4 Task 6: surfaced on the freed deck when a mix cycle commits but the PLAYING
+         * deck has no beat grid to plan a transition against — the candidate plays immediately
+         * instead of being held for a boundary-aligned start (AD-8's honest-degradation path).
+         */
+        const val MIX_CYCLE_NO_GRID_MESSAGE = "Playing now - no beat grid for the current track yet."
+
+        /**
+         * Story 3.4 Task 6: surfaced when a transition could not be planned even with a grid in
+         * hand (planner fail-closed — e.g. no synced runway) — same immediate-play degradation as
+         * [MIX_CYCLE_NO_GRID_MESSAGE], different disclosed reason.
+         */
+        const val MIX_CYCLE_NO_EXIT_MESSAGE = "Playing now - no clean exit point in this track."
+
+        /** FR-3.5: the default mix window — 8 bars (~10–12s at 174 BPM). The single source. */
+        const val DEFAULT_MIX_WINDOW_BARS = 8
+
+        /**
+         * FR-3.5 / UX-DR15: the coarse mix-window set the UI offers ("siblings for other lengths").
+         * Architecture's Deferred table excludes fine tuning beyond the default, so this stays a
+         * small named set — the reducer snaps anything else to the nearest entry.
+         */
+        val ALLOWED_MIX_WINDOW_BARS = listOf(4, 8, 16)
+
+        /** Nearest entry of [ALLOWED_MIX_WINDOW_BARS] to [bars] — the reducer's snap rule, shared with tests/UI. */
+        fun nearestAllowedMixWindow(bars: Int): Int =
+            ALLOWED_MIX_WINDOW_BARS.minByOrNull { kotlin.math.abs(it - bars) } ?: DEFAULT_MIX_WINDOW_BARS
+
+        /**
+         * Story 3.4 (UX-DR25): the "next track" microcopy ahead of a transition — driver-safe DJ
+         * language, period-terminated, no exclamation.
+         */
+        fun nextTrackInMessage(bars: Int): String = "Next track in $bars bars."
     }
 }

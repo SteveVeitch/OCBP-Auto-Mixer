@@ -64,7 +64,9 @@ sealed interface MixCycleOutcome {
  *
  * Commit semantics (the story's definition): "commit" means driving the same load mechanics
  * `MixerController.onTrackTap` uses — clear → bounded `Deck.load` → use → unpause → play — so a
- * committed candidate behaves identically to a user-loaded one. A load timeout/failure
+ * committed candidate behaves identically to a user-loaded one. Since Story 3.4 Task 6 the final
+ * unpause → play pair is conditional ([runCycle]'s `autoplay = false` arms the candidate instead,
+ * leaving deferred playback start to the controller's boundary-aligned scheduler). A load timeout/failure
  * (`Deck.lastError` set) is candidate failure, never a hang: the engine falls through to the
  * next ranked candidate per AD-7's stepwise softening and records the failure as
  * `CandidateRecord.attemptFailed` in the cycle's plan (AD-6 replayability).
@@ -121,6 +123,12 @@ class MixCycleEngine(
      *   the picker; passed for plan recording), or null when nothing plays yet.
      * @param playingBpm the reference BPM from `DeckState.bpm` (never re-derived here), or null
      *   when unresolved — the picker then ranks everything last-resort in library order.
+     * @param autoplay Story 3.4 Task 6: when `true` (the historical default) the commit sequence
+     *   ends with unpause → play, exactly as Stories 3.3 did. When `false` the sequence STOPS
+     *   after clear → load → use — the candidate sits loaded-but-stopped ("armed") and the
+     *   CALLER owns deferred playback start (`MixerController`'s boundary-aligned start).
+     *   Everything else about the commit is unchanged: plan recorded, no-repeat marked, outcome
+     *   is [MixCycleOutcome.Committed].
      */
     suspend fun runCycle(
         sessionId: String,
@@ -129,6 +137,7 @@ class MixCycleEngine(
         freedDeckId: DeckId,
         playingTrackId: Long?,
         playingBpm: Float?,
+        autoplay: Boolean = true,
         onEvent: (MixCycleEvent) -> Unit,
     ): MixCycleOutcome {
         val freedDeck = decks[freedDeckId] ?: return MixCycleOutcome.Refused
@@ -179,8 +188,10 @@ class MixCycleEngine(
                 continue
             }
             audioEnginePort.useDecodedTrackSource(freedDeckId)
-            audioEnginePort.setDecodedSourcePaused(freedDeckId, false)
-            freedDeck.play()
+            if (autoplay) {
+                audioEnginePort.setDecodedSourcePaused(freedDeckId, false)
+                freedDeck.play()
+            }
 
             val commitFrame = audioEnginePort.currentFrame()
             noRepeatPoolRepository.markPlayed(trackId = candidate.track.id, frame = commitFrame, sessionId = sessionId)

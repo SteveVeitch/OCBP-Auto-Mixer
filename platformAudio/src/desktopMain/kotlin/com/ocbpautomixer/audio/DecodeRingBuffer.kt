@@ -44,15 +44,22 @@ class DecodeRingBuffer(capacityFrames: Int, private val channels: Int = 2) {
     }
 
     /** Consumer side (real-time writer thread). Returns the number of frames actually read - less than [count] means underrun; caller must silence-fill the remainder (AD-13). */
-    fun tryRead(out: FloatArray, count: Int): Int {
+    fun tryRead(out: FloatArray, count: Int): Int = tryRead(out, 0, count)
+
+    /** Offset variant: writes frames starting at [offsetFrames] in [out] (Story 3.4 review: lets a
+     *  caller prepend already-produced frames - e.g. a stranded stretch backlog - before the fresh
+     *  ring read inside one chunk). Same lock-free discipline as [tryRead]. */
+    fun tryRead(out: FloatArray, offsetFrames: Int, count: Int): Int {
         val readable = minOf(count, availableToRead())
         if (readable <= 0) return 0
         var r = readIndex.get()
+        var o = offsetFrames
         for (i in 0 until readable) {
             for (c in 0 until channels) {
-                out[i * channels + c] = buffer[r * channels + c]
+                out[o * channels + c] = buffer[r * channels + c]
             }
             r = (r + 1) % capacity
+            o++
         }
         readIndex.set(r)
         return readable

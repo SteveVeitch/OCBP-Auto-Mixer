@@ -69,6 +69,21 @@ class OboeAudioEngine : AudioEnginePort {
                 nativeSetDeckSchedule(deckId.deckIndex(), deckSchedule.baseCompletedTargets, deckSchedule.barTargetFrames)
             }
         }
+        // Story 3.4, Task 5: push each deck's committed tempo + envelope across JNI - a
+        // control-thread crossing, never per-callback. Absent entries revoke (tempo 0 closes the
+        // stretch gate = identity playback; envelope cleared = identity gain), mirroring the
+        // schedule push loop above.
+        for (deckId in DeckId.entries) {
+            val deckIndex = deckId.deckIndex()
+            val tempo = snapshot.tempos[deckId]
+            nativeSetDeckTempo(deckIndex, tempo ?: 0f)
+            val ramp = snapshot.envelopes[deckId]
+            if (ramp == null) {
+                nativeClearDeckEnvelope(deckIndex)
+            } else {
+                nativeSetDeckEnvelope(deckIndex, ramp.startFrame, ramp.endFrame, ramp.startGain, ramp.endGain)
+            }
+        }
     }
 
     override fun currentFrame(): Long = nativeGetFrameCount()
@@ -123,6 +138,9 @@ class OboeAudioEngine : AudioEnginePort {
     private external fun nativeGetAudiblePositionFrames(deckIndex: Int): Long
     private external fun nativeSetDeckSchedule(deckIndex: Int, baseCompletedTargets: Int, targets: LongArray)
     private external fun nativeGetCompletedScheduleTargets(deckIndex: Int): Int
+    private external fun nativeSetDeckTempo(deckIndex: Int, tempo: Float)
+    private external fun nativeSetDeckEnvelope(deckIndex: Int, startFrame: Long, endFrame: Long, startGain: Float, endGain: Float)
+    private external fun nativeClearDeckEnvelope(deckIndex: Int)
     private external fun nativeGetSampleRate(): Int
     private external fun nativeGetFramesPerBurst(): Int
     private external fun nativeIsUsingLowLatencyPath(): Boolean

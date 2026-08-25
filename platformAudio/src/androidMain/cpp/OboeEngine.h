@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <oboe/Oboe.h>
+#include <SoundTouch.h>
 
 namespace ocbp {
 
@@ -113,6 +114,23 @@ public:
     // kMaxScheduleTargets) into the deck's fixed storage, then release-stores base-then-size so
     // the real-time side only ever evaluates a fully-written array.
     void setDeckSchedule(int32_t deckIndex, int32_t baseCompletedTargets, const int64_t *targets, int32_t count);
+
+    // --- Story 3.4, Task 5: per-deck SoundTouch tempo + transition envelope (control-thread
+    // setters following the exact setDeckSchedule gate-store pattern; both are pushed from
+    // OboeAudioEngine.publish, never called per-callback). ---
+
+    // Commits [tempo] for [deckIndex]. A zero/negative or ~unity tempo (|t-1| < 1e-3) closes the
+    // stretch gate - identity playback, processor untouched. Otherwise opens it; onAudioReady
+    // applies setTempo lazily and routes ring reads through the processor.
+    void setDeckTempo(int32_t deckIndex, float tempo);
+    // Commits one deck's linear gain ramp (desktop GainRamp parity: before startFrame = identity,
+    // past endFrame = hold endGain). Gains clamped to [0,1]; payload stored before the release-
+    // store gate so an active==true observer sees consistent values.
+    void setDeckEnvelope(int32_t deckIndex, int64_t startFrame, int64_t endFrame, float startGain, float endGain);
+    // Revokes [deckIndex]'s envelope (identity gain again). Absent-map-entry revocation from
+    // publish() lands here.
+    void clearDeckEnvelope(int32_t deckIndex);
+
     int32_t sampleRate() const;
     int32_t framesPerBurst() const;
     bool isUsingLowLatencyPath() const;
@@ -161,6 +179,41 @@ private:
     std::array<std::atomic<int32_t>, kMaxDecks> mScheduleBase{};
     std::array<std::atomic<int32_t>, kMaxDecks> mScheduleSize{};
     std::array<std::atomic<int32_t>, kMaxDecks> mCompletedScheduleTargets{};
+
+    // --- Story 3.4, Task 5: per-deck SoundTouch time-stretch + transition envelope ---
+    //
+    // Same gate-store discipline as the schedule storage above: control-thread writers fill the
+    // payload then release-store a gate; onAudioReady acquire-loads the gate and relaxed-loads
+    // the payload. The accepted one-callback TOCTOU shape documented for mScheduleTargets applies
+    // identically here (a torn read self-corrects on the next callback/publish).
+    static constexpr float kIdentityTempoEpsilon = 1e-3f;
+    // One processor per deck, constructed at engine init (48 kHz stereo - matches the stream
+    // contract; AD-16's ~100 ms processing latency is internal FIFO, never musical-timing math).
+    std::array<soundtouch::SoundTouch, kMaxDecks> mSoundTouch{};
+    // Committed tempo per deck (0 = none/revoked); mStretchActive gates callback-side processing.
+    std::array<std::atomic<float>, kMaxDecks> mDeckTempo{};
+    std::array<std::atomic<int32_t>, kMaxDecks> mStretchActive{};
+    // Last tempo actually applied via setTempo (NaN sentinel = reapply on next engagement).
+    // Touched by the RT thread in stretchDeck and by control-thread resets AFTER the deck's
+    // using-flag cleared (same one-callback window as above).
+    std::array<std::atomic<float>, kMaxDecks> mAppliedTempo{};
+    // Envelope fixed storage + gate.
+    std::array<std::atomic<int32_t>, kMaxDecks> mEnvelopeActive{};
+    std::array<std::atomic<int64_t>, kMaxDecks> mEnvStartFrame{};
+    std::array<std::atomic<int64_t>, kMaxDecks> mEnvEndFrame{};
+    std::array<std::atomic<float>, kMaxDecks> mEnvStartGain{};
+    std::array<std::atomic<float>, kMaxDecks> mEnvEndGain{};
+
+    /** Story 3.4: empties the deck's SoundTouch FIFOs and forces a fresh setTempo on next
+     *  engagement. Callers clear the deck's using-flag FIRST (one-callback TOCTOU, disclosed). */
+    void resetDeckStretcher(int32_t deckIndex);
+    /** Story 3.4: routes one chunk through the deck's processor; returns OUTPUT frames written
+     *  to [target] (<= maxFrames). A short receive is FIFO latency, not starvation. */
+    int32_t stretchDeck(int32_t deckIndex, float *target, int32_t framesIn, int32_t maxFrames);
+    /** Story 3.4: desktop GainRamp.gainAt parity (identity before startFrame, linear between,
+     *  hold endGain past endFrame; degenerate span falls back to endGain). Static + pure so the
+     *  callback does pure index math only (AD-14). */
+    static float envelopeGainAt(int64_t position, int64_t startFrame, int64_t endFrame, float startGain, float endGain);
 };
 
 } // namespace ocbp

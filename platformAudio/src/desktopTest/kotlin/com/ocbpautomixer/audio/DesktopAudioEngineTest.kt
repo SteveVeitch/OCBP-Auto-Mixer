@@ -1,6 +1,7 @@
 package com.ocbpautomixer.audio
 
 import com.ocbpautomixer.core.audio.DeckSchedule
+import com.ocbpautomixer.core.audio.GainRamp
 import com.ocbpautomixer.core.audio.MixSchedule
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.DeckId
@@ -372,5 +373,321 @@ class DesktopAudioEngineTest {
         assertEquals(2, engine.completedScheduleTargets(DeckId.DECK_1))
         assertTrue(engine.mixDeckChunk(out, 4)) // audible 16 - crosses 15
         assertEquals(3, engine.completedScheduleTargets(DeckId.DECK_1), "no skip: the new window's later target still closes")
+    }
+
+    // --- Story 3.4, Task 4: live SoundTouch wiring + per-deck gain envelope ---
+
+    /**
+     * Deterministic SoundTouch fake: emits `floor(cumulativeInput * outputRatio)` total frames
+     * across calls (fractional carry accumulates), copying input samples through unchanged so
+     * tests assert FRAME-COUNT behavior (advancement ratios), never content. Can be told to emit
+     * nothing (FIFO-priming simulation) and records close() for lifecycle assertions.
+     */
+    private class FakeSoundTouchPort(var outputRatio: Double = 1.0) : SoundTouchPort {
+        var appliedTempo: Float = Float.NaN
+            private set
+        var closed = false
+            private set
+        var emitEnabled = true
+        private var carry = 0.0
+
+        override fun setTempo(tempo: Float) {
+            appliedTempo = tempo
+        }
+
+        override fun setPitch(pitch: Float) {}
+
+        override fun process(input: FloatArray, inputFrames: Int, output: FloatArray, outputFrames: Int): Int {
+            if (!emitEnabled) return 0
+            carry += inputFrames * outputRatio
+            val emit = minOf(kotlin.math.floor(carry).toInt(), outputFrames)
+            carry -= emit
+            for (i in 0 until emit * 2) output[i] = input[i]
+            return emit
+        }
+
+        override fun close() {
+            closed = true
+        }
+    }
+
+    private fun engineWithFake(fake: FakeSoundTouchPort): DesktopAudioEngine =
+        DesktopAudioEngine(soundTouchFactory = { fake })
+
+    @Test
+    fun `identity or absent tempo bypasses the stretcher entirely - advancement stays exactly 1-to-1`() {
+        val fake = FakeSoundTouchPort()
+        val engine = engineWithFake(fake)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushFrames(engine, DeckId.DECK_1, 16)
+
+        val out = FloatArray(4)
+        assertTrue(engine.mixDeckChunk(out, 2))
+        assertTrue(engine.mixDeckChunk(out, 2))
+
+        assertEquals(4L, engine.audiblePositionFrames(DeckId.DECK_1), "no tempo committed: identity bypass")
+        assertEquals(Float.NaN, fake.appliedTempo, "the factory-provided port must never be created or touched")
+
+        engine.clearDecodedTrackSource(DeckId.DECK_1)
+        assertEquals(Float.NaN, fake.appliedTempo, "clear must not spin up a processor retroactively")
+        assertEquals(0L, engine.audiblePositionFrames(DeckId.DECK_1), "clear resets the bypassed deck like any other")
+    }
+
+    @Test
+    fun `a committed non-identity tempo engages the stretcher - demand-fed chunks sustain full output indefinitely`() {
+        val fake = FakeSoundTouchPort(outputRatio = 0.5) // tempo 2.0 consumes input twice as fast as it produces
+        val engine = engineWithFake(fake)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 2f)))
+        pushFrames(engine, DeckId.DECK_1, 4800)
+
+        // Review regression proof: the old feed-once-per-chunk math could not sustain even ~2s
+        // of sub-unity output. The demand loop feeds input scaled by the OUTPUT still owed, so
+        // every chunk is fully produced for as long as the decode-ahead ring holds audio.
+        repeat(100) { assertTrue(engine.mixDeckChunk(FloatArray(16), 8)) }
+
+        assertEquals(800L, engine.audiblePositionFrames(DeckId.DECK_1), "every chunk fully produced - 100 x 8 output frames")
+        assertEquals(2f, fake.appliedTempo, "the committed snapshot tempo must reach setTempo")
+        assertEquals(0L, engine.underrunCount(), "the ring kept up throughout; no starvation")
+        assertTrue(
+            engine.stretchBacklogFramesForTest(DeckId.DECK_1) <= 128,
+            "backlog stays bounded at steady state instead of growing monotonically",
+        )
+    }
+
+    @Test
+    fun `a committed tempo inside the identity epsilon bypasses the stretcher`() {
+        val fake = FakeSoundTouchPort(outputRatio = 1.0)
+        val engine = engineWithFake(fake)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 0.9995f))) // |delta| < 1e-3
+        pushFrames(engine, DeckId.DECK_1, 16)
+
+        engine.mixDeckChunk(FloatArray(4), 2)
+
+        assertEquals(Float.NaN, fake.appliedTempo, "a ~unity tempo must not spin up a native processor")
+        assertEquals(2L, engine.audiblePositionFrames(DeckId.DECK_1), "bypass keeps exact 1:1 advancement")
+    }
+
+    @Test
+    fun `a stretcher that returns nothing yet (FIFO priming) is silence - no underrun and a frozen position`() {
+        val fake = FakeSoundTouchPort(outputRatio = 1.0).apply { emitEnabled = false }
+        val engine = engineWithFake(fake)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        // Decode-ahead keeps supplying input while the FIFO primes; a deep ring means the
+        // demand loop always finds input and never confuses priming with starvation.
+        pushFrames(engine, DeckId.DECK_1, 4800)
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 1.05f)))
+
+        val out = FloatArray(4)
+        assertTrue(engine.mixDeckChunk(out, 2))
+        assertEquals(listOf(0f, 0f, 0f, 0f), out.toList(), "no stretcher output yet: genuine silence")
+        assertEquals(0L, engine.underrunCount(), "the demand loop kept finding INPUT - an empty OUTPUT is FIFO latency, not starvation")
+        assertEquals(0L, engine.audiblePositionFrames(DeckId.DECK_1), "no output frames means no position advance")
+
+        fake.emitEnabled = true
+        assertTrue(engine.mixDeckChunk(out, 2))
+        assertEquals(2L, engine.audiblePositionFrames(DeckId.DECK_1), "output flows once primed")
+    }
+
+    @Test
+    fun `clearDecodedTrackSource closes and resets the deck's stretcher`() {
+        val fake = FakeSoundTouchPort(outputRatio = 1.0)
+        val engine = engineWithFake(fake)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushFrames(engine, DeckId.DECK_1, 16)
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 1.05f)))
+        engine.mixDeckChunk(FloatArray(4), 2)
+
+        engine.clearDecodedTrackSource(DeckId.DECK_1)
+
+        assertTrue(fake.closed, "clear must release the native-backed port")
+        assertEquals(0L, engine.audiblePositionFrames(DeckId.DECK_1))
+    }
+
+    @Test
+    fun `an envelope scales only its own deck before the sum`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        engine.useDecodedTrackSource(DeckId.DECK_2)
+        pushStereo(engine, DeckId.DECK_1, 0.5f, 0.5f, 0.5f, 0.5f)
+        pushStereo(engine, DeckId.DECK_2, 0.2f, 0.2f, 0.2f, 0.2f)
+        // Ramp over positions [0..4): frame 0 -> 0.0, frame 1 -> 0.25.
+        engine.publish(
+            RenderSnapshot(envelopes = mapOf(DeckId.DECK_1 to GainRamp(startFrame = 0L, endFrame = 4L, startGain = 0f, endGain = 1f))),
+        )
+
+        val out = FloatArray(4)
+        assertTrue(engine.mixDeckChunk(out, 2))
+        assertEquals(
+            listOf(0.2f, 0.2f, 0.2f + 0.5f * 0.25f, 0.2f + 0.5f * 0.25f),
+            out.toList(),
+            "deck 1 is attenuated by the ramp evaluated at each frame's own audible position; deck 2 is untouched",
+        )
+    }
+
+    @Test
+    fun `an envelope holds its endGain after the ramp end and is identity before the start`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushStereo(engine, DeckId.DECK_1, 0.4f, 0.4f, 0.4f, 0.4f, 0.4f, 0.4f)
+        // Fade OUT over [1..3): gain holds startGain at startFrame, falls linearly to endGain
+        // just before endFrame, and holds endGain from endFrame onward:
+        // pos<1 -> identity (no attenuation), pos1 -> 1f, pos2 -> 0.5f, pos>=3 -> 0f held.
+        // pos1 -> 1f (t=0), pos2 -> 0.5f (t=0.5), pos>=3 -> 0f held.
+        engine.publish(
+            RenderSnapshot(envelopes = mapOf(DeckId.DECK_1 to GainRamp(startFrame = 1L, endFrame = 3L, startGain = 1f, endGain = 0f))),
+        )
+
+        val out = FloatArray(6)
+        assertTrue(engine.mixDeckChunk(out, 3))
+        assertEquals(
+            listOf(0.4f, 0.4f, 0.4f * 1f, 0.4f * 1f, 0.4f * 0.5f, 0.4f * 0.5f),
+            out.toList(),
+            "before start: identity (both channels of frame 0); ramp start: full gain; mid-ramp: linear",
+        )
+        assertTrue(engine.mixDeckChunk(out, 3))
+        assertEquals(
+            listOf(0f, 0f, 0f, 0f, 0f, 0f),
+            out.toList(),
+            "past the end: HOLD endGain - the outgoing deck stays silent until stopped",
+        )
+    }
+
+    @Test
+    fun `an absent envelope entry leaves the deck at identity gain`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushStereo(engine, DeckId.DECK_1, 0.7f, 0.7f)
+        engine.publish(
+            RenderSnapshot(envelopes = mapOf(DeckId.DECK_2 to GainRamp(startFrame = 0L, endFrame = 4L, startGain = 0f, endGain = 1f))),
+        )
+
+        val out = FloatArray(2)
+        assertTrue(engine.mixDeckChunk(out, 1))
+        assertEquals(listOf(0.7f, 0.7f), out.toList())
+    }
+
+    @Test
+    fun `envelope evaluation rides the post-stretch output timeline`() {
+        val fake = FakeSoundTouchPort(outputRatio = 0.5)
+        val engine = engineWithFake(fake)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushFrames(engine, DeckId.DECK_1, 32)
+        engine.publish(
+            RenderSnapshot(
+                tempos = mapOf(DeckId.DECK_1 to 2f),
+                envelopes = mapOf(DeckId.DECK_1 to GainRamp(startFrame = 0L, endFrame = 4L, startGain = 0f, endGain = 1f)),
+            ),
+        )
+
+        // The demand loop emits a burst of post-stretch frames on the first stretch chunk
+        // (tempo 2 consumes input twice as fast as it produces): outputs land at positions
+        // 0..15, and each later chunk drains the next two from the backlog - so the envelope
+        // keeps counting OUTPUT frames across both freshly-produced and backlog-fed chunks.
+        val out1 = FloatArray(4)
+        assertTrue(engine.mixDeckChunk(out1, 2))
+        assertEquals(
+            listOf(0f, 0f, 0.25f * 0.1f, 0.25f * 0.1f),
+            out1.toList(),
+            "positions 0 (gain 0) and 1 (gain 1/4) in one burst-fed chunk",
+        )
+        val out2 = FloatArray(4)
+        assertTrue(engine.mixDeckChunk(out2, 2))
+        assertEquals(
+            listOf(0.5f * 0.1f, 0.5f * 0.1f, 0.75f * 0.1f, 0.75f * 0.1f),
+            out2.toList(),
+            "backlog-drained frames sit at positions 2 and 3 - the envelope counts OUTPUT frames",
+        )
+        val out3 = FloatArray(4)
+        assertTrue(engine.mixDeckChunk(out3, 2))
+        assertEquals(
+            listOf(0.1f, 0.1f, 0.1f, 0.1f),
+            out3.toList(),
+            "positions 4+ hold the end gain: stretch consumption and envelope position advance together",
+        )
+    }
+
+    // --- Story 3.4 review fixes: stretcher lifecycle + two-deck independence ---
+
+    @Test
+    fun `two decks stretch independently - one deck's tempo and backlog never leak into the other`() {
+        val fake1 = FakeSoundTouchPort(outputRatio = 0.5) // deck 1: tempo 2.0 (super-unity)
+        val fake2 = FakeSoundTouchPort(outputRatio = 2.0) // deck 2: tempo 0.5 (sub-unity)
+        var next = 0
+        val fakes = arrayOf(fake1, fake2)
+        val engine = DesktopAudioEngine(soundTouchFactory = { fakes[next++] })
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        engine.useDecodedTrackSource(DeckId.DECK_2)
+        engine.publish(
+            RenderSnapshot(
+                tempos = mapOf(DeckId.DECK_1 to 2f, DeckId.DECK_2 to 0.5f),
+            ),
+        )
+        pushFrames(engine, DeckId.DECK_1, 4800)
+        pushFrames(engine, DeckId.DECK_2, 4800)
+
+        repeat(50) { assertTrue(engine.mixDeckChunk(FloatArray(16), 8)) }
+
+        assertEquals(400L, engine.audiblePositionFrames(DeckId.DECK_1), "deck 1 sustains full chunks at tempo 2.0")
+        assertEquals(400L, engine.audiblePositionFrames(DeckId.DECK_2), "deck 2 sustains full chunks at tempo 0.5")
+        assertEquals(2f, fake1.appliedTempo, "deck 1 received its own committed tempo")
+        assertEquals(0.5f, fake2.appliedTempo, "deck 2 received its own committed tempo - no cross-deck leak")
+        assertTrue(engine.stretchBacklogFramesForTest(DeckId.DECK_1) <= 128, "deck 1's backlog is bounded")
+        assertTrue(engine.stretchBacklogFramesForTest(DeckId.DECK_2) <= 128, "deck 2's backlog is bounded")
+    }
+
+    @Test
+    fun `crossing back to identity flushes the stranded stretch backlog first instead of replaying stale audio`() {
+        val fake = FakeSoundTouchPort(outputRatio = 1.0)
+        val engine = engineWithFake(fake)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushFrames(engine, DeckId.DECK_1, 512)
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 1.05f)))
+        // One small chunk demand-feeds ~51 inputs but drains only 2 outputs -> surplus queues up.
+        assertTrue(engine.mixDeckChunk(FloatArray(4), 2))
+        assertEquals(49, engine.stretchBacklogFramesForTest(DeckId.DECK_1), "surplus production waits in the backlog")
+
+        // The committed tempo returns to identity: the very next chunk must FIRST drain the
+        // stranded backlog (FIFO order), then top up from the ring - nothing replayed later,
+        // nothing dropped.
+        engine.publish(RenderSnapshot())
+        val out = FloatArray(4)
+        assertTrue(engine.mixDeckChunk(out, 2))
+        assertEquals(4L, engine.audiblePositionFrames(DeckId.DECK_1))
+        assertEquals(listOf(0.1f, 0.1f, 0.1f, 0.1f), out.toList(), "backlog audio flows through as ordinary output")
+        assertTrue(engine.mixDeckChunk(out, 2))
+        assertEquals(6L, engine.audiblePositionFrames(DeckId.DECK_1))
+        assertEquals(45, engine.stretchBacklogFramesForTest(DeckId.DECK_1), "the leftover backlog keeps draining 2-per-chunk")
+
+        // And an explicit clear wipes whatever remains - it can never leak into a future load.
+        engine.clearDecodedTrackSource(DeckId.DECK_1)
+        assertEquals(0, engine.stretchBacklogFramesForTest(DeckId.DECK_1))
+        assertTrue(fake.closed, "clear retires the port immediately while the engine is stopped")
+    }
+
+    @Test
+    fun `a full engine start retires every deck's stretcher before any writer thread exists`() {
+        val fake1 = FakeSoundTouchPort()
+        val fake2 = FakeSoundTouchPort()
+        var next = 0
+        val fakes = arrayOf(fake1, fake2)
+        val engine = DesktopAudioEngine(soundTouchFactory = { fakes[next++] })
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        engine.useDecodedTrackSource(DeckId.DECK_2)
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 1.04f, DeckId.DECK_2 to 0.97f)))
+        assertEquals(2, next, "publish pre-built both ports on the control thread")
+
+        // A restarted engine must release both native-backed processors synchronously - never
+        // hand stale handles to a new writer thread. On a device-less machine line-open fails;
+        // the reset discipline under test runs BEFORE that point, so the assertion still holds.
+        try {
+            engine.start()
+        } catch (_: Throwable) {
+            // No audio device here: the reset discipline already executed.
+        }
+        assertTrue(fake1.closed && fake2.closed, "start() must retire every deck's stretcher up front")
+
+        engine.stop() // safe even after a failed start; must not double-close or throw
     }
 }

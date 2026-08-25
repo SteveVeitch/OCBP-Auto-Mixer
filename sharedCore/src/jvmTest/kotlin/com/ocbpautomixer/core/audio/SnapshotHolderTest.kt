@@ -76,6 +76,30 @@ class SnapshotHolderTest {
     }
 
     @Test
+    fun `a snapshot carrying tempos and envelopes round-trips through publish and current`() {
+        // Story 3.4, Task 3: same proof shape as the schedule test - the holder needs no code
+        // change; this proves the lock-free channel carries the new payloads intact and that
+        // absent entries default to empty maps (identity semantics).
+        val holder = SnapshotHolder()
+        assertTrue(RenderSnapshot().tempos.isEmpty(), "default tempos must be empty (identity)")
+        assertTrue(RenderSnapshot().envelopes.isEmpty(), "default envelopes must be empty (identity)")
+
+        val outgoingRamp = GainRamp(startFrame = 1_000L, endFrame = 33_000L, startGain = 1f, endGain = 0f)
+        val incomingRamp = GainRamp(startFrame = 0L, endFrame = 32_000L, startGain = 0f, endGain = 1f)
+        val published = RenderSnapshot(
+            tempos = mapOf(DeckId.DECK_2 to 0.95f),
+            envelopes = mapOf(DeckId.DECK_1 to outgoingRamp, DeckId.DECK_2 to incomingRamp),
+        )
+
+        holder.publish(published)
+
+        assertEquals(published, holder.current())
+        assertEquals(0.95f, holder.current().tempos.getValue(DeckId.DECK_2))
+        assertEquals(outgoingRamp, holder.current().envelopes.getValue(DeckId.DECK_1))
+        assertFalse(holder.current().tempos.containsKey(DeckId.DECK_1), "absent deck = identity tempo")
+    }
+
+    @Test
     fun `concurrent publish never yields a torn or null read`() {
         val holder = SnapshotHolder()
         val threadCount = 8

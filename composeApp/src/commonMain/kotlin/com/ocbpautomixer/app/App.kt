@@ -389,6 +389,9 @@ fun App(
                         onMasterVolumeChanged = mixerController::onMasterVolumeChanged,
                         crossfader = mixerState.crossfader,
                         onCrossfaderChanged = mixerController::onCrossfaderChanged,
+                        // Story 3.4 Task 7: fade-length chips — pure projection + command dispatch.
+                        mixWindowBars = mixerState.mixWindowBars,
+                        onMixWindowChanged = mixerController::onMixWindowChanged,
                     )
 
                     !tracksLoaded -> Unit

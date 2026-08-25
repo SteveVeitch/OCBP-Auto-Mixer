@@ -272,6 +272,52 @@ class MixCycleEngineTest {
         assertTrue(events.isEmpty(), "a fully-analyzed commit must never surface a loading event")
     }
 
+    /**
+     * Story 3.4 (Task 6): `autoplay = false` arms the candidate instead of sounding it — the
+     * commit sequence stops after clear → load → use, and the caller owns deferred playback
+     * start. Everything ELSE about the commit is unchanged: the plan is recorded, the no-repeat
+     * pool marks the track played, the outcome is [MixCycleOutcome.Committed].
+     */
+    @Test
+    fun `autoplay-false holds the committed candidate stopped for the caller-owned deferred start`() = runBlocking {
+        val fx = Fixture()
+        val committedId = fx.insertTrack("file:///a.wav")
+        fx.analyze(committedId, bpm = 127f, key = "8A")
+        fx.analyze(999L, bpm = 128f, key = "8A")
+
+        val outcome = withTimeout(20_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = 999L,
+                playingBpm = 128f,
+                autoplay = false,
+            ) { }
+        }
+
+        val committed = assertIs<MixCycleOutcome.Committed>(outcome)
+        assertEquals(committedId, committed.plan.chosenTrackId)
+        assertEquals(
+            DeckTransportState.STOPPED,
+            fx.deck2.transportState,
+            "autoplay=false must hold the candidate stopped — the caller owns deferred playback start",
+        )
+        assertEquals(
+            listOf(
+                "clearDecodedTrackSource(DECK_2)",
+                "useDecodedTrackSource(DECK_2)",
+            ),
+            fx.audioEnginePort.recordedCalls(),
+            "no unpause/play engine calls may fire when autoplay=false",
+        )
+        assertTrue(
+            fx.noRepeatPoolRepository.excludedTrackIds("s1").contains(committedId),
+            "an armed candidate is still a real commit — no-repeat must be marked",
+        )
+    }
+
     @Test
     fun `a load failure falls through to the next ranked candidate and records attempted-but-failed`() = runBlocking {
         val fx = Fixture(openThrowsForUris = setOf("file:///a.wav"))

@@ -179,6 +179,62 @@ class OboeAudioEngineInstrumentedTest {
     }
 
     /**
+     * Story 3.4 (Task 5): the desktop live-SoundTouch contract, mirrored on the real Oboe/JNI
+     * path - committing a non-identity tempo via `publish` engages the native stretcher, and that
+     * deck's `audiblePositionFrames` advances by POST-STRETCH OUTPUT frames (roughly half speed
+     * at tempo 2.0), while the untouched identity deck keeps advancing at real-time rate over the
+     * SAME wall-clock window. Self-calibrating: both decks are measured together so device timing
+     * jitter cancels in the comparison; the invariant under test is "markedly slower, roughly
+     * half", never exact ratio math (content-correctness stays out of scope per the Story 2-17
+     * harness charter). The ~100ms SoundTouch FIFO prime lands inside the warm-up wait and must
+     * not register as starvation.
+     */
+    @Test
+    fun aCommittedNonIdentityTempoAdvancesThatDeckMarkedlySlowerThanTheIdentityDeck() {
+        engine.start()
+        val underrunBaseline = engine.underrunCount()
+
+        // 5.0s buffered per deck (under the ring's 3s capacity — wait, the ring IS 3s, so we
+        // max at ~2.9s). At tempo 2.0 the stretched deck consumes input at 2x rate, so 2.9s of
+        // input sustains ~1.45s of output. The warm-up + measure window fits within that.
+        pushSilenceSeconds(DeckId.DECK_1, seconds = 2.9)
+        pushSilenceSeconds(DeckId.DECK_2, seconds = 2.9)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        engine.useDecodedTrackSource(DeckId.DECK_2)
+        engine.publish(
+            RenderSnapshot(tempos = mapOf(DeckId.DECK_2 to 2f)),
+        )
+
+        // Warm-up: both decks genuinely flowing (deck 2 past its priming-delayed first outputs).
+        waitUntil(timeoutMs = 8_000L) {
+            engine.audiblePositionFrames(DeckId.DECK_1) > 12_000L &&
+                engine.audiblePositionFrames(DeckId.DECK_2) > 6_000L
+        }
+
+        val identityBefore = engine.audiblePositionFrames(DeckId.DECK_1)
+        val stretchedBefore = engine.audiblePositionFrames(DeckId.DECK_2)
+        Thread.sleep(1_200L)
+        val identityAdvance = engine.audiblePositionFrames(DeckId.DECK_1) - identityBefore
+        val stretchedAdvance = engine.audiblePositionFrames(DeckId.DECK_2) - stretchedBefore
+
+        assertTrue("premise: the identity deck really advanced during the window ($identityAdvance)", identityAdvance > 20_000L)
+        assertTrue(
+            "the stretched deck must advance markedly slower than the identity deck over the same window " +
+                "(identity=$identityAdvance, stretched=$stretchedAdvance)",
+            stretchedAdvance < (identityAdvance * 0.80).toLong(),
+        )
+        assertTrue(
+            "at tempo 2.0 the stretched deck should land near HALF the identity advance " +
+                "(identity=$identityAdvance, stretched=$stretchedAdvance)",
+            stretchedAdvance > (identityAdvance * 0.25).toLong(),
+        )
+        assertTrue(
+            "FIFO priming and stretching must never count as starvation",
+            engine.underrunCount() == underrunBaseline,
+        )
+    }
+
+    /**
      * Best-effort (Task 5): real device/emulator timing cannot deterministically force a partial
      * ring read the way the desktop unit tests can. The hard, always-meaningful assertion is that
      * [OboeAudioEngine.underrunCount] never goes negative or decreases; whether a genuine underrun

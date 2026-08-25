@@ -11,6 +11,7 @@ import com.ocbpautomixer.core.audio.AudioEnginePort
 import com.ocbpautomixer.core.audio.Deck
 import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.audio.DecodePort
+import com.ocbpautomixer.core.audio.GainRamp
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.audio.TrackDecoder
 import com.ocbpautomixer.core.metadata.AnalysisRepository
@@ -192,9 +193,25 @@ class MixerControllerTest {
         database: AppDatabase = inMemoryDatabase(),
         automationResumeDelayMs: Long = 3_000L,
         tagExtractor: TagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+        /**
+         * Capacity of the fake frame sink accepting decode-ahead output. The default accepts
+         * EVERYTHING, which means a loaded track "plays" at CPU speed straight to end-of-stream -
+         * PLAYING lasts only milliseconds. Passing a finite capacity below [totalFrames] gives
+         * the sink real backpressure (like the ~3s production ring): the decode-ahead parks at
+         * ring-full and the deck stays PLAYING deterministically - no poll-timing race.
+         */
+        sinkCapacityFrames: Long = Long.MAX_VALUE,
     ): Triple<MixerController, Deck, FakeTagWriter> {
         val decodePort = FakeDecodePort(totalFrames = totalFrames)
-        val deck = Deck(decodePort) { _, count -> count }
+        var acceptedFrames = 0L
+        val deck = Deck(decodePort) { _, count ->
+            if (acceptedFrames >= sinkCapacityFrames) {
+                0
+            } else {
+                acceptedFrames += count
+                count
+            }
+        }
         val audioEnginePort = FakeAudioEnginePort()
         // Story 3.2 Task 4: resolver and controller share ONE repository over ONE database, so a
         // resolution persisted by the lane is immediately visible to the schedule publisher.
@@ -661,16 +678,28 @@ class MixerControllerTest {
     }
 
     @Test
+    fun `onMixWindowChanged updates MixerState-mixWindowBars through the store with no deck side effect`() {
+        val (controller, _, _) = newController()
+
+        controller.onMixWindowChanged(16)
+
+        assertEquals(16, controller.state.value.mixWindowBars)
+        assertEquals(DeckState(id = DeckId.DECK_1), controller.state.value.decks.getValue(DeckId.DECK_1))
+        assertEquals(DeckState(id = DeckId.DECK_2), controller.state.value.decks.getValue(DeckId.DECK_2))
+    }
+
+    @Test
     fun `the polling loop's dispatched DeckTransportSynced carries the live Deck's current positionFrames-totalFrames`() {
-        val (controller, deck, _) = newController(totalFrames = 5_000_000)
+        // A SMALL totalFrames shrinks this fixture's own background detection lane (untagged
+        // source -> NeedsDetection -> paced sampling decode). The sink is backpressured at half
+        // the source (like the ~3s production ring), so the decode-ahead parks ring-full and the
+        // deck stays PLAYING deterministically - the old accept-everything sink let the whole
+        // fake track play out at CPU speed to end-of-stream in milliseconds, and PLAYING became
+        // a transient state the poll loop could (and eventually did) miss entirely.
+        val (controller, deck, _) = newController(totalFrames = 200_000, sinkCapacityFrames = 100_000)
         controller.start()
 
         controller.onTrackTap(DeckId.DECK_1, 1L, "Track One", source("a"))
-        // Story 2.12 (Prep C): every load() now spawns and joins a real background thread (bounded
-        // load-open) - under the full suite's aggregate thread pressure this pushes the previously
-        // tight 3s default right to its edge; a generous explicit bound removes that flakiness
-        // without weakening what this test actually verifies (same pattern as Story 2.11's
-        // detected-path tests bumping their own waitUntil for an analogous reason).
         waitUntil(timeoutMs = 8_000) { deck.transportState == DeckTransportState.PLAYING }
 
         // Give the polling loop (200ms interval) at least one real tick to observe the live deck.
@@ -893,9 +922,15 @@ class MixerControllerTest {
         val audioEnginePort: FakeAudioEnginePort,
         val database: AppDatabase,
         val analysisRepository: AnalysisRepository,
+        val deck1: Deck,
+        val deck2: Deck,
     )
 
-    private fun newMixCycleController(): MixCycleFixture {
+    private fun newMixCycleController(
+        transitionPollIntervalMs: Long = 250L,
+        transitionMaxStalledPolls: Int = 12,
+        tapTagExtractor: TagExtractor = tagAnalyzedExtractor(),
+    ): MixCycleFixture {
         val decodePort = FakeDecodePort()
         // Always-full ring: a committed deck stays PLAYING deterministically (see MixCycleEngineTest).
         val deck1 = Deck(decodePort) { _, _ -> 0 }
@@ -915,7 +950,7 @@ class MixerControllerTest {
             decodePort = decodePort,
             analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
             analysisRepository = analysisRepository,
-            tagExtractor = tagAnalyzedExtractor(),
+            tagExtractor = tapTagExtractor,
             tagWriter = FakeTagWriter(),
         )
         val picker = HarmonicBpmPicker(
@@ -940,8 +975,10 @@ class MixerControllerTest {
             trackAnalysisResolver = resolver,
             analysisRepository = analysisRepository,
             mixCycleEngine = engine,
+            transitionPollIntervalMs = transitionPollIntervalMs,
+            transitionMaxStalledPolls = transitionMaxStalledPolls,
         )
-        return MixCycleFixture(controller, audioEnginePort, database, analysisRepository)
+        return MixCycleFixture(controller, audioEnginePort, database, analysisRepository, deck1, deck2)
     }
 
     @Test
@@ -1004,5 +1041,310 @@ class MixerControllerTest {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).statusMessage == Command.POOL_EXHAUSTED_MESSAGE
         }
         assertEquals(null, fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId)
+    }
+
+    // --- Story 3.4 Task 6: requestMixCycle as the arming pipeline (deferred start + envelopes) ---
+
+    private fun saveAnalysisRow(
+        fx: MixCycleFixture,
+        trackId: Long,
+        bpm: Float?,
+        key: String?,
+        grid: BeatGrid?,
+    ) {
+        fx.analysisRepository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = bpm,
+                musicalKey = key,
+                beatGrid = grid,
+            ),
+        )
+    }
+
+    private fun insertAnalyzedCandidate(fx: MixCycleFixture, uri: String, bpm: Float): Long {
+        val id = insertTrack(fx.database, uri)
+        saveAnalysisRow(fx, id, bpm = bpm, key = "8A", grid = BeatGrid.fromBpm(bpm, 48_000))
+        return id
+    }
+
+    /**
+     * Arms one full transition: analyzed 128-BPM playing track tapped onto DECK_1 (audible parked
+     * at 45_000), analyzed 127-BPM candidate committed-but-held onto DECK_2 with default pacing.
+     */
+    private fun armOn(fx: MixCycleFixture) {
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 127f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+    }
+
+    private fun newArmedFixture(): MixCycleFixture {
+        val fx = newMixCycleController()
+        armOn(fx)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true }
+        return fx
+    }
+
+    /**
+     * Story 3.4 Task 6 numbers: BeatGrid.fromBpm(128f, 48_000) -> interval 22_500, bar 90_000.
+     * With audible at 45_000 and an 8-bar window the planner prefers start boundary candidates[1]
+     * = 180_000; outgoing spans 180_000 -> 900_000 (1 -> 0) on DECK_1, incoming spans
+     * 0 -> 720_000 (0 -> 1) in DECK_2's own space.
+     */
+    @Test
+    fun `arming commits both envelopes with correct spaces, locks the freed deck's tempo, shows microcopy, and holds it stopped`() {
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val candidateId = insertTrack(fx.database, "file:///c.wav")
+        saveAnalysisRow(fx, candidateId, bpm = 127f, key = "8A", grid = BeatGrid.fromBpm(127f, 48_000))
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        waitUntil(timeoutMs = 8_000) {
+            val snapshot = fx.audioEnginePort.lastPublishedSnapshot
+            snapshot?.envelopes?.containsKey(DeckId.DECK_1) == true &&
+                snapshot.envelopes.containsKey(DeckId.DECK_2) &&
+                fx.controller.state.value.decks.getValue(DeckId.DECK_2).statusMessage == Command.nextTrackInMessage(8)
+        }
+        val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+        assertEquals(
+            DeckTransportState.STOPPED,
+            deck2.transportState,
+            "the armed candidate must be held stopped - deferred start belongs to the boundary crossing",
+        )
+        assertTrue(
+            fx.audioEnginePort.recordedCalls().none { it == "setDecodedSourcePaused(DECK_2, false)" },
+            "arming must never unpause the held deck",
+        )
+        // auto-lock writes playing/chosen onto the freed deck
+        assertFloatEquals(128f / 127f, deck2.tempo)
+        assertEquals(
+            true,
+            deck2.automationEngaged.getValue(ControlId.TEMPO),
+            "an automation tempo write must engage the TEMPO flag (AD-4 true-state)",
+        )
+        assertEquals(Command.nextTrackInMessage(8), deck2.statusMessage)
+        val envelopes = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes
+        assertEquals(GainRamp(startFrame = 180_000L, endFrame = 900_000L, startGain = 1f, endGain = 0f), envelopes.getValue(DeckId.DECK_1))
+        assertEquals(GainRamp(startFrame = 0L, endFrame = 720_000L, startGain = 0f, endGain = 1f), envelopes.getValue(DeckId.DECK_2))
+        assertEquals(candidateId, deck2.nowPlayingTrackId, "arming still commits the pick - only its playback is deferred")
+    }
+
+    @Test
+    fun `crossing the committed start boundary starts the held deck while the outgoing deck keeps playing`() {
+        val fx = newArmedFixture()
+
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 180_001L)
+
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+        assertTrue(
+            fx.audioEnginePort.recordedCalls().any { it == "setDecodedSourcePaused(DECK_2, false)" },
+            "the boundary crossing is what unpauses the held deck",
+        )
+        assertEquals(
+            DeckTransportState.PLAYING,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState,
+            "the outgoing deck must still be playing during the transition",
+        )
+    }
+
+    @Test
+    fun `passing the outgoing ramp's end stops the outgoing deck and revokes both envelopes`() {
+        val fx = newArmedFixture()
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 180_001L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 900_001L)
+
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED &&
+                fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId == null &&
+                fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isEmpty() == true
+        }
+        assertEquals(
+            DeckTransportState.PLAYING,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState,
+            "completion stops only the outgoing deck",
+        )
+    }
+
+    @Test
+    fun `a user stop mid-window interrupts the armed transition and revokes envelopes without starting the held deck`() {
+        val fx = newArmedFixture()
+        waitUntil(timeoutMs = 5_000) { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true }
+
+        fx.controller.onStop(DeckId.DECK_1)
+
+        waitUntil(timeoutMs = 5_000) { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isEmpty() == true }
+        Thread.sleep(300) // one poll interval of grace: a surviving await would fire here
+        // Simulate "what if the await survived": push past the boundary afterwards.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 200_000L)
+        Thread.sleep(300)
+        assertEquals(
+            DeckTransportState.STOPPED,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState,
+            "the interrupted cycle must never start the held deck",
+        )
+        assertTrue(
+            fx.audioEnginePort.recordedCalls().none { it == "setDecodedSourcePaused(DECK_2, false)" },
+            "no unpause may ever be recorded for the held deck",
+        )
+    }
+
+    @Test
+    fun `a frozen audible clock expires the start await and starts the held deck anyway`() {
+        val fx = newMixCycleController(transitionPollIntervalMs = 25L, transitionMaxStalledPolls = 4)
+        armOn(fx)
+        // Deliberately NO audible advance: the clock below the boundary stays frozen forever.
+
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+        assertTrue(
+            fx.audioEnginePort.audiblePositionFrames(DeckId.DECK_1) < 180_000L,
+            "premise: the escape fired while the clock was still frozen below the boundary",
+        )
+    }
+
+    @Test
+    fun `a playing deck with no beat grid degrades to immediate play with a disclosure message`() {
+        val fx = newMixCycleController(
+            // UNTAGGED tap: the playing deck enters NeedsDetection, so NO sidecar row exists at
+            // plan time to read a grid from - the production-honest gridless state. (Any TAGGED
+            // tap persists a derived grid instantly under its id, tagged or not, so it could
+            // never model this; the fixture default extractor is tagged for exactly that speed.)
+            tapTagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+        )
+        // The candidate is fully analyzed, so the commit itself needs no bounded wait.
+        val candidateId = insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 127f)
+        // Tap a NON-COLLIDING id (the insert above took row id 1): only then does the resolver
+        // fall past the sidecar/tag fast paths into NeedsDetection - ANALYZING_MESSAGE shows and
+        // no analysis row exists for the playing track at plan time.
+        fx.controller.onTrackTap(DeckId.DECK_1, 999L, "P", source("p"))
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).statusMessage == Command.ANALYZING_MESSAGE }
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).statusMessage == Command.MIX_CYCLE_NO_GRID_MESSAGE
+        }
+        assertEquals(
+            candidateId,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId,
+            "the commit itself still lands - only the transition is skipped",
+        )
+        assertEquals(
+            DeckTransportState.PLAYING,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState,
+            "the degraded candidate plays immediately",
+        )
+        assertTrue(
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isEmpty() == true,
+            "no envelope may be armed without a grid to plan against",
+        )
+    }
+
+    @Test
+    fun `a playing deck with no synced runway degrades to immediate play with a disclosure message`() {
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 127f)
+        // No controller.start(): totalFrames never syncs, so runway stays <= 0 and the planner
+        // fails closed - the transition cannot be planned, so play immediately.
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).statusMessage == Command.MIX_CYCLE_NO_EXIT_MESSAGE
+        }
+        assertEquals(
+            DeckTransportState.PLAYING,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState,
+        )
+        assertTrue(
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isEmpty() == true,
+            "no envelope may be armed without a plannable runway",
+        )
+    }
+
+    @Test
+    fun `tempo-lock clamps an out-of-range ratio to the reducer bounds`() {
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 174f, key = "8A", grid = BeatGrid.fromBpm(174f, 48_000))
+        insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 128f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        waitUntil(timeoutMs = 8_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true
+        }
+        // 174/128 = 1.359... is far outside FR-3.3's +-8% range; the reducer coerces it.
+        assertFloatEquals(Command.TEMPO_MAX, fx.controller.state.value.decks.getValue(DeckId.DECK_2).tempo)
+    }
+
+    @Test
+    fun `changing the mix window mid-window leaves the armed ramps untouched and the next arm uses the new window`() {
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val c1 = insertAnalyzedCandidate(fx, "file:///c1.wav", bpm = 128f)
+        insertAnalyzedCandidate(fx, "file:///c2.wav", bpm = 128f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true }
+
+        // Mid-window change: already-committed ramps are immutable.
+        fx.controller.onMixWindowChanged(16)
+        assertEquals(GainRamp(180_000L, 900_000L, 1f, 0f), fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1))
+        assertEquals(GainRamp(0L, 720_000L, 0f, 1f), fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_2))
+
+        // Complete cycle 1 naturally, then re-arm: c1 plays on DECK_2, DECK_1 is free again.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 900_001L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isEmpty() == true &&
+                fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED
+        }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_2, 10_000L)
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_2, freedDeckId = DeckId.DECK_1)
+
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId != null &&
+                fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.containsKey(DeckId.DECK_1) == true
+        }
+        // The NEXT plan used the NEW window: 16 bars from 180_000 -> outgoing ends 1_620_000,
+        // incoming spans 1_440_000 (all bpms equal, so the locked tempo stays 1.0 and bars stay 90_000).
+        val envelopes = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes
+        assertEquals(c1, fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId, "cycle 2 plays the first commit")
+        assertEquals(GainRamp(180_000L, 1_620_000L, 1f, 0f), envelopes.getValue(DeckId.DECK_2))
+        assertEquals(GainRamp(0L, 1_440_000L, 0f, 1f), envelopes.getValue(DeckId.DECK_1))
     }
 }

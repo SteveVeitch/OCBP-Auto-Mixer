@@ -67,6 +67,27 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetCompletedScheduleTargets(J
     return engineInstance()->completedScheduleTargets(deckIndex);
 }
 
+// --- Story 3.4, Task 5: per-deck tempo + envelope pushes (control-thread only) ---
+
+JNIEXPORT void JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetDeckTempo(JNIEnv *, jobject, jint deckIndex, jfloat tempo) {
+    engineInstance()->setDeckTempo(deckIndex, tempo);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetDeckEnvelope(JNIEnv *, jobject, jint deckIndex, jlong startFrame, jlong endFrame, jfloat startGain, jfloat endGain) {
+    engineInstance()->setDeckEnvelope(deckIndex,
+                                      static_cast<int64_t>(startFrame),
+                                      static_cast<int64_t>(endFrame),
+                                      startGain,
+                                      endGain);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeClearDeckEnvelope(JNIEnv *, jobject, jint deckIndex) {
+    engineInstance()->clearDeckEnvelope(deckIndex);
+}
+
 JNIEXPORT jint JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetSampleRate(JNIEnv *, jobject) {
     return static_cast<jint>(engineInstance()->sampleRate());

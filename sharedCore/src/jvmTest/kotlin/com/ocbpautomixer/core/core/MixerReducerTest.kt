@@ -357,6 +357,28 @@ class MixerReducerTest {
     }
 
     @Test
+    fun `the default mix window is 8 bars and MixWindowChanged snaps to the nearest allowed value touching no deck`() {
+        assertEquals(8, MixerState().mixWindowBars, "FR-3.5: the default mix window is 8 bars")
+
+        val state = MixerReducer.reduce(MixerState(), Command.MixWindowChanged(16))
+        assertEquals(16, state.mixWindowBars)
+        assertEquals(DeckState(id = DeckId.DECK_1), state.decks.getValue(DeckId.DECK_1), "global command must not touch decks")
+        assertEquals(DeckState(id = DeckId.DECK_2), state.decks.getValue(DeckId.DECK_2))
+
+        // Out-of-set values snap to the NEAREST allowed entry (defensive; the UI also restricts).
+        assertEquals(4, MixerReducer.reduce(MixerState(), Command.MixWindowChanged(4)).mixWindowBars)
+        assertEquals(8, MixerReducer.reduce(MixerState(), Command.MixWindowChanged(7)).mixWindowBars, "7 is nearer 8 than 4")
+        assertEquals(16, MixerReducer.reduce(MixerState(), Command.MixWindowChanged(20)).mixWindowBars, "20 is nearer 16 than 8")
+    }
+
+    @Test
+    fun `nextTrackInMessage renders the UX-DR25 driver-safe microcopy pattern`() {
+        assertEquals("Next track in 8 bars.", Command.nextTrackInMessage(8))
+        assertEquals("Next track in 4 bars.", Command.nextTrackInMessage(4))
+        assertEquals("Next track in 16 bars.", Command.nextTrackInMessage(16))
+    }
+
+    @Test
     fun `DeckTransportSynced always writes positionFrames and totalFrames unconditionally`() {
         val synced = MixerReducer.reduce(
             MixerState(),

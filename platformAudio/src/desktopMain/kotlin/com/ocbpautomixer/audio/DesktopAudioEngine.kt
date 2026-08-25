@@ -15,11 +15,37 @@ import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
 import javax.sound.sampled.SourceDataLine
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.sin
 
 /** ~3s of decode-ahead headroom at 48 kHz (Story 2.3) - comfortably outpaces steady-state playback
  *  consumption. File-scope so the top-level [DeckSource] holder can size its own ring. */
 private const val DECODE_RING_CAPACITY_FRAMES = 48_000 * 3
+
+/** Story 3.4, Task 4: per-deck stretch scratch/backlog capacity in frames. The backlog must cover
+ *  one full process() emission ([STRETCH_SCRATCH_FRAMES]) so a single call's output can never
+ *  overflow-drop; the demand-fed stretch loop keeps steady-state backlog at ~0 regardless of how
+ *  long a non-unity tempo persists (review fix: the old two-chunk bound overflow-dropped under
+ *  sustained sub-unity tempo). */
+private const val STRETCH_SCRATCH_FRAMES = 1920
+
+/** Stereo SAMPLES ([STRETCH_SCRATCH_FRAMES] frames x 2 channels). */
+private const val STRETCH_BACKLOG_SAMPLES = STRETCH_SCRATCH_FRAMES * 2
+
+/** Story 3.4 review fix: input frames fed per stretch-loop iteration (~50 ms at 48 kHz). Small
+ *  enough to keep process() latency bounded, large enough that priming converges in a few chunks. */
+private const val STRETCH_INPUT_CHUNK_FRAMES = 2400
+
+/** Story 3.4 review fix: slack added on top of ceil(remainingOutput * tempo) when demanding input,
+ *  so fractional-carry effects cannot stall the loop one frame short. */
+private const val STRETCH_INPUT_SLACK_FRAMES = 48
+
+/** Hard cap on demand-loop iterations per chunk - guarantees termination even against a
+ *  pathological port that accepts unlimited input while emitting nothing. */
+private const val MAX_STRETCH_LOOP_ITERATIONS = 32
+
+/** Stereo channel count used by all decode ring buffers and scratch arrays. */
+private const val CHANNELS = 2
 
 /**
  * A trivial stand-in for the real per-deck decode-ahead ring buffer (Story 2.1's test-tone
@@ -78,6 +104,89 @@ private class DeckSource {
      * entirely (its slots cannot close), matching Story 2.13's pause-freeze semantics.
      */
     val completedScheduleTargets = AtomicInteger(0)
+
+    // --- Story 3.4, Task 4: live SoundTouch time-stretch state (writer-thread-only) ---
+
+    /**
+     * This deck's SoundTouch port. CONSTRUCTED ONLY ON THE CONTROL THREAD - [DesktopAudioEngine.ensureStretcher]
+     * (called from [DesktopAudioEngine.publish] when a committed snapshot first carries a genuinely
+     * non-identity tempo, and from [DesktopAudioEngine.useDecodedTrackSource]) builds it via the
+     * injectable factory so first-touch JNI/native-lib init can never land inside a writer-thread
+     * chunk. Identity playback bypasses the processor entirely. CLOSED BY THE WRITER THREAD via the
+     * retire handshake below (or directly by control when the engine is stopped) - never closed on
+     * the control thread while the writer may be inside [SoundTouchPort.process].
+     */
+    @Volatile var soundTouch: SoundTouchPort? = null
+
+    /**
+     * Story 3.4 review fix: sticky flag recording that the factory already failed for this deck
+     * (e.g. a permanently broken native dependency) - prevents retrying construction on every
+     * publish and deduplicates the failure log. Control-thread bookkeeping.
+     */
+    @Volatile var stretchConstructionFailed = false
+
+    /** Last tempo handed to [soundTouch] via setTempo (NaN = never set) - skips redundant JNI calls. Writer-thread-only. */
+    @Volatile var appliedStretchTempo: Float = Float.NaN
+
+    /**
+     * Post-stretch output produced ahead of what the mix chunk has drained so far. The demand-fed
+     * stretch loop appends here and drains into the mix target each iteration, so at steady state
+     * the backlog returns to ~0 every chunk (Story 3.4 review fix: the old feed-once-per-chunk math
+     * let it grow monotonically at sub-unity tempo until it overflow-dropped). Capacity covers one
+     * full [STRETCH_SCRATCH_FRAMES] process() emission.
+     */
+    val stretchBacklog = FloatArray(STRETCH_BACKLOG_SAMPLES)
+    var stretchBacklogFrames = 0
+
+    /**
+     * Retire handshake (Story 3.4 review fix for the teardown race): the control thread sets this
+     * instead of closing [soundTouch] itself; the WRITER THREAD performs the close on its next pass
+     * over this deck - single-owner mutation of the native handle, no use-after-free. Only checked/
+     * cleared by the writer; only set by control (and honored immediately - direct close - when the
+     * engine is stopped, where no concurrent writer exists).
+     */
+    val stretchRetirePending = AtomicBoolean(false)
+
+    /** Releases any native-backed stretcher and forgets its tempo/backlog state. WRITER-THREAD-ONLY
+     *  (or control-side when the engine is stopped): [close] must never race an in-flight process(). */
+    fun performStretcherRetire() {
+        soundTouch?.close()
+        soundTouch = null
+        appliedStretchTempo = Float.NaN
+        stretchBacklogFrames = 0
+        stretchRetirePending.set(false)
+    }
+
+    /** Drains up to [maxFrames] frames from the head of [stretchBacklog] into [target] starting at
+     *  [targetOffsetFrames]. Returns frames copied. Writer-thread-only. */
+    fun drainBacklogInto(target: FloatArray, targetOffsetFrames: Int, maxFrames: Int): Int {
+        val drained = stretchBacklogFrames.coerceAtMost(maxFrames)
+        if (drained <= 0) return 0
+        System.arraycopy(stretchBacklog, 0, target, targetOffsetFrames * CHANNELS, drained * CHANNELS)
+        val remainingSamples = (stretchBacklogFrames - drained) * CHANNELS
+        if (remainingSamples > 0) {
+            System.arraycopy(stretchBacklog, drained * CHANNELS, stretchBacklog, 0, remainingSamples)
+        }
+        stretchBacklogFrames -= drained
+        return drained
+    }
+
+    /** Appends one process() emission to the backlog. Writer-thread-only. The fail-safe drop branch
+     *  is structurally unreachable today (emission is capped at [STRETCH_SCRATCH_FRAMES], which the
+     *  backlog capacity covers after each iteration's drain) but must never silently corrupt audio. */
+    fun appendBacklog(scratch: FloatArray, emittedFrames: Int): Int {
+        var dropped = 0
+        val space = STRETCH_BACKLOG_SAMPLES / CHANNELS - stretchBacklogFrames
+        if (space < emittedFrames) {
+            dropped = emittedFrames - space
+        }
+        val copyFrames = emittedFrames.coerceAtMost(space)
+        if (copyFrames > 0) {
+            System.arraycopy(scratch, 0, stretchBacklog, stretchBacklogFrames * CHANNELS, copyFrames * CHANNELS)
+            stretchBacklogFrames += copyFrames
+        }
+        return dropped
+    }
 }
 
 /**
@@ -105,8 +214,15 @@ private class DeckSource {
  * test-tone [RingBufferStub] only while NO deck is engaged - so the existing
  * `AudioEngineSoakActivity`/`DesktopAudioEngineSoakMain` harnesses keep working unchanged, and
  * a second deck can come and go without disturbing a playing first deck.
+ *
+ * **Live SoundTouch (Story 3.4, Task 4):** each engaged deck routes its ring read through its own
+ * lazily-acquired [SoundTouchPort] when the committed snapshot carries a non-identity tempo for
+ * that deck; identity playback bypasses the native processor entirely. The factory is injectable
+ * so tests substitute a deterministic fake. A per-deck gain envelope from the same snapshot is
+ * evaluated per output frame inside [mixDeckChunk] - the transition envelope lives exactly where
+ * AD-21 places it, on each deck's own signal before the mixer sum.
  */
-class DesktopAudioEngine : AudioEnginePort {
+class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = { DesktopSoundTouchBridge() }) : AudioEnginePort {
     private val snapshotHolder = SnapshotHolder()
     private val frameCounter = AtomicLong(0)
     private val underrunCounter = AtomicLong(0)
@@ -128,24 +244,34 @@ class DesktopAudioEngine : AudioEnginePort {
     override fun start() {
         if (running.get()) return
 
+        // Story 3.4 review fix: reset every deck's render-side state BEFORE touching the audio
+        // device. A restarted engine must never inherit stale audible positions/schedule counts
+        // or the previous session's native SoundTouch processors (review parity with Android's
+        // OboeEngine::stop() resets), and resetting first keeps that discipline deterministic
+        // even when line-open fails on a device-less machine.
+        frameCounter.set(0)
+        underrunCounter.set(0)
+        ringBufferStub.reset()
+        deckSources.values.forEach {
+            it.decodeRingBuffer.clear()
+            // Review, code review 2026-08-16: a full engine stop/restart must reset every
+            // deck's audible position too, matching Android's OboeEngine::stop() (which
+            // resets mAudibleFramesConsumed alongside its own ring clear) - without this a
+            // stale value could survive a restart with no intervening clearDecodedTrackSource
+            // call, a platform-parity gap the code review caught.
+            it.audibleFramesConsumed.set(0)
+            // Story 3.2: same parity discipline for the schedule-completion counter - desktop
+            // resets on start() AND in clearDecodedTrackSource; Android mirrors both.
+            it.completedScheduleTargets.set(0)
+            // Story 3.4, Task 4: a full engine stop/restart also releases each deck's native
+            // SoundTouch processor and its backlog - safe here because no writer thread exists
+            // yet (the previous one was joined by stop()).
+            it.performStretcherRetire()
+        }
+
         val (resolvedLine, isFloat) = openLine()
         try {
             usingFloatFormat = isFloat
-            frameCounter.set(0)
-            underrunCounter.set(0)
-            ringBufferStub.reset()
-            deckSources.values.forEach {
-                it.decodeRingBuffer.clear()
-                // Review, code review 2026-08-16: a full engine stop/restart must reset every
-                // deck's audible position too, matching Android's OboeEngine::stop() (which
-                // resets mAudibleFramesConsumed alongside its own ring clear) - without this a
-                // stale value could survive a restart with no intervening clearDecodedTrackSource
-                // call, a platform-parity gap the code review caught.
-                it.audibleFramesConsumed.set(0)
-                // Story 3.2: same parity discipline for the schedule-completion counter - desktop
-                // resets on start() AND in clearDecodedTrackSource; Android mirrors both.
-                it.completedScheduleTargets.set(0)
-            }
 
             // Pre-fill the entire fixed buffer with silence BEFORE starting playback, so the
             // writer thread has a full runway and never races the OS mixer for the first few
@@ -192,10 +318,47 @@ class DesktopAudioEngine : AudioEnginePort {
             close()
         }
         line = null
+        // Story 3.4 review fix (stretcher teardown race): the writer thread is joined above, so
+        // no process()/close race exists anymore and control can retire every deck's native
+        // stretcher directly here. Single-owner discipline preserved: the WRITER owns the handle
+        // while running (via the retire handshake), CONTROL owns it once stopped.
+        deckSources.values.forEach { it.performStretcherRetire() }
     }
 
     override fun publish(snapshot: RenderSnapshot) {
         snapshotHolder.publish(snapshot)
+        // Story 3.4 review fix (construction off the writer thread): pre-build each deck's
+        // SoundTouch port on this (control) thread the moment a committed snapshot genuinely
+        // needs it, so first-touch native-library init can never land inside a render chunk.
+        // Genuinely-non-identity means positive AND outside IDENTITY_TEMPO_EPSILON - the exact
+        // predicate the render side uses, so identity decks still never construct a processor.
+        for ((deckId, tempo) in snapshot.tempos) {
+            if (tempo > 0f && abs(tempo - 1f) >= IDENTITY_TEMPO_EPSILON) {
+                ensureStretcher(deckId)
+            }
+        }
+    }
+
+    /**
+     * Story 3.4 review fix: constructs [DeckSource.soundTouch] on the caller's thread - which is
+     * only ever this control thread ([publish]) or a test setup thread - never the writer thread.
+     *
+     * The catch is deliberately [Throwable]: a broken native dependency surfaces as
+     * [java.lang.UnsatisfiedLinkError]/[java.lang.ExceptionInInitializerError] (java.lang.Error
+     * subclasses), which the previous `catch Exception` let ESCAPE onto whatever thread called
+     * this - killing the writer/render path entirely. Any failure degrades that one deck to
+     * identity playback with a single log line; the engine keeps rendering everything else.
+     */
+    private fun ensureStretcher(deckId: DeckId) {
+        val source = deckSources.getValue(deckId)
+        if (source.soundTouch != null || source.stretchConstructionFailed) return
+        source.soundTouch = try {
+            soundTouchFactory()
+        } catch (t: Throwable) {
+            source.stretchConstructionFailed = true
+            println("[DesktopAudioEngine] SoundTouch factory failed (${t.message}); $deckId continues at identity tempo")
+            null
+        }
     }
 
     override fun currentFrame(): Long = frameCounter.get()
@@ -228,6 +391,17 @@ class DesktopAudioEngine : AudioEnginePort {
         // Story 3.2: the completion counter resets with it - a fresh load's schedule starts from
         // base 0 against a zeroed position, so any stale count would corrupt closure indices.
         source.completedScheduleTargets.set(0)
+        // Story 3.4, Task 4: a fresh load must never inherit the previous track's native
+        // stretcher, its applied tempo or its unclaimed output backlog. Story 3.4 review fix
+        // (teardown race): while the engine runs, the native handle is closed BY THE WRITER on
+        // its next pass (retire handshake - single-owner close); when stopped there is no
+        // concurrent chunk and control retires it immediately (also the deterministic unit-test
+        // path, since tests drive chunks without start()).
+        if (running.get()) {
+            source.stretchRetirePending.set(true)
+        } else {
+            source.performStretcherRetire()
+        }
     }
 
     override fun setDecodedSourcePaused(deckId: DeckId, paused: Boolean) {
@@ -243,6 +417,14 @@ class DesktopAudioEngine : AudioEnginePort {
     // Owned by the (single) writer thread when the engine is running, and by whichever test
     // thread calls mixDeckChunk directly otherwise - never shared concurrently.
     private val mixScratch = FloatArray(CHUNK_FRAMES * CHANNELS)
+
+    // Story 3.4, Task 4: fixed pre-allocated scratch receiving SoundTouch output before it is
+    // accounted into the producing deck's backlog - same single-thread ownership as [mixScratch].
+    private val stretchScratch = FloatArray(STRETCH_SCRATCH_FRAMES * CHANNELS)
+
+    // Story 3.4 review fix (demand-fed stretch): fixed pre-allocated scratch holding the input
+    // frames handed to process() each demand-loop iteration - same single-thread ownership.
+    private val stretchInputScratch = FloatArray(STRETCH_INPUT_CHUNK_FRAMES * CHANNELS)
 
     /**
      * Story 2.10: mixes every deck whose decoded source is engaged into [stereo] (pre-zeroed by
@@ -262,25 +444,67 @@ class DesktopAudioEngine : AudioEnginePort {
         var anySounding = false
         var anyPartialRead = false
         java.util.Arrays.fill(stereo, 0, frames * CHANNELS, 0f)
+        // Story 3.4: ONE committed-snapshot read per chunk - the schedule, tempos and envelopes
+        // must all come from the same generation (a mid-chunk republish would otherwise tear
+        // across decks). Same single-read discipline as before, just hoisted to cover the new
+        // maps too.
+        val snapshot = snapshotHolder.current()
+        val temposByDeck = snapshot.tempos
+        val envelopesByDeck = snapshot.envelopes
         for (deckId in DeckId.entries) {
             val source = deckSources[deckId] ?: continue
             if (!source.usingDecodedTrackSource) continue
             if (source.decodedSourcePaused) continue
+            // Story 3.4 review fix (teardown race): honor a pending retire BEFORE this deck's
+            // chunk runs - the writer thread owns the native handle while the engine runs, so
+            // the close happens HERE, never on the control thread.
+            if (source.stretchRetirePending.get()) source.performStretcherRetire()
             val target = if (anySounding) mixScratch else stereo
             anySounding = true
-            val framesRead = source.decodeRingBuffer.tryRead(target, frames)
+            // Story 3.4: the OUTPUT-timeline position of this chunk's first frame. Envelopes are
+            // indexed against post-stretch audible positions - what is actually heard.
+            val chunkStartAudible = source.audibleFramesConsumed.get()
+
+            // Story 3.4 review rework: routeThroughStretcher now owns the ring read END-TO-END.
+            // In stretch mode it demands input proportional to the output still needed (so a
+            // sustained sub-unity tempo produces full chunks forever, backlog steady at ~0);
+            // in identity mode it is a pure passthrough read - bit-exact with the pre-3.4
+            // behavior - after first draining any backlog stranded by a stretch that just
+            // crossed back to identity (no stale replay, no dropped frames). Sets
+            // [lastChunkRingDry] as the honest starvation signal for underrun accounting.
+            val outFrames = routeThroughStretcher(source, temposByDeck[deckId], target, frames)
+
+            // --- Story 3.4, Task 4: real per-deck transition envelope (replaces applyGainPassthrough) ---
+            // Evaluated per output frame at that frame's own audible position, BEFORE the mixer
+            // sum - exactly where AD-21 places the envelope (on each deck's own signal). A deck
+            // absent from the map plays at identity gain (1f), preserving every pre-existing path.
+            val ramp = envelopesByDeck[deckId]
+            if (ramp != null && outFrames > 0) {
+                var position = chunkStartAudible
+                var i = 0
+                val end = outFrames * CHANNELS
+                while (i < end) {
+                    val gain = ramp.gainAt(position)
+                    target[i] *= gain
+                    target[i + 1] *= gain
+                    i += CHANNELS
+                    position++
+                }
+            }
+
             // Story 2.13 (Prep D, AD-20): the ONLY place this deck's audible position advances -
-            // by framesRead (frames genuinely consumed), never by `frames` (the requested chunk
-            // size), so a partial/underrun read never claims audio that was not really there.
-            val audibleNow = source.audibleFramesConsumed.addAndGet(framesRead.toLong())
+            // Story 3.4 semantics shift: by OUT frames genuinely produced (post-stretch), never by
+            // `frames` (the requested chunk size), so a partial/underrun read or a FIFO still
+            // priming never claims audio that was not really there.
+            val audibleNow = source.audibleFramesConsumed.addAndGet(outFrames.toLong())
             // Story 3.2 (AD-20/AD-14): evaluate THIS deck's committed schedule segment right where
             // its audible position advanced - allocation-free, no boxing, index math over the
             // precomputed LongArray only. Skipped exactly where the existing skips are above (a
             // cleared or paused deck is never evaluated - a paused deck's slots cannot close,
             // matching Story 2.13's pause-freeze semantics). Underrun-honest by construction: an
-            // underrun advances the position by the short-read count only, delaying closure by
+            // underrun advances the position by the short count only, delaying closure by
             // exactly the missing frames, never faking completion.
-            val deckSchedule = snapshotHolder.current().schedule.decks[deckId]
+            val deckSchedule = snapshot.schedule.decks[deckId]
             if (deckSchedule != null) {
                 val targets = deckSchedule.barTargetFrames
                 var counted = source.completedScheduleTargets.get() - deckSchedule.baseCompletedTargets
@@ -289,8 +513,16 @@ class DesktopAudioEngine : AudioEnginePort {
                 while (index < targets.size && targets[index] <= audibleNow) index++
                 if (index > counted) source.completedScheduleTargets.addAndGet(index - counted)
             }
-            if (framesRead < frames) {
-                java.util.Arrays.fill(target, framesRead * CHANNELS, frames * CHANNELS, 0f)
+            // Story 3.4: silence-fill discipline splits in two. A short RING read (or a
+            // demand-loop that found the ring empty while still needing output) is a genuine
+            // underrun (counted below); a stretch FIFO still priming - ring data consumed but
+            // no emission yet, or an iteration-cap exit with the ring still supplying input -
+            // is processing latency (~100ms, AD-16) and must NOT count as starvation. Both
+            // cases leave the tail zeroed so nothing stale leaks into the mix.
+            if (outFrames < frames) {
+                java.util.Arrays.fill(target, outFrames * CHANNELS, frames * CHANNELS, 0f)
+            }
+            if (lastChunkRingDry) {
                 anyPartialRead = true
             }
             if (target === mixScratch) {
@@ -302,6 +534,108 @@ class DesktopAudioEngine : AudioEnginePort {
         }
         if (anyPartialRead) underrunCounter.incrementAndGet()
         return anySounding
+    }
+
+    // --- desktopTest-only introspection seams: same-module test source sets assert writer-thread
+    // stretch state without needing an audio device. Production code never calls these. ---
+
+    /** This deck's pending post-stretch backlog, in output frames. */
+    internal fun stretchBacklogFramesForTest(deckId: DeckId): Int =
+        deckSources.getValue(deckId).stretchBacklogFrames
+
+    /** Last tempo applied to this deck's stretcher (NaN = none applied yet). */
+    internal fun appliedStretchTempoForTest(deckId: DeckId): Float =
+        deckSources.getValue(deckId).appliedStretchTempo
+
+    /**
+     * Writer-thread scratch flag (same single-thread ownership as [mixScratch]): set by
+     * [routeThroughStretcher] to report whether THIS chunk ended in genuine ring starvation -
+     * the demand loop needed more input but the decode-ahead ring was empty. FIFO-priming
+     * silence (input consumed, no emission yet) does NOT count. Drives underrun accounting.
+     */
+    private var lastChunkRingDry = false
+
+    // Story 3.4 review fix: overflow drops from [DeckSource.appendBacklog] are accumulated here
+    // by the writer thread and REPORTED by the underrun watcher - never println'd inline on the
+    // real-time-adjacent writer path (AD-14). Structurally unreachable at current capacities;
+    // kept as a fail-safe tripwire.
+    private val stretchOverflowCounter = AtomicLong(0)
+
+    /**
+     * Story 3.4, Task 4 (review rework): routes this deck's chunk through its SoundTouch
+     * stretcher when [tempo] is genuinely non-identity, or passes the ring straight through when
+     * it is not. OWNS THE RING READ end-to-end and returns OUTPUT frames present at the head of
+     * [target] (capped at [maxFrames]); the caller silence-fills anything past that.
+     *
+     * Stretch mode is DEMAND-FED: each iteration drains the backlog, then feeds input scaled by
+     * the output still needed (`ceil(remaining * tempo)` + slack), so a sustained sub-unity tempo
+     * keeps producing full chunks with the backlog steady near zero - the old feed-once-per-chunk
+     * math could only emit what one fixed ring read produced and structurally broke after about
+     * two seconds of sub-unity playback.
+     *
+     * Identity mode first flushes any backlog stranded by a stretch that just crossed back to
+     * identity (FIFO order preserved - no stale replay, no dropped audio), then performs the
+     * exact pre-3.4 direct read: bit-for-bit identical whenever no stretch ever ran.
+     */
+    private fun routeThroughStretcher(source: DeckSource, tempo: Float?, target: FloatArray, maxFrames: Int): Int {
+        // The identity predicate doubles as the port-boundary guard: NaN fails `> 0f`, so a
+        // garbage tempo can never reach setTempo/process - parity with Android's OboeEngine check.
+        val stretchTempo: Float? = tempo?.takeIf { it > 0f && abs(it - 1f) >= IDENTITY_TEMPO_EPSILON }
+        val stretcher = if (stretchTempo != null) {
+            source.soundTouch
+        } else {
+            null
+        }
+
+        if (stretcher == null) {
+            // Identity / bypassed path: no committed tempo, ~unity tempo, non-positive/NaN
+            // tempo, or a deck degraded to passthrough after a factory failure. Construction
+            // deliberately does NOT happen here - ensureStretcher() built the port on the
+            // control thread at publish time, so a null here means "genuinely unavailable".
+            var produced = source.drainBacklogInto(target, 0, maxFrames)
+            var dry = false
+            if (produced < maxFrames) {
+                val got = source.decodeRingBuffer.tryRead(target, produced, maxFrames - produced)
+                dry = got < maxFrames - produced
+                produced += got
+            }
+            lastChunkRingDry = dry
+            return produced
+        }
+
+        if (source.appliedStretchTempo != stretchTempo) {
+            stretcher.setTempo(stretchTempo!!)
+            source.appliedStretchTempo = stretchTempo
+        }
+
+        var outFrames = source.drainBacklogInto(target, 0, maxFrames)
+        var ringDry = false
+        var iterations = 0
+        while (outFrames < maxFrames && iterations++ < MAX_STRETCH_LOOP_ITERATIONS) {
+            val remainingOut = maxFrames - outFrames
+            val wantInput = minOf(
+                STRETCH_INPUT_CHUNK_FRAMES,
+                kotlin.math.ceil(remainingOut * stretchTempo!!).toInt() + STRETCH_INPUT_SLACK_FRAMES,
+            )
+            val got = source.decodeRingBuffer.tryRead(stretchInputScratch, wantInput)
+            if (got == 0) {
+                // Ring genuinely empty while output is still owed - real starvation, not FIFO
+                // latency. Count it; silence-fill happens in the caller as for any short read.
+                ringDry = true
+                break
+            }
+            // SoundTouch buffers internally: emission may lag input (FIFO priming) - that is
+            // latency, never starvation, and the loop simply keeps feeding next iteration.
+            val emitted = stretcher.process(stretchInputScratch, got, stretchScratch, STRETCH_SCRATCH_FRAMES)
+                .coerceIn(0, STRETCH_SCRATCH_FRAMES)
+            if (emitted > 0) {
+                val dropped = source.appendBacklog(stretchScratch, emitted)
+                if (dropped > 0) stretchOverflowCounter.addAndGet(dropped.toLong())
+                outFrames += source.drainBacklogInto(target, outFrames, maxFrames - outFrames)
+            }
+        }
+        lastChunkRingDry = ringDry
+        return outFrames
     }
 
     /** Opens a fixed-buffer [SourceDataLine] at 48 kHz stereo, preferring PCM_FLOAT and
@@ -350,19 +684,22 @@ class DesktopAudioEngine : AudioEnginePort {
         // no-op this story
     }
 
-    /** Story 2.7/2.9 fills this in with the real per-deck gain/transition envelope. */
-    private fun applyGainPassthrough(stereo: FloatArray, numFrames: Int) {
-        // no-op this story
-    }
-
-    /** AC-4: control-side underrun logging, polled off the real-time writer thread entirely. */
+    /** AC-4: control-side underrun logging, polled off the real-time writer thread entirely.
+     *  Story 3.4 review fix: also reports stretch-backlog overflow drops the same way - the
+     *  writer thread only increments an atomic, never logs inline (AD-14). */
     private fun underrunWatcherLoop() {
         var lastLogged = 0L
+        var lastOverflowLogged = 0L
         while (running.get()) {
             val current = underrunCounter.get()
             if (current != lastLogged) {
                 println("[DesktopAudioEngine] underrun count is now $current (+${current - lastLogged})")
                 lastLogged = current
+            }
+            val overflow = stretchOverflowCounter.get()
+            if (overflow != lastOverflowLogged) {
+                println("[DesktopAudioEngine] stretch backlog overflow drops now $overflow (+${overflow - lastOverflowLogged})")
+                lastOverflowLogged = overflow
             }
             Thread.sleep(UNDERRUN_WATCH_INTERVAL_MS)
         }
@@ -411,7 +748,6 @@ class DesktopAudioEngine : AudioEnginePort {
             }
 
             applyEqPassthrough(stereo, CHUNK_FRAMES)
-            applyGainPassthrough(stereo, CHUNK_FRAMES)
 
             chunkBytes.clear()
             for (i in 0 until CHUNK_FRAMES * CHANNELS) {
@@ -434,12 +770,15 @@ class DesktopAudioEngine : AudioEnginePort {
 
     private companion object {
         const val SAMPLE_RATE = 48_000
-        const val CHANNELS = 2
         /** ~10ms per write chunk at 48 kHz. */
         const val CHUNK_FRAMES = 480
         /** ~80ms fixed buffer (deliberately generous for a non-realtime-scheduled JVM thread). */
         const val FIXED_BUFFER_FRAMES = CHUNK_FRAMES * 8
         const val JOIN_TIMEOUT_MS = 2_000L
         const val UNDERRUN_WATCH_INTERVAL_MS = 250L
+
+        /** Story 3.4, Task 4: committed tempos within this epsilon of 1.0 bypass the stretcher -
+         *  a ~unity ratio gains nothing from a native processor and identity keeps the path free. */
+        const val IDENTITY_TEMPO_EPSILON = 1e-3f
     }
 }

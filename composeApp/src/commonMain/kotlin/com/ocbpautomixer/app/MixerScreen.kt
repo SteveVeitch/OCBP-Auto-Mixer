@@ -24,11 +24,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.ocbpautomixer.app.ui.UiColors
 import com.ocbpautomixer.app.ui.UiShapes
 import com.ocbpautomixer.app.ui.UiSpacing
 import com.ocbpautomixer.app.ui.UiType
+import com.ocbpautomixer.core.core.Command
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.DeckState
 import com.ocbpautomixer.core.core.EqBand
@@ -95,6 +98,8 @@ fun MixerScreen(
     onMasterVolumeChanged: (Float) -> Unit,
     crossfader: Float,
     onCrossfaderChanged: (Float) -> Unit,
+    mixWindowBars: Int,
+    onMixWindowChanged: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // review, code review 2026-08-15 (on-device finding): statusBarsPadding() - MixerScreen is now
@@ -154,6 +159,10 @@ fun MixerScreen(
                 ) {
                     MasterVolumeFader(value = masterVolume, onValueChange = onMasterVolumeChanged)
                     Crossfader(value = crossfader, onValueChange = onCrossfaderChanged, modifier = Modifier.weight(1f))
+                    // Story 3.4 Task 7 (FR-3.5/UX-DR15): fade-length chips live in the bottom bar,
+                    // after the crossfader (DESIGN.md Layout) — they adjust UPCOMING transitions
+                    // only (future-only invariant). Folded view deliberately renders none.
+                    MixWindowButtons(selectedBars = mixWindowBars, onSelect = onMixWindowChanged)
                 }
             }
 
@@ -260,6 +269,48 @@ private fun ViewStateChip(label: String, selected: Boolean, onClick: () -> Unit)
         Text(
             text = label,
             color = if (selected) UiColors.InkPrimary else UiColors.InkSecondary,
+            style = UiType.ControlLabel,
+            modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
+        )
+    }
+}
+
+/**
+ * Story 3.4 Task 7 (FR-3.5/UX-DR15): fade-length chips for the unfolded bottom bar — the live
+ * mix-window control for UPCOMING transitions only (the future-only invariant lives reducer-side;
+ * see `MixerReducer`'s `SetMixWindow`). Chips iterate [Command.ALLOWED_MIX_WINDOW_BARS].
+ *
+ * Token note (UX-DR15): unlike `ViewStateChip` above — which uses raised-for-selected — THIS
+ * component's selected state is `AccentBrand` per DESIGN.md's literal `mix-window-button`
+ * tokens; text stays `InkPrimary` in both states. Folded view renders none of these
+ * (UX-DR20's folded-content list excludes them; picking happens unfolded/desktop).
+ */
+@Composable
+private fun MixWindowButtons(selectedBars: Int, onSelect: (Int) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2), verticalAlignment = Alignment.CenterVertically) {
+        Command.ALLOWED_MIX_WINDOW_BARS.forEach { bars ->
+            MixWindowChip(label = "$bars BARS", selected = bars == selectedBars, onClick = { onSelect(bars) })
+        }
+    }
+}
+
+@Composable
+private fun MixWindowChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = UiShapes.Sm,
+        color = if (selected) UiColors.AccentBrand else UiColors.SurfaceRaised,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick)
+            // UX-DR23 floor: role + selection state in one merged TalkBack stop — clickable()
+            // merges descendants, so this description reads as a single coherent announcement.
+            .semantics {
+                contentDescription = "Mix window, ${label.lowercase()}, ${if (selected) "selected" else "not selected"}"
+            },
+    ) {
+        Text(
+            text = label,
+            color = UiColors.InkPrimary,
             style = UiType.ControlLabel,
             modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
         )

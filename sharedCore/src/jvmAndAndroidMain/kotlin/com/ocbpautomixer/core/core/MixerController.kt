@@ -5,9 +5,11 @@ import com.ocbpautomixer.core.audio.AudioEnginePort
 import com.ocbpautomixer.core.audio.Deck
 import com.ocbpautomixer.core.audio.DeckSchedule
 import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.audio.GainRamp
 import com.ocbpautomixer.core.audio.MixSchedule
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.schedule.BarPhaseMath
+import com.ocbpautomixer.core.core.schedule.TransitionPlanner
 import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.LibraryFilter
@@ -18,10 +20,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
@@ -65,6 +69,19 @@ class MixerController(
     // only in the sense that tests of earlier stories construct the controller without one —
     // production wiring (Task 5) always supplies it; a null engine makes requestMixCycle a no-op.
     private val mixCycleEngine: MixCycleEngine? = null,
+    /**
+     * Story 3.4 Task 6: pacing for the armed-transition awaits (deferred start / completion
+     * stop) — a control-side poll PACE over the true render-side audible position, not musical
+     * timing (AD-20 governs musical scheduling; this exists only so the await doesn't spin).
+     * Injectable for tests.
+     */
+    private val transitionPollIntervalMs: Long = DEFAULT_TRANSITION_POLL_INTERVAL_MS,
+    /**
+     * Liveness guard for those awaits, same pattern as [MixCycleEngine]'s bounded wait:
+     * consecutive polls with an UNCHANGED audible reading before the wait is abandoned anyway.
+     * Expiry degrades to acting immediately (start/stop now) — never a hang.
+     */
+    private val transitionMaxStalledPolls: Int = DEFAULT_TRANSITION_MAX_STALLED_POLLS,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val store = MixerStore()
@@ -79,6 +96,14 @@ class MixerController(
 
     /** Story 3.3: the in-flight mix cycle, if any — a new request supersedes (cancels) it. */
     private var mixCycleJob: Job? = null
+
+    /**
+     * Story 3.4 review fix: monotonic generation counter for armed transitions. Incremented on
+     * every interrupt; armCommittedTransition captures the current generation and its finally block
+     * only revokes envelopes when the generation still matches — preventing a superseded cycle's
+     * finally from wiping the successor's freshly-armed envelopes.
+     */
+    private var armedGeneration = 0
 
     // review, code review 2026-08-15: ConcurrentHashMap (not a plain mutableMapOf) — read/written
     // from launched coroutines running on Dispatchers.Default's multi-threaded pool; a plain
@@ -168,7 +193,33 @@ class MixerController(
             }
             val merged = lastPublishedSnapshot.schedule.decks.toMutableMap()
             if (deckSchedule == null) merged.remove(deckId) else merged[deckId] = deckSchedule
-            val snapshot = lastPublishedSnapshot.copy(schedule = MixSchedule(merged))
+            // Story 3.4, Task 3: the same republish carries this deck's committed tempo into
+            // RenderSnapshot.tempos (the render side feeds SoundTouch from it, AD-16). A deck with
+            // no loaded track revokes its entry (absent = identity 1f) — same revoke-not-empty
+            // rule as schedules. Envelopes ride along untouched via copy(): envelope changes go
+            // through [publishEnvelopeChange], keeping ONE documented publish mechanism.
+            val mergedTempos = lastPublishedSnapshot.tempos.toMutableMap()
+            if (trackId != null) mergedTempos[deckId] = deckState!!.tempo else mergedTempos.remove(deckId)
+            val snapshot = lastPublishedSnapshot.copy(
+                schedule = MixSchedule(merged),
+                tempos = mergedTempos,
+            )
+            audioEnginePort.publish(snapshot)
+            lastPublishedSnapshot = snapshot
+        }
+    }
+
+    /**
+     * Story 3.4, Task 3: commits/revokes one deck's transition envelope ([GainRamp]) under the
+     * same [publishLock]-serialized, read-modify-write, whole-snapshot-swap discipline as
+     * [publishScheduleIfDue]. `null` ramp = revoke (removed from the map — absent means identity
+     * gain, never a committed degenerate ramp).
+     */
+    private fun publishEnvelopeChange(deckId: DeckId, ramp: GainRamp?) {
+        synchronized(publishLock) {
+            val merged = lastPublishedSnapshot.envelopes.toMutableMap()
+            if (ramp == null) merged.remove(deckId) else merged[deckId] = ramp
+            val snapshot = lastPublishedSnapshot.copy(envelopes = merged)
             audioEnginePort.publish(snapshot)
             lastPublishedSnapshot = snapshot
         }
@@ -240,6 +291,10 @@ class MixerController(
         // starting a new one — the pre-Story-2.5 code never tracked/cancelled this outer
         // coroutine (only the analysis job), so two rapid taps could let two concurrent
         // deck.load()/deck.play() calls interleave on the same Deck instance.
+        // Story 3.4 Task 6: loading a track also interrupts any armed transition (user wins,
+        // AD-4) — placed AFTER the can-load gate above, so a rejected tap leaves an armed window
+        // untouched.
+        interruptArmedTransition()
         loadJobs[deckId]?.cancel()
         loadJobs[deckId] = scope.launch {
             audioEnginePort.clearDecodedTrackSource(deckId)
@@ -315,6 +370,11 @@ class MixerController(
     /** Ports `App.kt#onPlayPause`'s exact pre-Story-2.5 logic. */
     fun onPlayPause(deckId: DeckId) {
         val deck = decks[deckId] ?: return
+        // Story 3.4 review fix: a user pause/resume interrupts any armed transition (AD-4 user
+        // wins). Without this, pausing freezes the playing deck's clock → stalled-poll escape
+        // force-starts the candidate into silence, then the completion escape stops the user's
+        // paused deck, and envelope revocation mid-fade restores identity gain = audible jump.
+        interruptArmedTransition()
         val playing = store.state.value.decks[deckId]?.transportState == DeckTransportState.PLAYING
         if (playing) {
             deck.pause()
@@ -330,6 +390,10 @@ class MixerController(
     /** Ports `App.kt#onStopDeck`'s exact pre-Story-2.5 logic. */
     fun onStop(deckId: DeckId) {
         val deck = decks[deckId] ?: return
+        // Story 3.4 Task 6: a user stop interrupts any armed transition — user action wins over
+        // automation (AD-4), and both decks' committed envelopes are revoked so neither deck can
+        // keep fading against a mix that no longer exists.
+        interruptArmedTransition()
         // Cancelling the load job also cancels its structured-child analysis job, if any (see
         // onTrackTap's KDoc).
         loadJobs[deckId]?.cancel()
@@ -337,15 +401,24 @@ class MixerController(
         cancelEqResumeJobs(deckId)
         cancelTempoResumeJobs(deckId)
         cancelPhaseResumeJobs(deckId)
-        scope.launch {
-            deck.stop()
-            audioEnginePort.clearDecodedTrackSource(deckId)
-            store.dispatch(Command.DeckStopped(deckId))
-            // Story 3.2: publish AFTER the DeckStopped dispatch so the publisher observes the
-            // cleared now-playing identity and revokes this deck's schedule (deck-scoped - the
-            // other deck's committed schedule is untouched).
-            publishScheduleIfDue(deckId)
-        }
+        scope.launch { completeStopDeckCore(deckId) }
+    }
+
+    /**
+     * The shared stop core (Story 3.4 Task 6): used by [onStop]'s launch AND by an armed
+     * transition's completion step, so the engine's end-of-envelope stop is byte-identical to a
+     * user stop. Runs the real [Deck.stop], clears the decoded source, dispatches
+     * [Command.DeckStopped], and republishes so this deck's schedule is revoked.
+     */
+    private fun completeStopDeckCore(deckId: DeckId) {
+        val deck = decks[deckId] ?: return
+        deck.stop()
+        audioEnginePort.clearDecodedTrackSource(deckId)
+        store.dispatch(Command.DeckStopped(deckId))
+        // Story 3.2: publish AFTER the DeckStopped dispatch so the publisher observes the
+        // cleared now-playing identity and revokes this deck's schedule (deck-scoped - the
+        // other deck's committed schedule is untouched).
+        publishScheduleIfDue(deckId)
     }
 
     /** Cancels every pending EQ automation-resume timer for [deckId] (Story 2.7 code review). */
@@ -403,6 +476,17 @@ class MixerController(
     }
 
     /**
+     * Real mix-window entry point (Story 3.4, FR-3.5). Identical shape to [onCrossfaderChanged] —
+     * no timer, no automation-engaged bookkeeping (the mix window is a user preference, never an
+     * automated control). **Future-only invariant:** transition envelopes are computed at arm time
+     * from whatever `MixerState.mixWindowBars` holds then, so a change here can only affect
+     * transitions armed AFTER it lands — never one already in flight.
+     */
+    fun onMixWindowChanged(bars: Int) {
+        store.dispatch(Command.MixWindowChanged(bars))
+    }
+
+    /**
      * Real tempo-slider entry point (Story 2.8, AD-4/AC-1/AC-2/AC-3). Identical shape to
      * [onEqChanged] but against `ControlId.TEMPO` directly (one tempo control per deck, no
      * `EqBand`-style indirection needed). [onSpeedBump] routes through this exact method too —
@@ -414,6 +498,12 @@ class MixerController(
         // boundaries onto the new tempo (upcoming targets move; already-closed slots stay
         // counted via baseCompletedTargets).
         publishScheduleIfDue(deckId)
+        // Story 3.4 review fix: a tempo change mid-window desyncs committed envelopes and the
+        // completion frame (GainRamps are static frame targets computed at arm-time tempo).
+        // Interrupt any armed transition so envelopes are revoked and a fresh mix cycle can
+        // replan with the updated tempo — the user explicitly changed tempo, so the old plan
+        // no longer applies (AD-4 user-wins spirit).
+        interruptArmedTransition()
         tempoResumeJobs[deckId]?.cancel()
         tempoResumeJobs[deckId] = scope.launch {
             delay(automationResumeDelayMs)
@@ -449,28 +539,36 @@ class MixerController(
     }
 
     /**
-     * Story 3.3: one-shot mix-cycle entry — asks [MixCycleEngine] to pick, gate, and commit the
-     * next track onto [freedDeckId], translating engine events/outcomes into commands so ALL
-     * state changes flow through the one pipeline (AD-3; the UI stays a pure projection).
+     * Story 3.3 one-shot entry, extended by Story 3.4 Task 6 into the ARMING pipeline: asks
+     * [MixCycleEngine] to pick, gate, and commit (held stopped — `autoplay = false`) the next
+     * track onto [freedDeckId], then either ARMS a transition on the commit or DEGRADES to the
+     * legacy immediate play. All state changes flow through the one command pipeline (AD-3; the
+     * UI stays a pure projection).
      *
-     * The success path mirrors [onTrackTap]'s dispatch sequence exactly (message clear →
-     * `DeckTrackLoaded` → `DeckAnalysisResolved` → `DeckPlaying` → `publishScheduleIfDue`), so a
-     * committed candidate is indistinguishable in [MixerState] from a user-loaded one — including
-     * the resolved BPM/grid landing on `DeckState` (the engine gated on analysis, but only
-     * `DeckAnalysisResolved` puts it on the deck for the sync indicator and future tempo lock).
+     * The commit's dispatch sequence still mirrors [onTrackTap] (message clear →
+     * `DeckTrackLoaded` → `DeckAnalysisResolved` → BPM/grid landing on `DeckState`), plus:
+     * FR-2.5's tempo auto-lock (`playing/chosen`, reducer-coerced) dispatched with
+     * `isUserInitiated = false` BEFORE any publish so [publishScheduleIfDue] sees the locked
+     * tempo. On a plannable playing deck ([TransitionPlanner] over the repository grid, the TRUE
+     * render-side audible position, and the synced runway), both envelopes commit
+     * ([publishEnvelopeChange]), "Next track in N bars." microcopy lands (UX-DR25), and the held
+     * deck starts only when the playing deck crosses the planned bar boundary — completion stops
+     * the outgoing deck exactly like [onStop] and revokes both envelopes. Planning is impossible
+     * without a grid or runway: the candidate plays immediately instead, disclosed through the
+     * status-message lane ([Command.MIX_CYCLE_NO_GRID_MESSAGE]/[Command.MIX_CYCLE_NO_EXIT_MESSAGE])
+     * — never silently.
      *
      * The freed deck's pending automation-resume timers are cancelled ONLY on commit (the same
-     * stale-glow fix `onTrackTap` applies — a timer from the PREVIOUS track must never fire onto
-     * the committed one). Refusal/exhaustion leave the deck untouched, so their in-flight timers
-     * keep running and AD-4's 3 s hand-back still lands. Any still-in-flight cycle is superseded
-     * at entry regardless of outcome. Refusal/exhaustion/failure surface through the existing
-     * `statusMessage` channel in UX-DR25 tone; an unexpected engine failure dispatches
-     * [Command.MIX_CYCLE_FAILED_MESSAGE] instead of escaping the scope (an uncaught exception
-     * here would take down the app on Android). No-op when no engine was wired.
+     * stale-glow fix `onTrackTap` applies). Refusal/exhaustion leave the deck untouched. Any
+     * still-armed transition is superseded at entry via [interruptArmedTransition]; stop/tap on
+     * either deck interrupts too (user wins, AD-4). Refusal/exhaustion/failure surface through
+     * the existing `statusMessage` channel in UX-DR25 tone; an unexpected engine failure
+     * dispatches [Command.MIX_CYCLE_FAILED_MESSAGE] instead of escaping the scope. No-op when no
+     * engine was wired.
      */
     fun requestMixCycle(activeFilter: LibraryFilter, playingDeckId: DeckId, freedDeckId: DeckId) {
         val engine = mixCycleEngine ?: return
-        mixCycleJob?.cancel()
+        interruptArmedTransition()
         val playingState = store.state.value.decks[playingDeckId]
         mixCycleJob = scope.launch {
             val outcome = try {
@@ -481,6 +579,7 @@ class MixerController(
                     freedDeckId = freedDeckId,
                     playingTrackId = playingState?.nowPlayingTrackId,
                     playingBpm = playingState?.bpm,
+                    autoplay = false,
                 ) { event ->
                     when (event) {
                         is MixCycleEvent.Loading -> store.dispatch(Command.DeckMessage(event.deckId, event.message))
@@ -493,24 +592,7 @@ class MixerController(
                 null
             } ?: return@launch
             when (outcome) {
-                is MixCycleOutcome.Committed -> {
-                    cancelEqResumeJobs(freedDeckId)
-                    cancelTempoResumeJobs(freedDeckId)
-                    cancelPhaseResumeJobs(freedDeckId)
-                    store.dispatch(Command.DeckMessage(freedDeckId, ""))
-                    store.dispatch(Command.DeckTrackLoaded(freedDeckId, outcome.track.id, outcome.track.title))
-                    val analysis = runCatching { analysisRepository.loadAnalysis(outcome.track.id) }.getOrNull()
-                    store.dispatch(
-                        Command.DeckAnalysisResolved(
-                            deckId = freedDeckId,
-                            trackId = outcome.track.id,
-                            bpm = analysis?.bpm,
-                            beatGrid = analysis?.beatGrid,
-                        ),
-                    )
-                    store.dispatch(Command.DeckPlaying(freedDeckId))
-                    publishScheduleIfDue(freedDeckId)
-                }
+                is MixCycleOutcome.Committed -> armCommittedTransition(outcome, playingDeckId, freedDeckId)
 
                 is MixCycleOutcome.Exhausted -> store.dispatch(Command.DeckMessage(freedDeckId, Command.POOL_EXHAUSTED_MESSAGE))
 
@@ -519,10 +601,194 @@ class MixerController(
         }
     }
 
+    /**
+     * Story 3.4 Task 6: turns a committed pick into an armed transition — tempo auto-lock,
+     * envelope commit, microcopy, deferred boundary-aligned start, completion stop — or degrades
+     * to immediate play when planning fails, disclosed either way. Runs inside [mixCycleJob]:
+     * user interruption ([interruptArmedTransition]) cancels this body mid-await, and the
+     * `finally` revokes any envelopes the interruption caught in flight (the interruptor's own
+     * revoke + this converge clean even when cancellation lands between the two publishes).
+     */
+    private suspend fun armCommittedTransition(
+        outcome: MixCycleOutcome.Committed,
+        playingDeckId: DeckId,
+        freedDeckId: DeckId,
+    ) {
+        cancelEqResumeJobs(freedDeckId)
+        cancelTempoResumeJobs(freedDeckId)
+        cancelPhaseResumeJobs(freedDeckId)
+        store.dispatch(Command.DeckMessage(freedDeckId, ""))
+        store.dispatch(Command.DeckTrackLoaded(freedDeckId, outcome.track.id, outcome.track.title))
+        val analysis = runCatching { analysisRepository.loadAnalysis(outcome.track.id) }.getOrNull()
+        store.dispatch(
+            Command.DeckAnalysisResolved(
+                deckId = freedDeckId,
+                trackId = outcome.track.id,
+                bpm = analysis?.bpm,
+                beatGrid = analysis?.beatGrid,
+            ),
+        )
+        // FR-2.5 tempo auto-lock — the first real automation write: ratio playing/chosen flows
+        // through DeckTempoChanged(isUserInitiated = false); the reducer coerces it into TEMPO
+        // bounds and engages the flag. NO resume timer: AD-4's hand-back belongs to controls a
+        // USER touched. Dispatched before any publish so publishScheduleIfDue sees locked tempo.
+        // Story 3.4 review fix: multiply by the playing deck's own tempo so the lock accounts
+        // for any user slider adjustment — without this, the freed deck locks 5% off when the
+        // user has the playing deck's slider at e.g. 1.05.
+        val playingDeckTempo = store.state.value.decks[playingDeckId]?.tempo ?: 1f
+        val lockedTempo = outcome.plan.playingBpm?.takeIf { it > 0f && outcome.plan.chosenBpm != null && outcome.plan.chosenBpm > 0f }
+            ?.let { playingBpm -> playingBpm * playingDeckTempo / outcome.plan.chosenBpm!! }
+        if (lockedTempo != null) {
+            store.dispatch(Command.DeckTempoChanged(freedDeckId, lockedTempo, isUserInitiated = false))
+        }
+        publishScheduleIfDue(freedDeckId)
+
+        var armed = false
+        val generation = armedGeneration // story 3.4 review fix: capture before arming
+        try {
+            // The PLAYING deck's grid comes from the same single repository lane the schedule
+            // publisher uses - never its own sidecar path (AD-9/Story 2.2's contract).
+            val playingGrid = runCatching { analysisRepository.loadAnalysis(outcome.plan.playingTrackId) }.getOrNull()?.beatGrid
+            if (playingGrid == null) {
+                degradeToImmediatePlay(freedDeckId, Command.MIX_CYCLE_NO_GRID_MESSAGE)
+                return
+            }
+            val audibleNow = audioEnginePort.audiblePositionFrames(playingDeckId)
+            val syncedPlaying = store.state.value.decks[playingDeckId]
+            val totalFrames = syncedPlaying?.totalFrames ?: 0L
+            val tempo = syncedPlaying?.tempo ?: 1f
+            // totalFrames counts SOURCE frames while audiblePositionFrames counts POST-STRETCH
+            // OUTPUT frames (Story 2.13). At committed tempo t, consuming S source frames yields
+            // S/t output frames, so remaining OUTPUT frames = totalFrames/t - audibleNow (equal
+            // to totalFrames - audibleNow at identity). Fail-closed zero when the transport sync
+            // has not landed yet - the planner then declines and we degrade below.
+            val remainingAudibleFrames = if (tempo > 0f && totalFrames > 0L) {
+                (totalFrames / tempo).toLong() - audibleNow
+            } else {
+                0L
+            }
+            val transitionPlan = TransitionPlanner.planTransition(
+                playingGrid = playingGrid,
+                playingTempo = tempo,
+                playingAudibleNow = audibleNow,
+                playingRemainingAudibleFrames = remainingAudibleFrames,
+                mixWindowBars = store.state.value.mixWindowBars,
+            )
+            if (transitionPlan == null) {
+                degradeToImmediatePlay(freedDeckId, Command.MIX_CYCLE_NO_EXIT_MESSAGE)
+                return
+            }
+            armed = true
+            coroutineContext.ensureActive() // cooperative checkpoints: an interrupted arm never half-commits ramps
+            publishEnvelopeChange(playingDeckId, transitionPlan.outgoing)
+            coroutineContext.ensureActive()
+            publishEnvelopeChange(freedDeckId, transitionPlan.incoming)
+            store.dispatch(
+                Command.DeckMessage(freedDeckId, Command.nextTrackInMessage(store.state.value.mixWindowBars)),
+            )
+
+            // DEFERRED START: hold the committed candidate silent until the playing deck's TRUE
+            // render-side position crosses the planned bar boundary (Story 2.13's position -
+            // never the decode-ahead proxy).
+            awaitAudibleBoundary(playingDeckId, transitionPlan.startBoundaryFrame)
+            coroutineContext.ensureActive()
+            startHeldDeck(freedDeckId)
+
+            // COMPLETION: once the outgoing ramp has fully faded, stop the outgoing deck exactly
+            // like a user stop, then revoke both decks' envelopes.
+            awaitAudibleBoundary(playingDeckId, transitionPlan.outgoing.endFrame)
+            coroutineContext.ensureActive()
+            loadJobs[playingDeckId]?.cancel()
+            cancelEqResumeJobs(playingDeckId)
+            cancelTempoResumeJobs(playingDeckId)
+            cancelPhaseResumeJobs(playingDeckId)
+            completeStopDeckCore(playingDeckId)
+            revokeAllEnvelopes()
+            armed = false
+        } finally {
+            // Story 3.4 review fix: only revoke if this cycle is still the current one — a
+            // superseded cycle's finally must not wipe the successor's freshly-armed envelopes.
+            if (armed && generation == armedGeneration) revokeAllEnvelopes()
+        }
+    }
+
+    /**
+     * Suspends until [deckId]'s true render-side audible position reaches [targetFrame], paced by
+     * [transitionPollIntervalMs]. Liveness guard: [transitionMaxStalledPolls] consecutive polls
+     * with an unchanged reading (frozen output clock) expire the wait and return anyway - the
+     * caller then acts immediately, which beats hanging the transition forever. Cancellation
+     * propagates through the pacing delay (structured-concurrency clean).
+     */
+    private suspend fun awaitAudibleBoundary(deckId: DeckId, targetFrame: Long) {
+        var lastReading = audioEnginePort.audiblePositionFrames(deckId)
+        var stalledPolls = 0
+        while (audioEnginePort.audiblePositionFrames(deckId) < targetFrame) {
+            delay(transitionPollIntervalMs)
+            val now = audioEnginePort.audiblePositionFrames(deckId)
+            stalledPolls = if (now == lastReading) stalledPolls + 1 else 0
+            lastReading = now
+            if (stalledPolls >= transitionMaxStalledPolls) return
+        }
+    }
+
+    /** Unpauses and plays the held deck, dispatching `DeckPlaying` like a manual load does. */
+    private fun startHeldDeck(deckId: DeckId) {
+        audioEnginePort.setDecodedSourcePaused(deckId, false)
+        decks[deckId]?.play()
+        store.dispatch(Command.DeckPlaying(deckId))
+    }
+
+    /**
+     * Task 6's degradation path: the candidate plays NOW (legacy Story 3.3 behavior) because no
+     * transition could be armed, with [message] disclosing why - never a silent downgrade.
+     */
+    private fun degradeToImmediatePlay(deckId: DeckId, message: String) {
+        startHeldDeck(deckId)
+        store.dispatch(Command.DeckMessage(deckId, message))
+    }
+
+    /** Revokes EVERY deck's committed envelope under the publish lock (interruption/completion cleanup). */
+    private fun revokeAllEnvelopes() {
+        synchronized(publishLock) {
+            if (lastPublishedSnapshot.envelopes.isEmpty()) return
+            val snapshot = lastPublishedSnapshot.copy(envelopes = emptyMap())
+            audioEnginePort.publish(snapshot)
+            lastPublishedSnapshot = snapshot
+        }
+    }
+
+    /**
+     * Story 3.4 Task 6: cancels any in-flight mix cycle and revokes every deck's committed
+     * envelope. Called from every user entry point that invalidates an armed transition
+     * ([onStop], [onTrackTap], a superseding [requestMixCycle]): user action wins over
+     * automation (AD-4), and an orphaned ramp must never keep holding a deck silent. Idempotent;
+     * safe when nothing is armed. The cancelled cycle's own `finally`-block revoke makes cleanup
+     * converge even when cancellation lands between the two envelope publishes.
+     */
+    private fun interruptArmedTransition() {
+        mixCycleJob?.cancel()
+        mixCycleJob = null
+        armedGeneration++ // story 3.4 review fix: orphaned finally blocks see stale generation
+        revokeAllEnvelopes()
+    }
+
     private companion object {
         const val TRANSPORT_SYNC_INTERVAL_MS = 200L
 
         /** Story 3.2: how many bars of boundaries each publish commits ahead of the deck. */
         const val SCHEDULE_WINDOW_BARS = 32
+
+        /**
+         * Story 3.4 Task 6: default pacing for the armed-transition awaits (deferred start /
+         * completion stop) — a poll pace, not musical timing.
+         */
+        const val DEFAULT_TRANSITION_POLL_INTERVAL_MS = 250L
+
+        /**
+         * Story 3.4 Task 6: default stalled-poll budget for those awaits — 12 consecutive
+         * unchanged audible readings (~3 s at the default pacing) expire the wait and act
+         * immediately instead of hanging the transition.
+         */
+        const val DEFAULT_TRANSITION_MAX_STALLED_POLLS = 12
     }
 }

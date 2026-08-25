@@ -23,6 +23,11 @@ object MixerReducer {
         if (command is Command.CrossfaderChanged) {
             return state.copy(crossfader = command.value.coerceIn(0f, 1f))
         }
+        // Story 3.4 (FR-3.5): third global command — snaps to the nearest allowed mix window
+        // (defensive; the UI only ever offers allowed values) and touches no deck.
+        if (command is Command.MixWindowChanged) {
+            return state.copy(mixWindowBars = Command.nearestAllowedMixWindow(command.bars))
+        }
         val deckId = command.deckIdOrNull() ?: return state
         val deck = state.decks[deckId] ?: return state
         val updatedDeck = when (command) {
@@ -141,6 +146,8 @@ object MixerReducer {
             )
 
             is Command.CrossfaderChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
+
+            is Command.MixWindowChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
         }
         return state.copy(decks = state.decks + (deckId to updatedDeck))
     }
@@ -162,5 +169,6 @@ object MixerReducer {
         is Command.DeckJogNudged -> deckId
         is Command.PhaseAutomationResumed -> deckId
         is Command.CrossfaderChanged -> null
+        is Command.MixWindowChanged -> null
     }
 }
