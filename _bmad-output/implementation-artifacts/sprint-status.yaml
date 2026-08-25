@@ -89,7 +89,7 @@ development_status:
   3-2-beat-grid-bar-phase-scheduling: done
   3-3-mixplan-commit-gating-survival: done
   3-4-transition-scheduling-volume-envelope: done
-  3-5-continuous-auto-dj-loop: backlog
+  3-5-continuous-auto-dj-loop: ready-for-dev
   3-6-override-support-skip-the-pick-or-force-a-track: backlog
   3-7-versioned-mixerstate-mixplan-serialization-contract: backlog
   epic-3-retrospective: optional
