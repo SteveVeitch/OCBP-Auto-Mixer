@@ -1,5 +1,7 @@
 package com.ocbpautomixer.app
 
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -92,6 +94,7 @@ class MainActivity : ComponentActivity() {
                     noRepeatPoolRepository = noRepeatPoolRepository,
                     mixPlanRepository = mixPlanRepository,
                     trackAnalysisResolver = trackAnalysisResolver,
+                    libraryRepository = repository,
                 )
             }
             val mixerController = remember {
@@ -100,9 +103,13 @@ class MainActivity : ComponentActivity() {
                     audioEnginePort = audioEngine,
                     trackAnalysisResolver = trackAnalysisResolver,
                     analysisRepository = analysisRepository,
+                    libraryRepository = repository,
                     mixCycleEngine = mixCycleEngine,
                 )
             }
+            // Story 4.0: attach the controller to the process-scoped holder so
+            // MediaPlaybackService can access it for media-session command dispatch.
+            remember { MediaSessionHolder.attach(mixerController) }
             App(
                 libraryPicker = libraryPicker,
                 repository = repository,
@@ -112,5 +119,19 @@ class MainActivity : ComponentActivity() {
                 mixerController = mixerController,
             )
         }
+        // Story 4.0 (AD-17, AD-24): start the media foreground service so the mixer
+        // stays alive in background and Android Auto can project transport controls.
+        // API 26+ required for startForegroundService(); below that, fall back to startService().
+        val serviceIntent = Intent(this, MediaPlaybackService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(serviceIntent)
+        } else {
+            startService(serviceIntent)
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        MediaSessionHolder.detach()
     }
 }

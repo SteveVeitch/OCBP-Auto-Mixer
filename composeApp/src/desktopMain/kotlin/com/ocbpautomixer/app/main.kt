@@ -99,6 +99,7 @@ fun main() = application {
                 noRepeatPoolRepository = noRepeatPoolRepository,
                 mixPlanRepository = mixPlanRepository,
                 trackAnalysisResolver = trackAnalysisResolver,
+                libraryRepository = repository,
             )
         }
         val mixerController = remember {
@@ -107,6 +108,7 @@ fun main() = application {
                 audioEnginePort = audioEngine,
                 trackAnalysisResolver = trackAnalysisResolver,
                 analysisRepository = analysisRepository,
+                libraryRepository = repository,
                 mixCycleEngine = mixCycleEngine,
             )
         }

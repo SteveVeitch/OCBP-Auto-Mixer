@@ -38,6 +38,8 @@ kotlin {
                 implementation(libs.androidx.activity.compose)
                 implementation(libs.androidx.documentfile)
                 implementation(libs.sqldelight.android.driver)
+                // Story 4.0: MediaSessionCompat for Android Auto / foreground service.
+                implementation(libs.media.session)
                 // Story 2.1 diagnostic harness dependency, now also the real Story 2.3
                 // composition-root need: MainActivity constructs the concrete OboeAudioEngine +
                 // AndroidDecodePort here, same DI pattern as Story 1.2's DatabaseDriverFactory.

@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Story 4.0 (AD-24): permissions for media foreground service and notifications. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application
         android:label="OCBP Auto Mixer"
         android:theme="@style/AppTheme">
@@ -13,6 +18,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Story 4.0 (AD-17, AD-24): Media3 session service for Android Auto projection
+             and background playback. foregroundServiceType="mediaPlayback" enables the
+             foreground-service notification and keeps the mixer alive in background/standby.
+             Intent filter makes the app browsable in Android Auto's media launcher. -->
+        <service
+            android:name=".MediaPlaybackService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="android.media.browse.AUDIO_BROWSABLE" />
+            </intent-filter>
+        </service>
         <!-- AudioEngineSoakActivity (Story 2.1 build-spike harness) is registered in the
              debug-only manifest (src/debug/AndroidManifest.xml), not here - a release build
              never merges that entry in, so the component does not exist to launch even though
