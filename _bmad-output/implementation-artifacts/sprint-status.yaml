@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-08-26 (epic-3-retrospective done)
+last_updated: 2026-08-26 (epic-4 started, stories 4.0+4.1 created)
 project: OCBP Auto Mixer
 project_key: NOKEY
 tracking_system: file-system
@@ -94,8 +94,9 @@ development_status:
   3-7-versioned-mixerstate-mixplan-serialization-contract: done
   epic-3-retrospective: done
 
-  epic-4: backlog
-  4-1-session-save-restore-epoch-re-anchor: backlog
+  epic-4: in-progress
+  4-0-media3-session-adapter-skeleton: ready-for-dev
+  4-1-session-save-restore-epoch-re-anchor: ready-for-dev
   4-2-media-foreground-service-background-continuity: backlog
   4-3-android-auto-media-projection: backlog
   4-4-cross-target-parity-gate: backlog
