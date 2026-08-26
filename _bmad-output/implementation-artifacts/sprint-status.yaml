@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-08-25 (3-4 done)
+last_updated: 2026-08-26 (epic-3-retrospective done)
 project: OCBP Auto Mixer
 project_key: NOKEY
 tracking_system: file-system
@@ -84,7 +84,7 @@ development_status:
   # deferring again. Epic 2 stays in-progress until this closes.
   2-17-android-instrumented-audio-regression-harness: done
 
-  epic-3: in-progress
+  epic-3: done
   3-1-harmonic-bpm-picker: done
   3-2-beat-grid-bar-phase-scheduling: done
   3-3-mixplan-commit-gating-survival: done
@@ -92,7 +92,7 @@ development_status:
   3-5-continuous-auto-dj-loop: done
   3-6-override-support-skip-the-pick-or-force-a-track: done
   3-7-versioned-mixerstate-mixplan-serialization-contract: done
-  epic-3-retrospective: optional
+  epic-3-retrospective: done
 
   epic-4: backlog
   4-1-session-save-restore-epoch-re-anchor: backlog
@@ -150,3 +150,13 @@ action_items:
     owner: "Amelia (Dev)"
     status: open
     note: "Discovered during Story 3-1's code-review patch verification (2026-08-17); rigorously confirmed pre-existing and unrelated to Story 3.1 via git stash to clean HEAD (81e75aa) — reproduced on the unmodified baseline too, alongside at least one clean pass on that same baseline. Not fixed as part of Story 3.1 (out of scope, belongs to an already-done story's test file)."
+  - epic: 3
+    action: "Chunk Epic 4 stories to fit ~60-70% context consumption; split 4.1 and 4.2 into smaller layer-specific stories if analysis shows they're heavy"
+    owner: "Steve (PM) + Amelia (Dev)"
+    status: open
+    note: "Epic 3 retrospective insight — LLM credit exhaustion at 80-90% consumed correlated with rushed final 10-20% and verification gaps. Target stories that fit comfortably in one session."
+  - epic: 3
+    action: "Add adb emu fold/unfold cold-boot recovery to standing E2E method notes"
+    owner: "Amelia (Dev)"
+    status: open
+    note: "Carried from Epic 2 retro action item 6; still open. Needed for Epic 4 session-restore verification."
