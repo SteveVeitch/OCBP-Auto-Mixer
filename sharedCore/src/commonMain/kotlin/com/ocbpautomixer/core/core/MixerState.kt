@@ -22,4 +22,14 @@ data class MixerState(
      * transitions only, never retroactively.
      */
     val mixWindowBars: Int = Command.DEFAULT_MIX_WINDOW_BARS,
+
+    /**
+     * Story 3.5 (FR-4.1, AD-2): when `true`, the auto-DJ loop continues after each transition
+     * completes — the control thread immediately begins the next mix cycle on the opposite deck.
+     * Set to `true` when the user starts a set via library pick; set to `false` when the user
+     * explicitly stops both decks or the session ends. NOT toggled by individual play/pause on
+     * one deck, EQ/tempo/jog adjustments, or skip/force — user input wins per control (AD-4)
+     * without cancelling the loop.
+     */
+    val autoDjEngaged: Boolean = false,
 )

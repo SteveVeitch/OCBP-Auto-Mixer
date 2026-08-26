@@ -173,6 +173,16 @@ sealed interface Command {
      */
     data class MixWindowChanged(val bars: Int) : Command
 
+    /**
+     * Story 3.5 (FR-4.1, AD-2/AD-4): sets [MixerState.autoDjEngaged]. The fourth global
+     * (deck-less) command — same "always user, no automation variant" shape as
+     * [MasterVolumeChanged]/[CrossfaderChanged]/[MixWindowChanged]. Dispatched by the UI when
+     * the user starts a set (engaged = `true`) or explicitly stops both decks (engaged =
+     * `false`). NOT toggled by individual play/pause, EQ/tempo/jog, or skip/force — user input
+     * wins per control (AD-4) without cancelling the loop.
+     */
+    data class AutoDjEngagedChanged(val engaged: Boolean) : Command
+
     companion object {
         /** FR-3.3's ±8% DJ-standard BPM tolerance — the real, reducer-enforced tempo range (Story 2.8; promoted from `DeckColumn`'s Story 2.6 display-only constants). */
         const val TEMPO_MIN = 0.92f

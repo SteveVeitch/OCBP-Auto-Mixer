@@ -98,6 +98,13 @@ class MixerController(
     private var mixCycleJob: Job? = null
 
     /**
+     * Story 3.5: the active library filter captured at mix-cycle request time — used by the
+     * auto-DJ loop to re-trigger the next cycle on transition completion without requiring the
+     * caller to re-provide it.
+     */
+    private var lastMixCycleFilter: LibraryFilter = LibraryFilter()
+
+    /**
      * Story 3.4 review fix: monotonic generation counter for armed transitions. Incremented on
      * every interrupt; armCommittedTransition captures the current generation and its finally block
      * only revokes envelopes when the generation still matches — preventing a superseded cycle's
@@ -385,6 +392,9 @@ class MixerController(
             deck.play()
             store.dispatch(Command.DeckPlaying(deckId))
         }
+        // Story 3.5 (FR-4.1/AC-3): if both decks are now not-playing and auto-DJ is engaged,
+        // disengage it. The dispatch above is synchronous, so the state is already updated.
+        disengageAutoDjIfBothStopped()
     }
 
     /** Ports `App.kt#onStopDeck`'s exact pre-Story-2.5 logic. */
@@ -419,6 +429,10 @@ class MixerController(
         // cleared now-playing identity and revokes this deck's schedule (deck-scoped - the
         // other deck's committed schedule is untouched).
         publishScheduleIfDue(deckId)
+        // Story 3.5 (FR-4.1/AC-3): if both decks are now not-playing and auto-DJ is engaged,
+        // disengage it — the user explicitly stopped the set. Runs inside the same coroutine
+        // that dispatched DeckStopped, so the state is already updated.
+        disengageAutoDjIfBothStopped()
     }
 
     /** Cancels every pending EQ automation-resume timer for [deckId] (Story 2.7 code review). */
@@ -434,6 +448,24 @@ class MixerController(
     /** Cancels the pending phase (jog) automation-resume timer for [deckId], if any (Story 2.8). */
     private fun cancelPhaseResumeJobs(deckId: DeckId) {
         phaseResumeJobs.remove(deckId)?.cancel()
+    }
+
+    /**
+     * Story 3.5 (FR-4.1/AC-3): if all decks are not-playing and auto-DJ is engaged, disengage
+     * it — the user explicitly stopped/paused the set. Called from [completeStopDeckCore] (inside
+     * its coroutine, after the DeckStopped dispatch) and from [onPlayPause] (synchronous, after
+     * the play/pause dispatch). NOT called from the auto-DJ loop's own completion path — when
+     * the transition completes normally, the incoming deck is still playing so the check is a
+     * no-op, and the loop continues.
+     */
+    private fun disengageAutoDjIfBothStopped() {
+        if (!store.state.value.autoDjEngaged) return
+        val allStopped = decks.keys.all { deckId ->
+            store.state.value.decks[deckId]?.transportState != DeckTransportState.PLAYING
+        }
+        if (allStopped) {
+            store.dispatch(Command.AutoDjEngagedChanged(false))
+        }
     }
 
     /**
@@ -484,6 +516,17 @@ class MixerController(
      */
     fun onMixWindowChanged(bars: Int) {
         store.dispatch(Command.MixWindowChanged(bars))
+    }
+
+    /**
+     * Story 3.5 (FR-4.1, AD-2/AD-4): sets or clears [MixerState.autoDjEngaged]. The UI dispatches
+     * `engaged = true` when the user starts a set (the initial mix cycle), and `engaged = false`
+     * when the user explicitly stops/pauses both decks. NOT toggled by individual play/pause,
+     * EQ/tempo/jog, or skip/force — user input wins per control (AD-4) without cancelling the
+     * loop.
+     */
+    fun onAutoDjEngagedChanged(engaged: Boolean) {
+        store.dispatch(Command.AutoDjEngagedChanged(engaged))
     }
 
     /**
@@ -569,6 +612,7 @@ class MixerController(
     fun requestMixCycle(activeFilter: LibraryFilter, playingDeckId: DeckId, freedDeckId: DeckId) {
         val engine = mixCycleEngine ?: return
         interruptArmedTransition()
+        lastMixCycleFilter = activeFilter // Story 3.5: captured for auto-DJ loop re-trigger
         val playingState = store.state.value.decks[playingDeckId]
         mixCycleJob = scope.launch {
             val outcome = try {
@@ -705,6 +749,29 @@ class MixerController(
             completeStopDeckCore(playingDeckId)
             revokeAllEnvelopes()
             armed = false
+
+            // Story 3.5 (FR-4.1, AD-2): auto-DJ loop — when engaged, immediately begin the next
+            // mix cycle on the opposite deck. The outgoing deck (now stopped) becomes the freed
+            // deck; the incoming deck (now playing) becomes the playing deck. User input wins per
+            // control (AD-4) but does not cancel the loop — this hook fires only after the
+            // transition fully completes and all envelopes are revoked.
+            //
+            // Wrapped in scope.launch to decouple from the current mixCycleJob: requestMixCycle
+            // calls interruptArmedTransition() which cancels the CURRENT job (this coroutine).
+            // Running in a fresh coroutine avoids the self-cancellation interfering with the new
+            // cycle's launch and state setup.
+            if (store.state.value.autoDjEngaged) {
+                val filter = lastMixCycleFilter
+                val nextPlaying = freedDeckId
+                val nextFreed = playingDeckId
+                scope.launch {
+                    requestMixCycle(
+                        activeFilter = filter,
+                        playingDeckId = nextPlaying,
+                        freedDeckId = nextFreed,
+                    )
+                }
+            }
         } finally {
             // Story 3.4 review fix: only revoke if this cycle is still the current one — a
             // superseded cycle's finally must not wipe the successor's freshly-armed envelopes.

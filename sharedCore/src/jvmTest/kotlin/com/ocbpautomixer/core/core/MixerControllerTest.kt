@@ -1347,4 +1347,188 @@ class MixerControllerTest {
         assertEquals(GainRamp(180_000L, 1_620_000L, 1f, 0f), envelopes.getValue(DeckId.DECK_2))
         assertEquals(GainRamp(0L, 1_440_000L, 0f, 1f), envelopes.getValue(DeckId.DECK_1))
     }
+
+    // --- Story 3.5: Continuous auto-DJ loop ---
+
+    @Test
+    fun `autoDjEngaged flag is set via onAutoDjEngagedChanged and reflected in MixerState`() {
+        val fx = newMixCycleController()
+        assertEquals(false, fx.controller.state.value.autoDjEngaged)
+
+        fx.controller.onAutoDjEngagedChanged(true)
+        assertEquals(true, fx.controller.state.value.autoDjEngaged)
+
+        fx.controller.onAutoDjEngagedChanged(false)
+        assertEquals(false, fx.controller.state.value.autoDjEngaged)
+    }
+
+    @Test
+    fun `transition completion triggers next mix cycle on opposite deck when auto-DJ is engaged`() {
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val c1 = insertAnalyzedCandidate(fx, "file:///c1.wav", bpm = 128f)
+        val c2 = insertAnalyzedCandidate(fx, "file:///c2.wav", bpm = 128f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        // Engage auto-DJ and start the first cycle.
+        fx.controller.onAutoDjEngagedChanged(true)
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        // Wait for cycle 1 to arm (envelopes committed, DECK_2 loaded but held).
+        waitUntil(timeoutMs = 8_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true &&
+                fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == c1
+        }
+
+        // Advance past the start boundary — DECK_2 starts playing.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 180_001L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+
+        // Advance past the outgoing ramp end — transition completes, auto-DJ should trigger cycle 2.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 900_001L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED
+        }
+
+        // Cycle 2 should now be in flight: DECK_1 loaded with the next candidate.
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId == c2
+        }
+        assertEquals(
+            c2,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId,
+            "cycle 2 must load c2 onto DECK_1",
+        )
+    }
+
+    @Test
+    fun `user EQ adjustment mid-transition does not cancel the auto-DJ loop`() {
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val c1 = insertAnalyzedCandidate(fx, "file:///c1.wav", bpm = 128f)
+        val c2 = insertAnalyzedCandidate(fx, "file:///c2.wav", bpm = 128f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.onAutoDjEngagedChanged(true)
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+        waitUntil(timeoutMs = 8_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true
+        }
+
+        // User adjusts EQ mid-transition — onEqChanged does NOT interrupt the armed transition
+        // (it only dispatches DeckEqChanged + starts the resume timer). The key invariant under
+        // test is that the auto-DJ flag remains engaged despite user input (AD-4, AC-3).
+        fx.controller.onEqChanged(DeckId.DECK_1, EqBand.BASS, 0.7f)
+
+        assertEquals(true, fx.controller.state.value.autoDjEngaged, "EQ adjustment must not disengage auto-DJ")
+
+        // Envelopes are still armed (EQ does not interrupt transitions). Complete cycle 1 normally.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 180_001L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 900_001L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED
+        }
+
+        // Auto-DJ should still trigger cycle 2 despite the mid-transition EQ adjustment.
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId == c2
+        }
+    }
+
+    @Test
+    fun `pool exhaustion halts the auto-DJ loop with no spin`() {
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val c1 = insertAnalyzedCandidate(fx, "file:///c1.wav", bpm = 128f)
+        // Only one candidate — after it's consumed, the pool is exhausted.
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.onAutoDjEngagedChanged(true)
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+        waitUntil(timeoutMs = 8_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true
+        }
+
+        // Complete cycle 1 — auto-DJ triggers cycle 2, but the pool is exhausted.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 180_001L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 900_001L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED
+        }
+
+        // Cycle 2 must surface the exhausted message — no third cycle should start.
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).statusMessage == Command.POOL_EXHAUSTED_MESSAGE
+        }
+        Thread.sleep(500) // grace window: a spurious third cycle would load within this window
+        assertEquals(
+            null,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId,
+            "exhaustion must not load anything onto DECK_1",
+        )
+    }
+
+    @Test
+    fun `stopping both decks disengages auto-DJ`() {
+        val fx = newMixCycleController()
+        fx.controller.onAutoDjEngagedChanged(true)
+        assertEquals(true, fx.controller.state.value.autoDjEngaged)
+
+        fx.controller.onStop(DeckId.DECK_1)
+        // DECK_2 is already stopped (default), so both are now stopped — auto-DJ should disengage.
+        waitUntil(timeoutMs = 2_000) { !fx.controller.state.value.autoDjEngaged }
+    }
+
+    @Test
+    fun `pausing both decks disengages auto-DJ`() {
+        val fx = newMixCycleController()
+        fx.controller.onTrackTap(DeckId.DECK_1, 1L, "A", source("a"))
+        fx.controller.onTrackTap(DeckId.DECK_2, 2L, "B", source("b"))
+        waitUntil {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING &&
+                fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+        fx.controller.onAutoDjEngagedChanged(true)
+
+        // Pause both decks — auto-DJ should disengage.
+        fx.controller.onPlayPause(DeckId.DECK_1)
+        fx.controller.onPlayPause(DeckId.DECK_2)
+        waitUntil(timeoutMs = 2_000) { !fx.controller.state.value.autoDjEngaged }
+    }
+
+    @Test
+    fun `pausing one deck does not disengage auto-DJ`() {
+        val fx = newMixCycleController()
+        fx.controller.onTrackTap(DeckId.DECK_1, 1L, "A", source("a"))
+        fx.controller.onTrackTap(DeckId.DECK_2, 2L, "B", source("b"))
+        waitUntil {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING &&
+                fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+        fx.controller.onAutoDjEngagedChanged(true)
+
+        fx.controller.onPlayPause(DeckId.DECK_1)
+        Thread.sleep(100)
+        assertEquals(true, fx.controller.state.value.autoDjEngaged, "pausing one deck must not disengage auto-DJ")
+    }
 }

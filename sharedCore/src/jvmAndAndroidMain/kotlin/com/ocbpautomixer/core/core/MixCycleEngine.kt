@@ -195,6 +195,14 @@ class MixCycleEngine(
 
             val commitFrame = audioEnginePort.currentFrame()
             noRepeatPoolRepository.markPlayed(trackId = candidate.track.id, frame = commitFrame, sessionId = sessionId)
+            // AD-7/AD-6: the outgoing (playing) track has finished its turn — mark it as played
+            // so the auto-DJ loop's next cycle (whose freed deck is the old playing deck) won't
+            // re-pick it when roles swap. Without this, the old playing track is excluded only by
+            // the picker's playingTrackId parameter (one cycle behind) and resurfaces as a valid
+            // candidate in the next cycle.
+            if (playingTrackId != null && playingTrackId > 0L) {
+                noRepeatPoolRepository.markPlayed(trackId = playingTrackId, frame = commitFrame, sessionId = sessionId)
+            }
             val plan = buildPlan(
                 sessionId = sessionId,
                 activeFilter = activeFilter,

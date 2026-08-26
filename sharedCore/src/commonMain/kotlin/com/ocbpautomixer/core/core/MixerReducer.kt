@@ -28,6 +28,10 @@ object MixerReducer {
         if (command is Command.MixWindowChanged) {
             return state.copy(mixWindowBars = Command.nearestAllowedMixWindow(command.bars))
         }
+        // Story 3.5 (FR-4.1): fourth global command — sets autoDjEngaged, touches no deck.
+        if (command is Command.AutoDjEngagedChanged) {
+            return state.copy(autoDjEngaged = command.engaged)
+        }
         val deckId = command.deckIdOrNull() ?: return state
         val deck = state.decks[deckId] ?: return state
         val updatedDeck = when (command) {
@@ -148,6 +152,8 @@ object MixerReducer {
             is Command.CrossfaderChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
 
             is Command.MixWindowChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
+
+            is Command.AutoDjEngagedChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
         }
         return state.copy(decks = state.decks + (deckId to updatedDeck))
     }
@@ -170,5 +176,6 @@ object MixerReducer {
         is Command.PhaseAutomationResumed -> deckId
         is Command.CrossfaderChanged -> null
         is Command.MixWindowChanged -> null
+        is Command.AutoDjEngagedChanged -> null
     }
 }
