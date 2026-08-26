@@ -11,3 +11,9 @@ enum class DeckId {
     DECK_1,
     DECK_2,
 }
+
+/** Story 3.6: returns the other deck in a two-deck system. */
+fun DeckId.other(): DeckId = when (this) {
+    DeckId.DECK_1 -> DeckId.DECK_2
+    DeckId.DECK_2 -> DeckId.DECK_1
+}

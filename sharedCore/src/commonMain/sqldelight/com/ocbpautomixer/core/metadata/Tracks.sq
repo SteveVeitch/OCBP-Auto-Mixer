@@ -31,6 +31,13 @@ SELECT uri, missing FROM tracks;
 count:
 SELECT COUNT(*) AS track_count FROM tracks WHERE missing = 0;
 
+selectById:
+SELECT tracks.id AS id, tracks.uri AS uri, tracks.file_name AS file_name, tracks.title AS title,
+       tags.genre AS genre, tags.artist AS artist, tags.album AS album, tags.year AS year
+FROM tracks
+LEFT JOIN tags ON tags.track_id = tracks.id
+WHERE tracks.id = ?;
+
 selectAll:
 SELECT tracks.id AS id, tracks.uri AS uri, tracks.file_name AS file_name, tracks.title AS title,
        tags.genre AS genre, tags.artist AS artist, tags.album AS album, tags.year AS year

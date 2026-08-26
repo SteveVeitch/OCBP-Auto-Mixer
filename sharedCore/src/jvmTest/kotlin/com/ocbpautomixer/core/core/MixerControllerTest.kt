@@ -968,12 +968,14 @@ class MixerControllerTest {
             noRepeatPoolRepository = noRepeatPoolRepository,
             mixPlanRepository = mixPlanRepository,
             trackAnalysisResolver = resolver,
+            libraryRepository = libraryRepository,
         )
         val controller = MixerController(
             decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2),
             audioEnginePort = audioEnginePort,
             trackAnalysisResolver = resolver,
             analysisRepository = analysisRepository,
+            libraryRepository = libraryRepository,
             mixCycleEngine = engine,
             transitionPollIntervalMs = transitionPollIntervalMs,
             transitionMaxStalledPolls = transitionMaxStalledPolls,
@@ -1530,5 +1532,115 @@ class MixerControllerTest {
         fx.controller.onPlayPause(DeckId.DECK_1)
         Thread.sleep(100)
         assertEquals(true, fx.controller.state.value.autoDjEngaged, "pausing one deck must not disengage auto-DJ")
+    }
+
+    // ── Story 3.6: onSkip() ───────────────────────────────────────────────────────
+
+    @Test
+    fun `onSkip discards the armed transition and re-picks on the freed deck`() {
+        val fx = newArmedFixture()
+        waitUntil(timeoutMs = 8_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true
+        }
+        val deck2TrackBefore = fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId
+
+        fx.controller.onSkip()
+
+        // The armed transition must be interrupted (envelopes revoked)
+        waitUntil(timeoutMs = 4_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isEmpty() == true
+        }
+        // After skip, the freed deck (DECK_2) must have been cleared and a new cycle must re-pick.
+        // The new cycle is triggered by requestMixCycle with the remaining candidate.
+        waitUntil(timeoutMs = 8_000) {
+            val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+            deck2.nowPlayingTrackId != deck2TrackBefore || deck2.statusMessage != null
+        }
+    }
+
+    @Test
+    fun `onSkip with no playing deck is a no-op`() {
+        val fx = newMixCycleController()
+        // Both decks stopped — onSkip should return without crashing.
+        fx.controller.onSkip()
+        Thread.sleep(100)
+        assertEquals(null, fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId)
+        assertEquals(null, fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId)
+    }
+
+    @Test
+    fun `onSkip clears the freed deck before re-picking`() {
+        val fx = newArmedFixture()
+        // The armed transition has committed DECK_2 with a candidate but it is held stopped.
+        val deck2State = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+        assertTrue(deck2State.nowPlayingTrackId != null, "armed deck must have a committed candidate")
+
+        fx.controller.onSkip()
+
+        // After skip, the freed deck's committed candidate must be cleared.
+        waitUntil(timeoutMs = 4_000) {
+            val cleared = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+            cleared.transportState == DeckTransportState.STOPPED
+        }
+        // A re-pick cycle fires; with the candidate cleared from the pool, exhaustion is expected.
+        waitUntil(timeoutMs = 8_000) {
+            val cleared = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+            cleared.statusMessage == Command.POOL_EXHAUSTED_MESSAGE || cleared.nowPlayingTrackId != null
+        }
+    }
+
+    // ── Story 3.6: onForceTrack() ─────────────────────────────────────────────────
+
+    @Test
+    fun `onForceTrack bypasses the picker and loads the forced track`() {
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val forcedId = insertTrack(fx.database, "file:///forced.wav")
+        saveAnalysisRow(fx, forcedId, bpm = 130f, key = "1A", grid = BeatGrid.fromBpm(130f, 48_000))
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING
+        }
+
+        fx.controller.onForceTrack(DeckId.DECK_2, forcedId)
+
+        waitUntil(timeoutMs = 8_000) {
+            val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+            deck2.nowPlayingTrackId == forcedId && deck2.transportState == DeckTransportState.PLAYING
+        }
+    }
+
+    @Test
+    fun `onForceTrack when no playing deck falls back to onTrackTap`() {
+        val fx = newMixCycleController()
+        val forcedId = insertTrack(fx.database, "file:///forced.wav")
+
+        fx.controller.onForceTrack(DeckId.DECK_1, forcedId)
+
+        // Without a playing deck, the fallback path calls onTrackTap directly.
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId == forcedId
+        }
+    }
+
+    @Test
+    fun `onForceTrack interrupts an armed transition before loading`() {
+        val fx = newArmedFixture()
+        val forcedId = insertTrack(fx.database, "file:///forced.wav")
+        saveAnalysisRow(fx, forcedId, bpm = 130f, key = "1A", grid = BeatGrid.fromBpm(130f, 48_000))
+
+        fx.controller.onForceTrack(DeckId.DECK_2, forcedId)
+
+        // The armed transition must be interrupted (envelopes revoked).
+        waitUntil(timeoutMs = 4_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isEmpty() == true
+        }
+        // The forced track must land on the target deck.
+        waitUntil(timeoutMs = 8_000) {
+            val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+            deck2.nowPlayingTrackId == forcedId && deck2.transportState == DeckTransportState.PLAYING
+        }
     }
 }

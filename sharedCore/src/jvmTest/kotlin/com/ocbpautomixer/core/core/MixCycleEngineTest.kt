@@ -206,6 +206,7 @@ class MixCycleEngineTest {
             noRepeatPoolRepository = noRepeatPoolRepository,
             mixPlanRepository = mixPlanRepository,
             trackAnalysisResolver = resolver,
+            libraryRepository = libraryRepository,
             analysisCommitWaitFrames = analysisCommitWaitFrames,
             pollIntervalMs = 25L,
             maxStalledPolls = maxStalledPolls,
@@ -294,7 +295,8 @@ class MixCycleEngineTest {
                 playingTrackId = 999L,
                 playingBpm = 128f,
                 autoplay = false,
-            ) { }
+                onEvent = {},
+            )
         }
 
         val committed = assertIs<MixCycleOutcome.Committed>(outcome)
@@ -535,5 +537,99 @@ class MixCycleEngineTest {
         val poolState = fx.poolStateRepository.get("s1")
         assertTrue(poolState != null && poolState.exhausted)
         assertEquals(0L, poolState.totalPoolSize)
+    }
+
+    // ── Story 3.6: force-track override (FR-3.6, AD-6) ─────────────────────────────
+
+    @Test
+    fun `forceTrackId bypasses picker and commits the named track with OVERRIDE match type`() = runBlocking {
+        val fx = Fixture()
+        val forcedId = fx.insertTrack("file:///forced.wav")
+        fx.analyze(forcedId, bpm = 140f, key = "5A")
+
+        val outcome = withTimeout(20_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = null,
+                playingBpm = null,
+                onEvent = {},
+                forceTrackId = forcedId,
+            )
+        }
+
+        val committed = assertIs<MixCycleOutcome.Committed>(outcome)
+        assertEquals(forcedId, committed.plan.chosenTrackId)
+        assertEquals(MatchType.OVERRIDE, committed.plan.matchType)
+        assertTrue(fx.noRepeatPoolRepository.excludedTrackIds("s1").contains(forcedId))
+        assertEquals(DeckTransportState.PLAYING, fx.deck2.transportState)
+    }
+
+    @Test
+    fun `forceTrackId with a nonexistent track returns Refused`() = runBlocking {
+        val fx = Fixture()
+        val outcome = withTimeout(20_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = null,
+                playingBpm = null,
+                onEvent = {},
+                forceTrackId = 999_999L,
+            )
+        }
+        assertIs<MixCycleOutcome.Refused>(outcome)
+        assertEquals(DeckTransportState.STOPPED, fx.deck2.transportState)
+    }
+
+    @Test
+    fun `forceTrackId with an undecodable track returns Refused`() = runBlocking {
+        val fx = Fixture(openThrowsForUris = setOf("file:///bad.wav"))
+        val forcedId = fx.insertTrack("file:///bad.wav")
+
+        val outcome = withTimeout(20_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = null,
+                playingBpm = null,
+                onEvent = {},
+                forceTrackId = forcedId,
+            )
+        }
+        assertIs<MixCycleOutcome.Refused>(outcome)
+        assertEquals(DeckTransportState.STOPPED, fx.deck2.transportState)
+    }
+
+    @Test
+    fun `forceTrackId records the plan as exhausted=false with the override in the candidate pool`() = runBlocking {
+        val fx = Fixture()
+        val forcedId = fx.insertTrack("file:///forced.wav")
+        fx.analyze(forcedId, bpm = 130f, key = "1A")
+
+        withTimeout(20_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = null,
+                playingBpm = null,
+                onEvent = {},
+                forceTrackId = forcedId,
+            )
+        }
+
+        val plan = fx.mixPlanRepository.getLatestPlan("s1")!!
+        assertFalse(plan.exhausted)
+        assertEquals(forcedId, plan.chosenTrackId)
+        assertEquals(MatchType.OVERRIDE, plan.matchType)
+        assertTrue(plan.candidatePool.isEmpty(), "force-track path bypasses the picker — no candidate pool is recorded")
     }
 }

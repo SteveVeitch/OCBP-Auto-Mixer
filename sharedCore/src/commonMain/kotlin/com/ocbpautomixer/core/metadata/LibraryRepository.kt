@@ -112,6 +112,9 @@ class LibraryRepository(
 
     fun count(): Long = database.tracksQueries.count().executeAsOne()
 
+    /** Story 3.6: look up a single track by primary key — for force-track override (AD-6). */
+    fun getById(id: Long): LibraryTrack? = database.tracksQueries.selectById(id).executeAsOneOrNull()?.toLibraryTrack()
+
     /**
      * Open-time sweep (AC-3, AD-22): rows under [rootIdentifier] that are no longer present on disk
      * are tombstoned (kept, flagged `missing`) — never deleted mid-session; rows that have come
@@ -179,6 +182,17 @@ class LibraryRepository(
     )
 
     private fun SelectAll.toLibraryTrack() = LibraryTrack(
+        id = id,
+        uri = uri,
+        fileName = file_name,
+        title = title,
+        genre = genre,
+        artist = artist,
+        album = album,
+        year = year,
+    )
+
+    private fun SelectById.toLibraryTrack() = LibraryTrack(
         id = id,
         uri = uri,
         fileName = file_name,

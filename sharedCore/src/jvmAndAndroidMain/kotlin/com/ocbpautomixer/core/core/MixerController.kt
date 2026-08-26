@@ -13,6 +13,8 @@ import com.ocbpautomixer.core.core.schedule.TransitionPlanner
 import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.LibraryFilter
+import com.ocbpautomixer.core.metadata.LibraryRepository
+import com.ocbpautomixer.core.metadata.audioSourceFor
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -62,6 +64,9 @@ class MixerController(
     // control thread touches the sidecar", and Story 2.2's contract that Epic 3 consumes the
     // Analyzer/repository interface rather than opening its own lane).
     private val analysisRepository: AnalysisRepository,
+    /** Story 3.6 (FR-3.6): force-track override — resolves a track by primary key when the
+     *  caller bypasses the picker. Nullable so tests of earlier stories compile unchanged. */
+    private val libraryRepository: LibraryRepository? = null,
     // Story 2.7: test-injection seam ONLY — do not expose as a user-facing setting (see KDoc on
     // `onEqChanged`). Default is the real AD-4/AC-3 "3 seconds" requirement.
     private val automationResumeDelayMs: Long = 3_000L,
@@ -530,6 +535,60 @@ class MixerController(
     }
 
     /**
+     * Story 3.6 (FR-3.6, AD-17): skip the engine's current pick and re-pick at the next bar
+     * boundary. Interrupts any armed transition (aborting the envelope), stops the freed deck
+     * (clearing the discarded candidate), and triggers a new mix cycle on the freed deck. The
+     * playing deck continues uninterrupted. When auto-DJ is engaged, the loop continues after
+     * the new cycle completes. When nothing is armed, skips to the next candidate on the freed
+     * deck.
+     */
+    fun onSkip() {
+        interruptArmedTransition()
+        val playingDeckId = determinePlayingDeck() ?: return
+        val freedDeckId = playingDeckId.other()
+        // Stop the freed deck to clear any discarded candidate from an interrupted transition.
+        val freedDeckState = store.state.value.decks[freedDeckId]
+        if (freedDeckState?.nowPlayingTrackId != null || freedDeckState?.transportState != DeckTransportState.STOPPED) {
+            completeStopDeckCore(freedDeckId)
+        }
+        val playingState = store.state.value.decks[playingDeckId]
+        if (playingState != null && playingState.transportState == DeckTransportState.PLAYING) {
+            requestMixCycle(
+                activeFilter = lastMixCycleFilter,
+                playingDeckId = playingDeckId,
+                freedDeckId = freedDeckId,
+            )
+        }
+    }
+
+    /**
+     * Story 3.6 (FR-3.6, AD-6): force a specific track onto [deckId] regardless of the picker's
+     * score. Interrupts any armed transition, stops the target deck, and triggers a mix cycle with
+     * [forceTrackId] — the engine bypasses the picker, loads the specified track, and records a
+     * MixPlan with [MatchType.OVERRIDE].
+     */
+    fun onForceTrack(deckId: DeckId, forceTrackId: Long) {
+        interruptArmedTransition()
+        completeStopDeckCore(deckId)
+        val playingDeckId = deckId.other()
+        val playingState = store.state.value.decks[playingDeckId]
+        if (playingState != null && playingState.transportState == DeckTransportState.PLAYING) {
+            requestMixCycle(
+                activeFilter = lastMixCycleFilter,
+                playingDeckId = playingDeckId,
+                freedDeckId = deckId,
+                forceTrackId = forceTrackId,
+            )
+        } else {
+            // No playing deck — the forced track plays immediately without a mix cycle.
+            val libraryRepository = libraryRepository ?: return
+            val track = libraryRepository.getById(forceTrackId) ?: return
+            val source = audioSourceFor(track.uri)
+            onTrackTap(deckId, track.id, track.title, source)
+        }
+    }
+
+    /**
      * Real tempo-slider entry point (Story 2.8, AD-4/AC-1/AC-2/AC-3). Identical shape to
      * [onEqChanged] but against `ControlId.TEMPO` directly (one tempo control per deck, no
      * `EqBand`-style indirection needed). [onSpeedBump] routes through this exact method too —
@@ -609,7 +668,15 @@ class MixerController(
      * dispatches [Command.MIX_CYCLE_FAILED_MESSAGE] instead of escaping the scope. No-op when no
      * engine was wired.
      */
-    fun requestMixCycle(activeFilter: LibraryFilter, playingDeckId: DeckId, freedDeckId: DeckId) {
+    fun requestMixCycle(
+        activeFilter: LibraryFilter,
+        playingDeckId: DeckId,
+        freedDeckId: DeckId,
+        /** Story 3.6 (FR-3.6): one-shot force-track override — bypasses the picker and commits
+         *  the specified track with MatchType.OVERRIDE. Cleared after each call (auto-DJ loop
+         *  re-triggers without it). */
+        forceTrackId: Long? = null,
+    ) {
         val engine = mixCycleEngine ?: return
         interruptArmedTransition()
         lastMixCycleFilter = activeFilter // Story 3.5: captured for auto-DJ loop re-trigger
@@ -624,11 +691,13 @@ class MixerController(
                     playingTrackId = playingState?.nowPlayingTrackId,
                     playingBpm = playingState?.bpm,
                     autoplay = false,
-                ) { event ->
-                    when (event) {
-                        is MixCycleEvent.Loading -> store.dispatch(Command.DeckMessage(event.deckId, event.message))
-                    }
-                }
+                    onEvent = { event ->
+                        when (event) {
+                            is MixCycleEvent.Loading -> store.dispatch(Command.DeckMessage(event.deckId, event.message))
+                        }
+                    },
+                    forceTrackId = forceTrackId,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -837,6 +906,18 @@ class MixerController(
         mixCycleJob = null
         armedGeneration++ // story 3.4 review fix: orphaned finally blocks see stale generation
         revokeAllEnvelopes()
+    }
+
+    /**
+     * Story 3.6: determines which deck is currently playing — used by [onSkip] to identify the
+     * playing deck so the freed deck can be re-picked. Returns the first PLAYING deck, or null
+     * when both are stopped (nothing to skip from).
+     */
+    private fun determinePlayingDeck(): DeckId? {
+        for ((deckId, state) in store.state.value.decks) {
+            if (state.transportState == DeckTransportState.PLAYING) return deckId
+        }
+        return null
     }
 
     private companion object {

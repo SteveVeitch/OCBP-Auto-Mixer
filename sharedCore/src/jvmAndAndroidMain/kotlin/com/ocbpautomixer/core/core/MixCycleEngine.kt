@@ -8,6 +8,7 @@ import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.LibraryFilter
+import com.ocbpautomixer.core.metadata.LibraryRepository
 import com.ocbpautomixer.core.metadata.LibraryTrack
 import com.ocbpautomixer.core.metadata.NoRepeatPoolRepository
 import com.ocbpautomixer.core.metadata.PoolStateRepository
@@ -100,6 +101,9 @@ class MixCycleEngine(
     private val noRepeatPoolRepository: NoRepeatPoolRepository,
     private val mixPlanRepository: MixPlanRepository,
     private val trackAnalysisResolver: TrackAnalysisResolver,
+    /** Story 3.6: force-track override (FR-3.6, AD-6) — looks up a track by primary key when
+     *  the caller bypasses the picker. */
+    private val libraryRepository: LibraryRepository,
     /**
      * Bounded-wait budget for one candidate's analysis to land, in MASTER-CLOCK frames
      * (48 kHz anchor: 480_000 frames = 10 s). Injectable for tests.
@@ -139,10 +143,62 @@ class MixCycleEngine(
         playingBpm: Float?,
         autoplay: Boolean = true,
         onEvent: (MixCycleEvent) -> Unit,
+        /** Story 3.6 (FR-3.6, AD-6): when set, bypasses the picker entirely and commits this
+         *  track onto [freedDeckId] with [MatchType.OVERRIDE]. The normal commit mechanics
+         *  (clear → load → use → plan → no-repeat) are unchanged. */
+        forceTrackId: Long? = null,
     ): MixCycleOutcome {
         val freedDeck = decks[freedDeckId] ?: return MixCycleOutcome.Refused
         if (freedDeck.transportState != DeckTransportState.STOPPED) {
             return MixCycleOutcome.Refused
+        }
+
+        // Story 3.6 (FR-3.6, AD-6): force-track override — bypass the picker entirely and commit
+        // the specified track with MatchType.OVERRIDE. The normal commit mechanics (clear → load →
+        // use → plan → no-repeat) are unchanged.
+        if (forceTrackId != null) {
+            val decisionFrame = audioEnginePort.currentFrame()
+            val forcedTrack = libraryRepository.getById(forceTrackId)
+                ?: return MixCycleOutcome.Refused
+            val source = audioSourceFor(forcedTrack.uri)
+            audioEnginePort.clearDecodedTrackSource(freedDeckId)
+            freedDeck.load(source)
+            if (freedDeck.lastError != null) return MixCycleOutcome.Refused
+            audioEnginePort.useDecodedTrackSource(freedDeckId)
+            if (autoplay) {
+                audioEnginePort.setDecodedSourcePaused(freedDeckId, false)
+                freedDeck.play()
+            }
+            val commitFrame = audioEnginePort.currentFrame()
+            noRepeatPoolRepository.markPlayed(trackId = forceTrackId, frame = commitFrame, sessionId = sessionId)
+            if (playingTrackId != null && playingTrackId > 0L) {
+                noRepeatPoolRepository.markPlayed(trackId = playingTrackId, frame = commitFrame, sessionId = sessionId)
+            }
+            val analysis = runCatching { analysisRepository.loadAnalysis(forceTrackId) }.getOrNull()
+            val plan = MixPlan(
+                sessionId = sessionId,
+                planId = "$sessionId-cycle-$decisionFrame-$forceTrackId",
+                decisionFrame = decisionFrame,
+                playingTrackId = playingTrackId ?: NO_PLAYING_TRACK_SENTINEL,
+                playingBpm = playingBpm,
+                playingKey = null,
+                candidatePool = emptyList(),
+                filterApplied = FilterSnapshot(),
+                noRepeatExcluded = emptyList(),
+                chosenTrackId = forceTrackId,
+                chosenBpm = analysis?.bpm,
+                chosenKey = analysis?.musicalKey,
+                matchType = MatchType.OVERRIDE,
+            )
+            mixPlanRepository.recordPlan(plan)
+            poolStateRepository.upsert(
+                sessionId = sessionId,
+                totalPoolSize = 1L,
+                analysisPendingCount = 0L,
+                exhausted = false,
+                lastUpdatedFrame = commitFrame,
+            )
+            return MixCycleOutcome.Committed(freedDeckId, forcedTrack, plan)
         }
 
         val decisionFrame = audioEnginePort.currentFrame()
