@@ -1,11 +1,14 @@
 package com.ocbpautomixer.core.core
 
+import kotlinx.serialization.Serializable
+
 /**
  * Per-deck 3-band EQ state (Story 2.5 seed for Story 2.7's real EQ; AD-3's MixerState shape
  * requirement). `0.5f` is the flat/center placeholder convention — Story 2.7 may refine the exact
  * scale/curve, but the shape (three independent bands) is fixed here so later stories don't need
  * to reshape [DeckState].
  */
+@Serializable
 data class EqState(
     val bass: Float = 0.5f,
     val mid: Float = 0.5f,

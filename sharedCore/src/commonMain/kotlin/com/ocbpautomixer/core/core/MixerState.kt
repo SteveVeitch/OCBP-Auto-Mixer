@@ -1,5 +1,7 @@
 package com.ocbpautomixer.core.core
 
+import kotlinx.serialization.Serializable
+
 /**
  * The single authoritative mixer state (Story 2.5, AD-3): "one MixerState owned by the engine
  * core; all user input and automation emit commands into one action pipeline; a single reducer
@@ -11,6 +13,7 @@ package com.ocbpautomixer.core.core
  * automated — crossfader is user-only per-deck-gain-drives-the-envelope-instead, master volume is
  * explicitly user-only).
  */
+@Serializable
 data class MixerState(
     val decks: Map<DeckId, DeckState> = DeckId.entries.associateWith { DeckState(id = it) },
     val crossfader: Float = 0.5f,

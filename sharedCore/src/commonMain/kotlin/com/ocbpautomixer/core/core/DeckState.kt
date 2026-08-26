@@ -2,6 +2,7 @@ package com.ocbpautomixer.core.core
 
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.audio.DeckTransportState
+import kotlinx.serialization.Serializable
 
 /**
  * One deck's full authoritative state (Story 2.5, AD-3/AD-4/AD-21). Reuses the existing
@@ -12,6 +13,7 @@ import com.ocbpautomixer.core.audio.DeckTransportState
  * they exist purely so this shape is final and Stories 2.7/2.8/2.9/3.4 don't need to reshape it
  * later. [automationEngaged] defaults every [ControlId] to `false` — no automation exists yet.
  */
+@Serializable
 data class DeckState(
     val id: DeckId,
     val transportState: DeckTransportState = DeckTransportState.STOPPED,

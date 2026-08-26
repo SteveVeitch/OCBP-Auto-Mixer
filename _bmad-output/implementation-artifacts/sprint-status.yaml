@@ -91,7 +91,7 @@ development_status:
   3-4-transition-scheduling-volume-envelope: done
   3-5-continuous-auto-dj-loop: done
   3-6-override-support-skip-the-pick-or-force-a-track: done
-  3-7-versioned-mixerstate-mixplan-serialization-contract: backlog
+  3-7-versioned-mixerstate-mixplan-serialization-contract: done
   epic-3-retrospective: optional
 
   epic-4: backlog
