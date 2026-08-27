@@ -99,7 +99,7 @@ fun App(
     var message by remember { mutableStateOf("") }
     var ingesting by remember { mutableStateOf(false) }
     var pickerOpen by remember { mutableStateOf(false) }
-    var filter by remember { mutableStateOf(LibraryFilter()) }
+    var filter by remember { mutableStateOf(configStore.load().activeFilter) }
     var filterOptions by remember { mutableStateOf(LibraryFilterOptions()) }
     var librarySize by remember { mutableStateOf<Long?>(null) }
     var reloadTick by remember { mutableStateOf(0) }
@@ -234,6 +234,19 @@ fun App(
                 stageGrant(grant)
                 message = ""
             }
+        }
+    }
+
+    /**
+     * Story 4.1 review decision D3: the active filter also persists via the config layer
+     * (`LibraryConfig.activeFilter`) so it survives app kill/restart — the frozen `SessionSnapshot`
+     * v1 schema deliberately has no filter carrier. Same load-copy-save discipline as
+     * [persistConfig]; a config write failure never disturbs the in-memory filter (runCatching).
+     */
+    fun setFilter(newFilter: LibraryFilter) {
+        filter = newFilter
+        runCatching {
+            configStore.save(configStore.load().copy(activeFilter = newFilter))
         }
     }
 
@@ -469,7 +482,7 @@ fun App(
 
                     filter.isActive && listByFilter.first == filter && listByFilter.second.isEmpty() -> FilterEmptyState(
                         filter = filter,
-                        onIncludeAll = { filter = filter.cleared() },
+                        onIncludeAll = { setFilter(filter.cleared()) },
                     )
 
                     // Re-query in flight for the selected filter: show a loading placeholder rather
@@ -480,7 +493,7 @@ fun App(
                         tracks = listByFilter.second,
                         options = filterOptions,
                         filter = filter,
-                        onFilterChange = { filter = it },
+                        onFilterChange = ::setFilter,
                         onAddLibrary = ::pickAndStage,
                         onOpenSettings = { showSettings = true },
                         onBackToMixer = { screen = AppScreen.MIXER },

@@ -120,10 +120,16 @@ class MainActivity : ComponentActivity() {
             // cold open. Load runs off the composition scope; a null/unreadable snapshot (or one
             // carrying an unknown schema version) reads as null → the app cold-starts with an
             // empty MixerState and shows the library-pick flow (UX-DR24).
-            LaunchedEffect(Unit) {
-                val snapshot = withContext(Dispatchers.IO) { sessionStore.load() }
-                if (snapshot != null) {
-                    mixerController.restoreSession(snapshot)
+            // Review P2 (code review 2026-08-27): gated on savedInstanceState == null so a fold/
+            // rotate recreation never re-restores mid-lifecycle over a session that its own
+            // onDestroy just saved; the controller's restoredOnce guard is the belt-and-suspenders
+            // defense on top of this gate.
+            if (savedInstanceState == null) {
+                LaunchedEffect(Unit) {
+                    val snapshot = withContext(Dispatchers.IO) { sessionStore.load() }
+                    if (snapshot != null) {
+                        mixerController.restoreSession(snapshot)
+                    }
                 }
             }
             // Story 4.0: attach the controller to the process-scoped holder so

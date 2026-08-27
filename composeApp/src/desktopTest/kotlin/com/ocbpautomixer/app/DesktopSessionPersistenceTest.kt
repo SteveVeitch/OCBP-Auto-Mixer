@@ -46,6 +46,11 @@ class DesktopSessionPersistenceTest {
         persistence().save(json)
 
         assertEquals(json, persistence().load())
+        // Review P6 (code review 2026-08-27): the loaded platform bytes must also pass the schema
+        // gate — the read path is only trusted if deserialize() accepts what the file produced.
+        val restored = SessionSerializer.deserialize(persistence().load()!!)!!
+        assertEquals(42L, restored.epochProgress.currentTrackId)
+        assertEquals(12_000L, restored.epochProgress.timeInCurrentTrackMs)
         // The file landed in the configured location, with the parent directory created.
         val written = File(dir, "session.json")
         assertEquals(true, written.isFile)

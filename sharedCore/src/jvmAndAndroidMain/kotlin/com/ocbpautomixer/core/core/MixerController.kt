@@ -110,6 +110,22 @@ class MixerController(
      */
     private val sessionId: String = Uuid.random().toString()
 
+    /**
+     * Story 4.1 review P2: idempotency guard for [restoreSession] — restore runs exactly once per
+     * controller lifetime, whatever the caller's lifecycle. The composition root re-fires its
+     * cold-open restore on Activity recreation (rotation/fold) after calling saveSession() in
+     * onDestroy, which would otherwise re-restore mid-lifecycle over the live decks; the first
+     * restore through this guard sticks and every later call is a no-op.
+     */
+    private var restoredOnce = false
+
+    /**
+     * Story 4.1 review decision D2: last periodic-save wall-clock timestamp (debounce anchoring
+     * only — AD-20's master frame clock owns musical timing). Write-guarded by the transport-sync
+     * loop, which runs on a single `Dispatchers.Default` coroutine, so no lock is needed.
+     */
+    private var savedAtMs = 0L
+
     /** Story 3.3: the in-flight mix cycle, if any — a new request supersedes (cancels) it. */
     private var mixCycleJob: Job? = null
 
@@ -264,27 +280,39 @@ class MixerController(
     fun saveSession() {
         val sessionStore = sessionStore ?: return
         val state = this.store.state.value
-        sessionStore.save(buildSnapshot(state))
+        buildSnapshot(state)?.let { sessionStore.save(it) }
     }
 
     /**
-     * Story 4.1 (FR-4.2, AD-5): hydrates the engine from a restored [snapshot], re-anchoring the
-     * deck positions via [SessionEpochMapper] (clock already reset at frame 0 by process start,
-     * AD-20). Dispatched once during startup before any user input or transport sync. Restoring
-     * is a projection-safe operation: the restored [MixerState] flows through the one command
-     * pipeline ([Command.SessionRestored]) exactly like every other state change (AD-3).
+     * Story 4.1 review decision D2: debounced periodic save driven by the transport-sync loop so
+     * a session survives not just graceful teardown but an LMK kill/force-stop where no teardown
+     * callback fires (AD-5). Runs on the same `Dispatchers.Default` loop as the transport sync —
+     * never the main thread — and rides [SessionStore.save]'s no-throw guarantee (review P1), so
+     * a disk hiccup costs one missed snapshot and nothing else. The epoch contract is unchanged:
+     * each write re-captures time-in-current-track from the live deck positions.
+     *
+     * @param now wall-clock `System.currentTimeMillis()` — debounce anchoring only, never used
+     * for musical timing (AD-20 the master frame clock owns that).
      */
-    fun restoreSession(snapshot: SessionSnapshot) {
-        val reanchored = SessionEpochMapper.applyEpochReanchor(snapshot)
-        store.dispatch(Command.SessionRestored(reanchored))
+    private fun periodicSaveIfDue(now: Long) {
+        if (sessionStore == null) return
+        if (now - savedAtMs < PERIODIC_SAVE_INTERVAL_MS) return
+        val anyPlaying = store.state.value.decks.values.any { it.transportState == DeckTransportState.PLAYING }
+        if (!anyPlaying) return
+        savedAtMs = now
+        saveSession()
     }
 
-    private fun buildSnapshot(state: MixerState): SessionSnapshot {
+    /** Returns the snapshot to persist, or `null` when there is no deck to anchor epoch progress
+     *  on (review P3 — schema-valid but structurally corrupt JSON must not crash the save with
+     *  `.first()` on an empty decks map). */
+    private fun buildSnapshot(state: MixerState): SessionSnapshot? {
         // Pick the playing deck, else the first non-stopped deck, else Deck 1 as fallback.
         val target = state.decks.entries
             .firstOrNull { it.value.transportState == DeckTransportState.PLAYING }
             ?: state.decks.entries.firstOrNull { it.value.transportState != DeckTransportState.STOPPED }
-            ?: state.decks.entries.first()
+            ?: state.decks.entries.firstOrNull()
+            ?: return null
         val epochProgress = EpochProgress(
             currentTrackId = target.value.nowPlayingTrackId,
             timeInCurrentTrackMs = SessionEpochMapper.framesToMs(target.value.positionFrames),
@@ -294,6 +322,82 @@ class MixerController(
             mixerState = state,
             epochProgress = epochProgress,
         )
+    }
+
+    /**
+     * Story 4.1 (FR-4.2, AD-5): hydrates the engine from a restored [snapshot], re-anchoring the
+     * deck positions via [SessionEpochMapper] (clock already reset at frame 0 by process start,
+     * AD-20). Runs once per controller lifetime (review P2 — see [restoredOnce]); later calls are
+     * no-ops so Activity recreation cannot re-restore mid-lifecycle. Restoring is a
+     * projection-safe operation: the restored [MixerState] flows through the one command pipeline
+     * ([Command.SessionRestored]) exactly like every other state change (AD-3).
+     *
+     * **Review decision D1 (engine reconnect):** beyond the state projection, every deck whose
+     * restored state says a track is loaded and live is re-loaded onto the real [Deck] and
+     * resumed — without this, no audio resumes and the 200 ms transport-sync poller clobbers the
+     * restored "playing at position" state from the fresh STOPPED decks within a render frame.
+     * Position is from the track head: decode-seek infrastructure does not exist in the render
+     * graph (a deferred item; the poller re-syncs the projection to the real deck's head position
+     * on the first tick either way). PAUSED decks restore loaded-but-silent; STOPPED decks are
+     * left clean (their restored state has no track loaded under normal reducer semantics).
+     */
+    fun restoreSession(snapshot: SessionSnapshot) {
+        if (restoredOnce) return
+        restoredOnce = true
+        val reanchored = SessionEpochMapper.applyEpochReanchor(snapshot)
+        store.dispatch(Command.SessionRestored(reanchored))
+        reconnectRestoredDecks(reanchored)
+    }
+
+    /**
+     * Review decision D1: reloads the restored deck states onto the real [Deck]s so the set
+     * actually resumes. Skips gracefully when no library repository was wired (tests of earlier
+     * stories construct the controller without one) or the track is gone/unloadable — a failed
+     * reconnect degrades to the restored projection + the deck's own error message, never a hang.
+     */
+    private fun reconnectRestoredDecks(state: MixerState) {
+        val libraryRepository = libraryRepository ?: return
+        for ((deckId, deckState) in state.decks) {
+            val trackId = deckState.nowPlayingTrackId ?: continue
+            val savedTransport = deckState.transportState
+            // A STOPPED deck restores clean with no media behind it; only live decks (PLAYING or
+            // PAUSED) need a real decoder re-linked behind the restored state.
+            if (savedTransport != DeckTransportState.PLAYING && savedTransport != DeckTransportState.PAUSED) continue
+            val deck = decks[deckId] ?: continue
+            val track = runCatching { libraryRepository.getById(trackId) }.getOrNull() ?: continue
+            val source = audioSourceFor(track.uri)
+            if (!deck.canLoad(source)) {
+                store.dispatch(Command.DeckMessage(deckId, Command.CANNOT_PLAY_MESSAGE))
+                continue
+            }
+            loadJobs[deckId]?.cancel()
+            loadJobs[deckId] = scope.launch {
+                audioEnginePort.clearDecodedTrackSource(deckId)
+                deck.load(source)
+                val loadError = deck.lastError
+                if (loadError != null) {
+                    store.dispatch(Command.DeckMessage(deckId, loadError))
+                    return@launch
+                }
+                audioEnginePort.useDecodedTrackSource(deckId)
+                store.dispatch(Command.DeckTrackLoaded(deckId, track.id, track.title))
+                if (savedTransport == DeckTransportState.PLAYING) {
+                    audioEnginePort.setDecodedSourcePaused(deckId, false)
+                    deck.play()
+                    store.dispatch(Command.DeckPlaying(deckId))
+                } else {
+                    audioEnginePort.setDecodedSourcePaused(deckId, true)
+                    // Deck has no load-without-play: start then immediately pause so the
+                    // decode-ahead loop stays idle and the projection matches the paused state.
+                    deck.play()
+                    deck.pause()
+                    store.dispatch(Command.DeckPaused(deckId))
+                }
+                // Same commit-on-resolution as onTrackTap: republish so an already-analyzed
+                // track gets its schedule committed, or an analysis-pending one revokes it (AD-8).
+                publishScheduleIfDue(deckId)
+            }
+        }
     }
 
     /**
@@ -327,6 +431,9 @@ class MixerController(
                     )
                 }
                 delay(TRANSPORT_SYNC_INTERVAL_MS)
+                // Story 4.1 review decision D2: debounced periodic save while a deck plays — the
+                // loop's own Default dispatcher (never the main thread) and the same cadence tick.
+                periodicSaveIfDue(System.currentTimeMillis())
             }
         }
     }
@@ -981,6 +1088,9 @@ class MixerController(
 
     private companion object {
         const val TRANSPORT_SYNC_INTERVAL_MS = 200L
+
+        /** Story 4.1 review decision D2: debounce for the periodic session save (AD-5). */
+        const val PERIODIC_SAVE_INTERVAL_MS = 5_000L
 
         /** Story 3.2: how many bars of boundaries each publish commits ahead of the deck. */
         const val SCHEDULE_WINDOW_BARS = 32

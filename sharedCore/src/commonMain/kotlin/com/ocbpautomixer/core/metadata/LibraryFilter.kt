@@ -1,5 +1,7 @@
 package com.ocbpautomixer.core.metadata
 
+import kotlinx.serialization.Serializable
+
 /** The four tag dimensions a track can be filtered by (FR-1.2). */
 enum class FilterDimension(val label: String) {
     Genre("Genre"),
@@ -11,8 +13,11 @@ enum class FilterDimension(val label: String) {
 /**
  * Four-dimension tag filter (AD-11): all values null = include-all (FR-1.3). Chips combine as AND
  * across dimensions; a track has exactly one value per dimension, so per-dimension it is
- * single-select. Pure value object — no persistence (session persistence is Story 4.1).
+ * single-select. Pure value object. Marked [Serializable] so the active filter survives across
+ * app restarts via `LibraryConfig.activeFilter` (Story 4.1 review — a config-layer channel, not
+ * the frozen Story 3.7 session schema; session persistence is Story 4.1).
  */
+@Serializable
 data class LibraryFilter(
     val genre: String? = null,
     val artist: String? = null,

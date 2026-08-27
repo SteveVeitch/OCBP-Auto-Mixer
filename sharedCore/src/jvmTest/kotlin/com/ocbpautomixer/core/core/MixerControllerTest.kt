@@ -25,12 +25,17 @@ import com.ocbpautomixer.core.metadata.TagReadResult
 import com.ocbpautomixer.core.metadata.TagWriter
 import com.ocbpautomixer.core.metadata.TrackTags
 import com.ocbpautomixer.core.metadata.db.AppDatabase
+import com.ocbpautomixer.core.persist.EpochProgress
+import com.ocbpautomixer.core.persist.SessionPersistence
+import com.ocbpautomixer.core.persist.SessionSnapshot
+import com.ocbpautomixer.core.persist.SessionStore
 import com.ocbpautomixer.core.mixplan.HarmonicBpmPicker
 import com.ocbpautomixer.core.mixplan.MixPlanRepository
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
@@ -132,6 +137,20 @@ private class FakeAudioEnginePort : AudioEnginePort {
 
 private class FakeTagExtractor(private val result: TagReadResult) : TagExtractor {
     override fun extract(source: AudioSource): TagReadResult = result
+}
+
+/** In-memory [SessionPersistence] so restore tests run off-platform (Story 4.1 review D1). */
+private class FakeSessionPersistence : SessionPersistence {
+    var stored: String? = null
+    override fun save(json: String) {
+        stored = json
+    }
+
+    override fun load(): String? = stored
+
+    override fun clear() {
+        stored = null
+    }
 }
 
 private class FakeTagWriter : TagWriter {
@@ -1043,6 +1062,141 @@ class MixerControllerTest {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).statusMessage == Command.POOL_EXHAUSTED_MESSAGE
         }
         assertEquals(null, fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId)
+    }
+
+    // --- Story 4.1 review decision D1: engine reconnect on restore ---
+    //
+    // The review finding: restoreSession only swapped the state projection; the live Decks were
+    // never re-loaded, so no audio resumed and the transport-sync poller clobbered the restored
+    // "playing" state within one tick. These tests prove the real Deck + engine link is restored.
+
+    @Test
+    fun `restoreSession reloads a live saved deck onto the real Deck and resumes playback (review D1)`() {
+        val decodePort = FakeDecodePort()
+        val deck1 = Deck(decodePort) { _, _ -> 0 }
+        val deck2 = Deck(decodePort) { _, _ -> 0 }
+        val audioEnginePort = FakeAudioEnginePort()
+        val database = inMemoryDatabase()
+        val analysisRepository = AnalysisRepository(database)
+        val trackId = insertTrack(database, "file:///resume.wav")
+        val libraryRepository = LibraryRepository(
+            database,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            sourceFileName = { null },
+        )
+        val resolver = TrackAnalysisResolver(
+            decodePort = decodePort,
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+        val controller = MixerController(
+            decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2),
+            audioEnginePort = audioEnginePort,
+            trackAnalysisResolver = resolver,
+            analysisRepository = analysisRepository,
+            libraryRepository = libraryRepository,
+            sessionStore = SessionStore(FakeSessionPersistence()),
+        )
+
+        controller.restoreSession(
+            SessionSnapshot(
+                mixerState = MixerState(
+                    decks = mapOf(
+                        DeckId.DECK_1 to DeckState(
+                            id = DeckId.DECK_1,
+                            transportState = DeckTransportState.PLAYING,
+                            nowPlayingTrackId = trackId,
+                            nowPlayingTitle = "Resumed Track",
+                        ),
+                        DeckId.DECK_2 to DeckState(id = DeckId.DECK_2),
+                    ),
+                ),
+                epochProgress = EpochProgress(currentTrackId = trackId, timeInCurrentTrackMs = 0L),
+            ),
+        )
+
+        // The REAL Deck is re-linked and playing — not just the state projection.
+        waitUntil { deck1.transportState == DeckTransportState.PLAYING }
+        waitUntil {
+            controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING
+        }
+        assertEquals(trackId, controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId)
+        assertTrue(
+            audioEnginePort.activeDecks().contains(DeckId.DECK_1),
+            "the resumed deck's decoded source must be linked to the engine",
+        )
+        assertFalse(
+            audioEnginePort.isPaused(DeckId.DECK_1),
+            "a restored PLAYING deck must not be engine-paused",
+        )
+    }
+
+    @Test
+    fun `a saved PAUSED deck restores loaded-but-silent, and a second restore is a no-op (review D1, P2)`() {
+        val decodePort = FakeDecodePort()
+        val deck1 = Deck(decodePort) { _, _ -> 0 }
+        val deck2 = Deck(decodePort) { _, _ -> 0 }
+        val audioEnginePort = FakeAudioEnginePort()
+        val database = inMemoryDatabase()
+        val analysisRepository = AnalysisRepository(database)
+        val trackId = insertTrack(database, "file:///resume.wav")
+        val libraryRepository = LibraryRepository(
+            database,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            sourceFileName = { null },
+        )
+        val resolver = TrackAnalysisResolver(
+            decodePort = decodePort,
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+        val controller = MixerController(
+            decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2),
+            audioEnginePort = audioEnginePort,
+            trackAnalysisResolver = resolver,
+            analysisRepository = analysisRepository,
+            libraryRepository = libraryRepository,
+            sessionStore = SessionStore(FakeSessionPersistence()),
+        )
+
+        controller.restoreSession(
+            SessionSnapshot(
+                mixerState = MixerState(
+                    decks = mapOf(
+                        DeckId.DECK_1 to DeckState(
+                            id = DeckId.DECK_1,
+                            transportState = DeckTransportState.PAUSED,
+                            nowPlayingTrackId = trackId,
+                            nowPlayingTitle = "Paused Track",
+                        ),
+                        DeckId.DECK_2 to DeckState(id = DeckId.DECK_2),
+                    ),
+                ),
+                epochProgress = EpochProgress(currentTrackId = trackId, timeInCurrentTrackMs = 1_000L),
+            ),
+        )
+
+        waitUntil { deck1.transportState == DeckTransportState.PAUSED }
+        assertTrue(
+            audioEnginePort.isPaused(DeckId.DECK_1),
+            "a restored PAUSED deck must restore loaded-but-silent",
+        )
+
+        // P2: a second restore (the Activity-recreation path) must be a no-op — the live deck
+        // keeps playing/resuming from the FIRST restore, never clobbered by a fresh cold-open.
+        controller.restoreSession(
+            SessionSnapshot(
+                mixerState = MixerState(),
+                epochProgress = EpochProgress(currentTrackId = null, timeInCurrentTrackMs = 5_000L),
+            ),
+        )
+        assertEquals(DeckTransportState.PAUSED, deck1.transportState)
+        assertEquals(DeckTransportState.PAUSED, controller.state.value.decks.getValue(DeckId.DECK_1).transportState)
+        assertEquals(trackId, controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId)
     }
 
     // --- Story 3.4 Task 6: requestMixCycle as the arming pipeline (deferred start + envelopes) ---

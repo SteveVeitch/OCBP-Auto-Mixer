@@ -198,3 +198,8 @@
 ## Deferred from: code review of 3-3-mixplan-commit-gating-survival (2026-08-21)
 - DeckPlaying dispatch could override a user pause landing mid-commit race (MixerController requestMixCycle Committed branch) — pre-existing onTrackTap pattern, not introduced by 3-3.
 - Rapid double requestMixCycle: superseded cycle cancelled mid-commit can leave the freed deck PLAYING, poisoning the successor into a spurious Refused — 'newer supersedes' design choice; revisit with Story 3.5's continuous loop.
+
+## Deferred from: code review of story 4.1 (2026-08-27)
+
+- `mixTimelinePosition = 0` and empty `planHistory` in persisted snapshots — AC-2's "position maps back onto the fresh timeline" and Task 4's "plan history index" are not populated. Deferred: requires the engine plan-replay/auto-continue machinery whose scope the 4.1 resume-semantics decision resolves. (MixerController.kt:291)
+- AC-5's library-pick flow is asserted only via "empty default MixerState", not UI navigation (no UI test harness in MVP; behavior pre-existing in App.kt). Deferred, pre-existing/verification-only. (SessionPersistenceTest.kt)

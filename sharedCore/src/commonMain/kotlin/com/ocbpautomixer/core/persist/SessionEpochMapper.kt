@@ -23,11 +23,24 @@ object SessionEpochMapper {
     /** 48 kHz output anchor (AD-15). */
     const val SAMPLE_RATE_HZ = 48_000L
 
-    /** Converts wall-clock milliseconds to 48 kHz output frames. */
-    fun msToFrames(ms: Long): Long = ms * SAMPLE_RATE_HZ / 1000L
+    /**
+     * Converts wall-clock milliseconds to 48 kHz output frames. Bounds-checked (review P4,
+     * code review 2026-08-27): a corrupt/oversized persisted Long must not overflow-wrap negative
+     * and silently self-propagate into the next save — clamp to 0 below, saturate at
+     * [Long.MAX_VALUE] above.
+     */
+    fun msToFrames(ms: Long): Long = when {
+        ms <= 0L -> 0L
+        ms > Long.MAX_VALUE / SAMPLE_RATE_HZ -> Long.MAX_VALUE
+        else -> ms * SAMPLE_RATE_HZ / 1000L
+    }
 
-    /** Converts 48 kHz output frames to wall-clock milliseconds. */
-    fun framesToMs(frames: Long): Long = frames * 1000L / SAMPLE_RATE_HZ
+    /** Converts 48 kHz output frames to wall-clock milliseconds. Same bounds discipline as [msToFrames]. */
+    fun framesToMs(frames: Long): Long = when {
+        frames <= 0L -> 0L
+        frames > Long.MAX_VALUE / 1000L -> Long.MAX_VALUE
+        else -> frames * 1000L / SAMPLE_RATE_HZ
+    }
 
     /**
      * Produces the restored [MixerState] for [snapshot], re-anchoring the deck that carries

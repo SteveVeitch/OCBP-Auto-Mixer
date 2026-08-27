@@ -15,11 +15,15 @@ const val DEFAULT_DATABASE_NAME = "ocbp_auto_mixer.db"
  * succeeds (the managed folder is always re-derivable as [libraryRootUri] + [managedFolderName],
  * so no separate persisted identifier is needed for it). [libraryGrantBroken] flags a
  * dead/revoked grant at restore/open (AC-1, AD-22) so the UI can surface the re-grant prompt —
- * a saved JSON without the field deserializes as false (default).
+ * a saved JSON without the field deserializes as false (default). [activeFilter] is the user's
+ * last active library filter, persisted across restarts via this config layer (Story 4.1 review
+ * decision D3 — the frozen `SessionSnapshot` schema has no filter carrier, so the config layer
+ * carries it; a saved JSON without the field deserializes as the empty include-all filter).
  */
 @Serializable
 data class LibraryConfig(
     val managedFolderName: String = DEFAULT_MANAGED_FOLDER_NAME,
     val libraryRootUri: String? = null,
     val libraryGrantBroken: Boolean = false,
+    val activeFilter: LibraryFilter = LibraryFilter(),
 )
