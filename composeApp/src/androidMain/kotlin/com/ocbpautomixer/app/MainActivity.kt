@@ -1,10 +1,13 @@
 package com.ocbpautomixer.app
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
@@ -31,8 +34,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+
+    // Story 4.2 (AD-24): one-shot POST_NOTIFICATIONS request. The result is deliberately
+    // ignored — playback and the foreground service never gate on it (a denial just hides the
+    // notification while the FGS keeps running, which is acceptable by design).
+    private val requestNotificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* no-op */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Story 4.2: a system-restart relaunch (EXTRA_RELAUNCH_FROM_SERVICE) must not re-ask for
+        // POST_NOTIFICATIONS — it would pop the permission dialog over a silent self-heal.
+        // Cleared unconditionally so any user open also lifts a stale in-flight flag.
+        MediaPlaybackService.relaunchInFlight = false
+        if (!intent.getBooleanExtra(MediaPlaybackService.EXTRA_RELAUNCH_FROM_SERVICE, false)) {
+            maybeRequestNotificationPermission()
+        }
         setContent {
             val context = LocalContext.current
             val database = remember {
@@ -138,6 +155,21 @@ class MainActivity : ComponentActivity() {
             // Story 4.1: expose the controller + session store so onDestroy (outside the
             // composition tree) can persist the session at process teardown.
             remember { SessionHolder.attach(sessionStore, mixerController) }
+            // Story 4.2 (AD-17, AD-24): start the media foreground service AFTER the controller
+            // is attached (composition runs before this effect fires), so createSession() in the
+            // service can immediately enter foreground and meet the startForegroundService 5 s
+            // deadline — never a controller-less race. API 26+ requires startForegroundService();
+            // below that, fall back to startService(). Re-fires on composition re-entry
+            // (config-change recreate) where the holder re-attaches first — harmless re-start of
+            // an already-running service.
+            LaunchedEffect(Unit) {
+                val serviceIntent = Intent(context, MediaPlaybackService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(serviceIntent)
+                } else {
+                    startService(serviceIntent)
+                }
+            }
             App(
                 libraryPicker = libraryPicker,
                 repository = repository,
@@ -146,15 +178,6 @@ class MainActivity : ComponentActivity() {
                 libraryScanner = scanner,
                 mixerController = mixerController,
             )
-        }
-        // Story 4.0 (AD-17, AD-24): start the media foreground service so the mixer
-        // stays alive in background and Android Auto can project transport controls.
-        // API 26+ required for startForegroundService(); below that, fall back to startService().
-        val serviceIntent = Intent(this, MediaPlaybackService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent)
-        } else {
-            startService(serviceIntent)
         }
     }
 
@@ -169,5 +192,34 @@ class MainActivity : ComponentActivity() {
         SessionHolder.detach()
         MediaSessionHolder.detach()
         super.onDestroy()
+    }
+
+    /**
+     * Story 4.2 (AD-24): requests the POST_NOTIFICATIONS runtime permission (Android 13+) on
+     * the activity's UI thread, at most until it is granted or permanently denied. Never gates
+     * playback — the foreground service starts regardless and simply posts a hidden notification
+     * while denied. [Build.VERSION_CODES.TIRAMISU] is the floor; below it the permission does
+     * not exist. All state in [PREFS_NOTIFICATION_PERMISSION], never on the service path.
+     */
+    private fun maybeRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            return
+        }
+        val prefs = getSharedPreferences(PREFS_NOTIFICATION_PERMISSION, MODE_PRIVATE)
+        val askedBefore = prefs.getBoolean(PREF_ASKED_NOTIFICATION_PERMISSION, false)
+        // "Don't ask again" (permanent denial): shouldShowRequestPermissionRationale is false
+        // ONLY after a denial with the don't-ask-again box checked — that is the one case we
+        // never re-ask; before the first ask it is also false, but askedBefore disambiguates.
+        if (askedBefore && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+            return
+        }
+        prefs.edit().putBoolean(PREF_ASKED_NOTIFICATION_PERMISSION, true).apply()
+        requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    companion object {
+        private const val PREFS_NOTIFICATION_PERMISSION = "notification_permission"
+        private const val PREF_ASKED_NOTIFICATION_PERMISSION = "asked"
     }
 }

@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
@@ -12,17 +13,21 @@ import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.MediaSessionProjection
 import com.ocbpautomixer.core.core.MixerController
 import com.ocbpautomixer.core.core.MixerState
+import com.ocbpautomixer.core.persist.SessionStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Story 4.0 (AD-17, AD-24): Android foreground service that projects [MixerState] through
@@ -38,6 +43,17 @@ import kotlinx.coroutines.launch
  * - Creates [MediaSessionCompat] in [onCreate] and releases in [onDestroy]
  * - Survives foreground/background transitions (AC-4)
  * - System kill/restart triggers [onStartCommand] which recreates the session
+ *
+ * Story 4.2 (FR-4.2, NFR-4, AD-24): the service is deliberately structured so a system
+ * restart never strands the set:
+ * - a live process restart finds [MediaSessionHolder.controller] still attached and rebuilds
+ *   foreground + notification immediately;
+ * - a full-process kill (`START_STICKY`) restarts the service with no controller and no
+ *   session; after a short attach-grace the service checks for a persisted resumable session
+ *   (Story 4.1's `session.json`, kept fresh by the periodic save) and relaunches `MainActivity`
+ *   with [EXTRA_RELAUNCH_FROM_SERVICE] so the composition root re-anchors the saved session
+ *   and playback self-heals; with no resumable session it stops itself (idle background death —
+ *   never a relaunch with nothing to resume).
  */
 class MediaPlaybackService : android.app.Service() {
 
@@ -53,14 +69,84 @@ class MediaPlaybackService : android.app.Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (mediaSession == null) createSession()
-        // Handle notification action intents (play/pause/next/prev from notification or AA).
-        when (intent?.action) {
-            ACTION_PLAY -> mediaSession?.controller?.transportControls?.play()
-            ACTION_PAUSE -> mediaSession?.controller?.transportControls?.pause()
-            ACTION_NEXT -> mediaSession?.controller?.transportControls?.skipToNext()
-            ACTION_PREV -> mediaSession?.controller?.transportControls?.skipToPrevious()
+        if (mediaSession != null) {
+            // Handle notification action intents (play/pause/next/prev from notification or AA).
+            when (intent?.action) {
+                ACTION_PLAY -> mediaSession?.controller?.transportControls?.play()
+                ACTION_PAUSE -> mediaSession?.controller?.transportControls?.pause()
+                ACTION_NEXT -> mediaSession?.controller?.transportControls?.skipToNext()
+                ACTION_PREV -> mediaSession?.controller?.transportControls?.skipToPrevious()
+            }
+            return START_STICKY
+        }
+        // createSession() bailed: no controller in the process-scoped holder. That happens on a
+        // full-process kill + START_STICKY restart (controller gone with the process) or, rarely,
+        // on a freshly-launched activity whose composition has not attached the controller yet.
+        // Transport actions on a controller-less service are no-ops — the restore path is the
+        // source of truth for audio state (AD-5).
+        if (intent?.action == null) {
+            relaunchOrStopIfLostController()
         }
         return START_STICKY
+    }
+
+    /**
+     * Story 4.2 (AD-5, AD-24): recovers a system-restarted service with no controller.
+     * Waits a short grace window for the composition of a freshly-launched activity to attach
+     * the controller (normal cold-open path — the attach lands within the first frame), then:
+     * - controller appeared → rebuild foreground + session as usual;
+     * - a persisted, resumable session exists (Story 4.1 save) → relaunch [MainActivity] with
+     *   [EXTRA_RELAUNCH_FROM_SERVICE] so its composition root re-anchors and playback resumes
+     *   (AC-4: never silently dropped — the periodic save bounds the staleness to ≤~5 s);
+     * - no resumable session → [stopSelf] (idle background death, nothing to resume).
+     *
+     * One relaunch per process is enforced via [relaunchInFlight]; `MainActivity` clears the
+     * flag when it opens (its own `startForegroundService` then re-triggers this service with
+     * the controller already attached, satisfying the foreground-service deadline).
+     */
+    private fun relaunchOrStopIfLostController() {
+        if (relaunchInFlight) return
+        scope.launch {
+            delay(ATTACH_GRACE_MS)
+            if (relaunchInFlight) return@launch
+            if (MediaSessionHolder.controller != null) {
+                // A fresh activity's composition attached during the grace window.
+                createSession()
+                return@launch
+            }
+            val resumable = withContext(Dispatchers.IO) { hasResumableSession() }
+            if (!resumable) {
+                if (!relaunchInFlight) stopSelf()
+                return@launch
+            }
+            relaunchInFlight = true
+            launchRestoreActivity()
+        }
+    }
+
+    /** True when [SessionStore] holds a snapshot with at least one live (PLAYING/PAUSED) deck —
+     *  the only state worth relaunching the UI for. An all-STOPPED/no-track snapshot is not a
+     *  session to resume (UX-DR24 cold-open semantics). */
+    private fun hasResumableSession(): Boolean {
+        val snapshot = SessionStore(AndroidSessionPersistence(this)).load() ?: return false
+        return snapshot.mixerState.decks.values.any {
+            it.transportState == DeckTransportState.PLAYING ||
+                it.transportState == DeckTransportState.PAUSED
+        }
+    }
+
+    private fun launchRestoreActivity() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(EXTRA_RELAUNCH_FROM_SERVICE, true)
+        }
+        try {
+            startActivity(intent)
+        } catch (e: Exception) {
+            // Relaunch failed (e.g. the app is mid-foreground-stop) — don't crash a system
+            // restart over it; the user's next manual open restores the same saved session.
+            relaunchInFlight = false
+        }
     }
 
     override fun onBind(intent: Intent): android.os.IBinder? = null
@@ -91,7 +177,15 @@ class MediaPlaybackService : android.app.Service() {
             isActive = true
         }
         mediaSession = session
-        startForeground(NOTIFICATION_ID, buildNotification(session))
+        // Story 4.2 (AD-24): targetSdk 34+ requires the mediaPlayback type to be passed
+        // explicitly (manifest-only declaration is no longer sufficient); ServiceCompat's
+        // overload handles the API<Q 0-type case correctly via the single-arg fallback.
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(session), fgsType)
         startStateCollector(controller, session)
     }
 
@@ -301,6 +395,25 @@ class MediaPlaybackService : android.app.Service() {
     companion object {
         private const val NOTIFICATION_ID = 1
         private const val CHANNEL_ID = "ocbp_mixer_playback"
+        /**
+         * Story 4.2 (FR-4.2, AD-5): how long a controller-less service waits for a freshly
+         * launched activity's composition to attach the controller before deciding whether to
+         * relaunch the restore activity. The attach lands within the first composition frame of
+         * any activity start, so 2 s is overwhelmingly generous for the normal cold-open path
+         * while keeping the full-process-kill self-heal snappy.
+         */
+        private const val ATTACH_GRACE_MS = 2_000L
+        /**
+         * Story 4.2: set right before the restore-activity relaunch and cleared by [MainActivity]
+         * when it opens, so repeated START_STICKY recreations can't stack relaunches. Process-
+         * scoped — resets to `false` on any process death, which is exactly the identity-carry
+         * boundary the relaunch needs (@Volatile because it is written on the service's main
+         * thread and read from activity/test threads).
+         */
+        @Volatile
+        internal var relaunchInFlight = false
+        /** Extra on the [MainActivity] intent a system restart uses to relaunch the restore path. */
+        const val EXTRA_RELAUNCH_FROM_SERVICE = "com.ocbpautomixer.EXTRA_RELAUNCH_FROM_SERVICE"
         const val ACTION_PLAY = "com.ocbpautomixer.ACTION_PLAY"
         const val ACTION_PAUSE = "com.ocbpautomixer.ACTION_PAUSE"
         const val ACTION_NEXT = "com.ocbpautomixer.ACTION_NEXT"

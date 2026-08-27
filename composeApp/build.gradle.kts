@@ -63,6 +63,18 @@ kotlin {
                 implementation(kotlin("test"))
             }
         }
+        // Story 4.2: instrumented tests running on ART via connectedDebugAndroidTest, mirroring
+        // platformAudio's Story 2.17 harness (runner 1.6.2, ext-junit 1.2.1, junit 4.13.2).
+        // These prove the foreground-service + media-session glue that Robolectric cannot
+        // exercise (real NotificationManager, real foreground-service transition, real activity
+        // relaunch). Written against org.junit.* like the 2.17 suite — no kotlin("test") here.
+        val androidInstrumentedTest by getting {
+            dependencies {
+                implementation(libs.androidx.test.runner)
+                implementation(libs.androidx.test.ext.junit)
+                implementation(libs.junit)
+            }
+        }
     }
 }
 
@@ -76,6 +88,8 @@ android {
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         versionCode = 1
         versionName = "0.1.0"
+        // Story 4.2: required for connectedDebugAndroidTest to run instrumented tests.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     sourceSets["main"].manifest.srcFile("src/androidMain/AndroidManifest.xml")
