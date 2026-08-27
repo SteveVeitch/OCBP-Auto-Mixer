@@ -2,13 +2,13 @@
 story_id: 4.1
 epic: 4
 title: "Session save/restore with epoch re-anchor"
-status: review
+status: done
 baseline_commit: "NO_VCS"
 ---
 
 # Story 4.1: Session save/restore with epoch re-anchor
 
-Status: review
+Status: done
 
 ## Story
 
@@ -203,3 +203,7 @@ Code review of story 4.1 (2026-08-27). Three parallel layers (Blind Hunter, Edge
 - [x] [Review][Defer] AC-5's library-pick flow is asserted only as "empty default MixerState", not the UI navigation (no UI test harness in MVP; behavior pre-existing in App.kt) [SessionPersistenceTest.kt] — deferred, pre-existing.
 
 Dismissed (noise/handled elsewhere): decode-ahead `positionFrames` as the re-anchor target (per-track "time into track" semantics, consistent with mapper KDoc; the audible-clock notion is moot until Decision 1); restored position not clamped vs totalFrames (poller overwrites within one tick); PLAYING deck with null `nowPlayingTrackId` (consistent with paused semantics); Task 1 expect/actual + `openFileOutput` spec wording (acceptable design evolution — commonMain interface + `SessionStore` keeps the schema gate sharedCore-testable, documented in Completion Notes); `SessionHolder` unsynchronized singleton (both callers intentionally main-thread).
+
+## Change Log
+
+- 2026-08-27 — Status → done. All 3 review decisions + 6 patches applied and committed (`c4a82d1`); regression green (`sharedCore:jvmTest` incl. 2 new restore tests, `composeApp:desktopTest` incl. P6, `composeApp:assembleDebug`). Deferred items recorded in `deferred-work.md`.
