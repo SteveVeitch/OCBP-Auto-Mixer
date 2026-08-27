@@ -43,13 +43,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Story 4.2: a system-restart relaunch (EXTRA_RELAUNCH_FROM_SERVICE) must not re-ask for
-        // POST_NOTIFICATIONS — it would pop the permission dialog over a silent self-heal.
-        // Cleared unconditionally so any user open also lifts a stale in-flight flag.
-        MediaPlaybackService.relaunchInFlight = false
-        if (!intent.getBooleanExtra(MediaPlaybackService.EXTRA_RELAUNCH_FROM_SERVICE, false)) {
-            maybeRequestNotificationPermission()
-        }
+        // Story 4.2 (AD-24): every MainActivity open is now a genuine user-initiated one (either
+        // a true cold open, or the user tapping the media notification's "tap to resume" content
+        // intent — see MediaPlaybackService's class KDoc for why the service no longer tries to
+        // force-launch this activity itself). No special-casing needed here anymore.
+        maybeRequestNotificationPermission()
         setContent {
             val context = LocalContext.current
             val database = remember {
@@ -196,10 +194,19 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Story 4.2 (AD-24): requests the POST_NOTIFICATIONS runtime permission (Android 13+) on
-     * the activity's UI thread, at most until it is granted or permanently denied. Never gates
-     * playback — the foreground service starts regardless and simply posts a hidden notification
-     * while denied. [Build.VERSION_CODES.TIRAMISU] is the floor; below it the permission does
-     * not exist. All state in [PREFS_NOTIFICATION_PERMISSION], never on the service path.
+     * the activity's UI thread, at most once ever per install. Never gates playback — the
+     * foreground service starts regardless and simply posts a hidden notification while denied.
+     * [Build.VERSION_CODES.TIRAMISU] is the floor; below it the permission does not exist. All
+     * state in [PREFS_NOTIFICATION_PERMISSION], never on the service path.
+     *
+     * Review Patch P6 (code review 2026-08-27): the original guard —
+     * `askedBefore && !shouldShowRequestPermissionRationale(...)` — was backwards in practice.
+     * After one soft "Deny" (not permanent), `shouldShowRequestPermissionRationale()` returns
+     * `true`, which made that guard evaluate `false` and re-request on every subsequent cold
+     * open: a nag loop, the opposite of the stated "No nag loop... re-ask only when never asked"
+     * intent. Simplified to a plain "ask once, ever" check — `checkSelfPermission` above already
+     * short-circuits once granted, and a standing denial simply keeps failing that check
+     * silently on every future open, which is the correct never-gate-playback behavior either way.
      */
     private fun maybeRequestNotificationPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
@@ -207,13 +214,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         val prefs = getSharedPreferences(PREFS_NOTIFICATION_PERMISSION, MODE_PRIVATE)
-        val askedBefore = prefs.getBoolean(PREF_ASKED_NOTIFICATION_PERMISSION, false)
-        // "Don't ask again" (permanent denial): shouldShowRequestPermissionRationale is false
-        // ONLY after a denial with the don't-ask-again box checked — that is the one case we
-        // never re-ask; before the first ask it is also false, but askedBefore disambiguates.
-        if (askedBefore && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
-            return
-        }
+        if (prefs.getBoolean(PREF_ASKED_NOTIFICATION_PERMISSION, false)) return
         prefs.edit().putBoolean(PREF_ASKED_NOTIFICATION_PERMISSION, true).apply()
         requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }

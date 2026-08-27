@@ -10,6 +10,8 @@ import android.os.Bundle
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import com.ocbpautomixer.audio.AndroidDecodePort
 import com.ocbpautomixer.audio.OboeAudioEngine
 import com.ocbpautomixer.audio.detect.KotlinDetectionPort
@@ -46,9 +48,11 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Story 4.2: instrumented tests for the media foreground service + background continuity —
- * the foreground-service transition, the media notification, and the kill/recreate self-heal
+ * the foreground-service transition, the media notification, and the kill/recreate recovery
  * path. These run against the REAL Android framework (NotificationManager, foreground-service
- * deadlines, activity relaunch), which Robolectric cannot exercise faithfully.
+ * deadlines, Background Activity Launch enforcement), which Robolectric cannot exercise
+ * faithfully — Test 2's real-device counterpart is exactly what caught this story's BAL finding
+ * (see [MediaPlaybackService]'s class KDoc).
  *
  * SCOPE BOUNDARY (mirrors OboeAudioEngineInstrumentedTest's Story 2.17 framing): this file
  * covers ONLY the service/notification lifecycle seam. Transport-command → controller routing
@@ -56,8 +60,9 @@ import java.util.concurrent.CopyOnWriteArrayList
  * MixerController transport tests); the thin notification PendingIntent → onStartCommand →
  * MediaSessionCompat.Callback glue is exercised here structurally (actions present and wired to
  * [MediaPlaybackService]) and via the "same pipeline" invariant proven by the 4.0 suite. A coded
- * test proving a notification TAP reaches an audible Deck transition needs a real audio fixture
- * and stays in the manual verification script instead.
+ * test proving a real notification TAP reopens the activity and reconnects playback needs a real
+ * audio fixture and user-gesture simulation beyond this harness's scope, and stays in the manual
+ * verification script instead.
  *
  * The native engine + service lifecycle cross tests in one process, so every test resets the
  * process-scoped holders and the persisted session in @Before/@After — required isolation, not
@@ -70,6 +75,13 @@ class MediaPlaybackServiceInstrumentedTest {
 
     private lateinit var lifecycleCallbacks: Application.ActivityLifecycleCallbacks
     private val launchedActivities = CopyOnWriteArrayList<MainActivity>()
+
+    // Review Patch P7 (code review 2026-08-27): buildController() opens a real AppDatabase/
+    // OboeAudioEngine; tracked here so tearDown() can stop/close them instead of leaking a
+    // native engine handle and an open SQLite connection across test runs (same discipline
+    // OboeAudioEngineInstrumentedTest, Story 2.17, already applies to its own engine).
+    private var testDatabaseDriver: SqlDriver? = null
+    private var testAudioEngine: OboeAudioEngine? = null
 
     @Before
     fun setUp() {
@@ -103,6 +115,13 @@ class MediaPlaybackServiceInstrumentedTest {
         MediaSessionHolder.detach()
         SessionHolder.detach()
         AndroidSessionPersistence(context).clear()
+        // Review Patch P7: release the native engine and close/delete the isolated test DB so
+        // neither leaks across test runs.
+        testAudioEngine?.stop()
+        testAudioEngine = null
+        testDatabaseDriver?.close()
+        testDatabaseDriver = null
+        context.deleteDatabase(TEST_DATABASE_NAME)
     }
 
     // --- Test 1: AC-1 (foreground service, mediaPlayback type) + AC-2 (notification presence).
@@ -137,34 +156,54 @@ class MediaPlaybackServiceInstrumentedTest {
         )
     }
 
-    // --- Test 2: AC-4 branch 1 + AC-4 branch 2 — the kill/recreate self-heal.
+    // --- Test 2: AC-4 branch 2 — resumable session, no controller: foreground "tap to resume".
+    //
+    // Review-rewritten 2026-08-27 (code review re-verification): the previous version of this
+    // test asserted the service autonomously relaunching MainActivity. Real-device
+    // re-verification (genuine `kill -9` + OS-driven START_STICKY restart, no `adb shell am
+    // start`) proved that call is reliably blocked by Android's Background Activity Launch
+    // restrictions (logcat: "Background activity launch blocked! goo.gle/android-bal ...
+    // callingUidProcState: FOREGROUND_SERVICE ... BAL_BLOCK", silently, no exception) — a
+    // foreground service does not exempt an autonomous startActivity() call. The service was
+    // redesigned to never attempt that launch: instead it promotes to foreground with a "tap to
+    // resume" notification and waits for a genuine user tap (which IS BAL-exempt) — matching
+    // AC-4's own wording ("restores... on the next cold open"). This test proves that surface;
+    // the manual verification script covers a real notification tap reopening the app.
 
     @Test
-    fun noController_withResumableSession_relaunchesRestoreActivityAndResumesForeground() {
+    fun noController_withResumableSession_promotesToForegroundWithoutLaunchingActivity() {
         // Simulate a process-kill + START_STICKY restart: no controller attached, but Story 4.1's
         // session.json holds a live PLAYING snapshot (kept fresh by the periodic save).
         seedResumableSession()
         assertTrue("seeded session must be loadable", SessionStore(AndroidSessionPersistence(context)).load() != null)
         assertEquals("suite must start with the holder disconnected", null, MediaSessionHolder.controller)
+        val baseline = launchedActivities.size
 
-        // Plain startService: the service-under-test will decide to relaunch [MainActivity]
-        // (a startForegroundService here would impose its 5s foreground deadline on a path that is
-        // deliberately not meant to foreground itself).
         context.startService(Intent(context, MediaPlaybackService::class.java))
 
         assertTrue(
-            "a lost-controller service with a resumable session must relaunch MainActivity",
-            waitUntil(30_000) {
-                launchedActivities.any { activity -> activity.intent.getBooleanExtra(MediaPlaybackService.EXTRA_RELAUNCH_FROM_SERVICE, false) }
-            },
+            "a lost-controller service with a resumable session must promote to foreground with a notification",
+            waitUntil(10_000) { hasNotification(NOTIFICATION_ID) },
         )
-        assertTrue(
-            "the relaunched composition root must attach the controller to the holder",
-            waitUntil(20_000) { MediaSessionHolder.controller != null },
+        val notification = notificationManager.activeNotifications.firstOrNull { it.id == NOTIFICATION_ID }
+        assertNotNull("notification must be present", notification)
+        assertEquals(
+            "the notification must invite the user to resume, not show stale/blank content",
+            "Mix interrupted — tap to resume",
+            notification!!.notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString(),
         )
-        assertTrue(
-            "the rebuilt service must re-enter foreground with the media notification",
-            waitUntil(20_000) { hasNotification(NOTIFICATION_ID) },
+        assertNotNull(
+            "the notification's contentIntent (tap-to-resume) must still be set — that is the only " +
+                "BAL-exempt path back into the app now",
+            notification.notification.contentIntent,
+        )
+        // The service must NEVER attempt to launch the activity itself anymore (that call is what
+        // BAL blocks) — confirm no relaunch was attempted, across the same window the foreground
+        // promotion above already waited through.
+        assertEquals(
+            "the service must never launch MainActivity itself — only a real notification tap may",
+            baseline,
+            launchedActivities.size,
         )
     }
 
@@ -177,24 +216,30 @@ class MediaPlaybackServiceInstrumentedTest {
         val baseline = launchedActivities.size
 
         context.startService(Intent(context, MediaPlaybackService::class.java))
-        // Grace (2 s) + IO session check + teardown margin.
-        Thread.sleep(6_000)
 
-        assertEquals(
-            "no resumable session must never relaunch the activity",
-            baseline,
-            launchedActivities.size,
-        )
+        // Review Patch P9 (code review 2026-08-27): poll throughout the grace+IO window rather
+        // than a single fixed Thread.sleep(6_000) followed by one end-of-window snapshot — a
+        // transient flip (e.g. briefly relaunching then being torn down before the single check)
+        // could otherwise slip through undetected. staysFalseFor fails the instant either bad
+        // condition becomes true at any point in the window, not just at the end.
         assertTrue(
-            "a controller-less service with nowhere to resume must not linger in foreground",
-            !hasNotification(NOTIFICATION_ID),
+            "no resumable session must never relaunch the activity or post a notification, at any point in the grace+IO window",
+            staysFalseFor(6_000) {
+                launchedActivities.size != baseline || hasNotification(NOTIFICATION_ID)
+            },
         )
     }
 
     // --- Composition-root controller, mirroring MainActivity's wiring exactly (AD-18 shape).
 
     private fun buildController(): MixerController {
-        val database = AppDatabase(AndroidDatabaseDriverFactory(context).createDriver())
+        // Review Patch P7 (code review 2026-08-27): use an isolated test-only database file
+        // instead of AndroidDatabaseDriverFactory's DEFAULT_DATABASE_NAME (the same file the
+        // shipping app uses) — running this suite on a device/AVD that also holds real library
+        // data must never risk touching it. Driver tracked in testDatabaseDriver for tearDown.
+        val driver = AndroidSqliteDriver(AppDatabase.Schema, context, TEST_DATABASE_NAME)
+        testDatabaseDriver = driver
+        val database = AppDatabase(driver)
         val repository = LibraryRepository(
             database = database,
             tagExtractor = AndroidTagExtractor(context.contentResolver, context.cacheDir),
@@ -202,6 +247,7 @@ class MediaPlaybackServiceInstrumentedTest {
         )
         val sessionStore = SessionStore(AndroidSessionPersistence(context))
         val audioEngine = OboeAudioEngine()
+        testAudioEngine = audioEngine
         val decodePort = AndroidDecodePort(context)
         val analysisRepository = AnalysisRepository(database)
         val analyzer = Analyzer(KotlinDetectionPort())
@@ -287,6 +333,26 @@ class MediaPlaybackServiceInstrumentedTest {
         return condition()
     }
 
+    /**
+     * Review Patch P9 (code review 2026-08-27): the negative-assertion counterpart to
+     * [waitUntil] — polls [condition] every 200ms for [durationMs], returning `false` the instant
+     * it becomes true (so a transient mid-window flip is caught, not just the end state) or
+     * `true` if it never became true across the whole window.
+     */
+    private fun staysFalseFor(durationMs: Long, condition: () -> Boolean): Boolean {
+        val deadline = SystemClock.uptimeMillis() + durationMs
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (condition()) return false
+            try {
+                Thread.sleep(200)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
+        return !condition()
+    }
+
     private fun runOnMainSync(block: () -> Unit) {
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync(block)
     }
@@ -294,5 +360,8 @@ class MediaPlaybackServiceInstrumentedTest {
     private companion object {
         const val NOTIFICATION_ID = 1
         const val SEEDED_TRACK_ID = 42L
+        /** Review Patch P7: isolated from [com.ocbpautomixer.core.metadata.DEFAULT_DATABASE_NAME]
+         *  so this suite never touches the real app's library database. */
+        const val TEST_DATABASE_NAME = "ocbp_auto_mixer_test_4_2.db"
     }
 }

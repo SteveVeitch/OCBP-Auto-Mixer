@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-08-27 (story 4.2 dev complete, in review)
+last_updated: 2026-08-28 (story 4.2 code-reviewed, real-device re-verified, BAL redesign applied, done)
 project: OCBP Auto Mixer
 project_key: NOKEY
 tracking_system: file-system
@@ -97,7 +97,7 @@ development_status:
   epic-4: in-progress
   4-0-media3-session-adapter-skeleton: done
   4-1-session-save-restore-epoch-re-anchor: done
-  4-2-media-foreground-service-background-continuity: review
+  4-2-media-foreground-service-background-continuity: done
   4-3-android-auto-media-projection: backlog
   4-4-cross-target-parity-gate: backlog
   epic-4-retrospective: optional
@@ -161,3 +161,8 @@ action_items:
     owner: "Amelia (Dev)"
     status: open
     note: "Carried from Epic 2 retro action item 6; still open. Needed for Epic 4 session-restore verification."
+  - epic: 4
+    action: "Manual-verification discipline for autonomous/background code paths: a manually-issued adb command (e.g. am start) is NOT evidence that an autonomous/background code path (e.g. a service self-relaunching an activity) actually works — it only proves the downstream UI state is reachable somehow. Verify the actual triggering mechanism fires on its own (e.g. a genuine process kill + unassisted OS restart, watching logcat), not a hand-driven substitute for it."
+    owner: "Amelia (Dev) / Murat (Test)"
+    status: open
+    note: "Concrete instance found in Story 4.2's code review (2026-08-27): the story's own manual-pass evidence (%TEMP%\\ocbp-start/resume/restart1/rt2.txt) was literal adb shell am start CLI output — a human/agent manually retyped each 'relaunch' rather than letting the service's own launchRestoreActivity() fire. Real re-verification (genuine kill -9 + unassisted START_STICKY restart) then revealed that mechanism was reliably blocked by Android's Background Activity Launch restrictions on every attempt — a 100%-reproducible bug the manual pass's substitute evidence completely missed, on the primary path the whole story existed to build. Same root pattern as the still-open 'Adopt checkbox discipline' item (epic 2) but specifically about verifying autonomous/background-triggered behavior, not just claim-vs-evidence bookkeeping."
