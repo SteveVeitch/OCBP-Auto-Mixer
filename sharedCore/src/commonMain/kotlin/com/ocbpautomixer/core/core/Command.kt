@@ -183,6 +183,19 @@ sealed interface Command {
      */
     data class AutoDjEngagedChanged(val engaged: Boolean) : Command
 
+    /**
+     * Story 4.1 (AD-5): replaces the ENTIRE [MixerState] with a restored session snapshot's
+     * mixer state (deck states, EQ, tempo, crossfader, automation-engaged flags — AC-3). Carries
+     * the full pre-restored state produced by the epoch re-anchor (see
+     * `SessionEpochMapper.applyEpochReanchor`), which has already mapped per-deck positions back
+     * from `EpochProgress.timeInCurrentTrackMs`.
+     *
+     * This is a global (deck-less) command dispatched ONCE by `MixerController.restoreSession`
+     * during startup, before any user input or audio transport sync lands. It is intentionally
+     * not a per-deck transition — restore is a wholesale state hydration.
+     */
+    data class SessionRestored(val mixerState: MixerState) : Command
+
     companion object {
         /** FR-3.3's ±8% DJ-standard BPM tolerance — the real, reducer-enforced tempo range (Story 2.8; promoted from `DeckColumn`'s Story 2.6 display-only constants). */
         const val TEMPO_MIN = 0.92f

@@ -32,6 +32,11 @@ object MixerReducer {
         if (command is Command.AutoDjEngagedChanged) {
             return state.copy(autoDjEngaged = command.engaged)
         }
+        // Story 4.1 (AD-5): wholesale restore — replaces the entire state with the restored
+        // snapshot's mixer state. Handled before the deckId guard since it is global.
+        if (command is Command.SessionRestored) {
+            return command.mixerState
+        }
         val deckId = command.deckIdOrNull() ?: return state
         val deck = state.decks[deckId] ?: return state
         val updatedDeck = when (command) {
@@ -154,6 +159,8 @@ object MixerReducer {
             is Command.MixWindowChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
 
             is Command.AutoDjEngagedChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
+
+            is Command.SessionRestored -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
         }
         return state.copy(decks = state.decks + (deckId to updatedDeck))
     }
@@ -177,5 +184,6 @@ object MixerReducer {
         is Command.CrossfaderChanged -> null
         is Command.MixWindowChanged -> null
         is Command.AutoDjEngagedChanged -> null
+        is Command.SessionRestored -> null
     }
 }

@@ -1,5 +1,7 @@
 package com.ocbpautomixer.app
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -24,7 +26,10 @@ import com.ocbpautomixer.core.metadata.PoolStateRepository
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 import com.ocbpautomixer.core.mixplan.HarmonicBpmPicker
 import com.ocbpautomixer.core.mixplan.MixPlanRepository
+import com.ocbpautomixer.core.persist.SessionStore
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 fun main() = application {
     Window(
@@ -48,6 +53,8 @@ fun main() = application {
         val configStore = remember { DesktopLibraryConfigStore() }
         val scanner = remember { DesktopLibraryScanner() }
         val libraryPicker = remember { DesktopLibraryPicker(scanner) }
+        // Story 4.1 (FR-4.2, AD-5): desktop session persistence at ~/.ocbp-automixer/session.json.
+        val sessionStore = remember { SessionStore(DesktopSessionPersistence()) }
         // Story 2.3: real composition-root wiring for Deck 1 playback (the concrete engine +
         // decode port platformAudio provides, same DI pattern as the DatabaseDriverFactory above).
         val audioEngine = remember { DesktopAudioEngine() }
@@ -110,7 +117,21 @@ fun main() = application {
                 analysisRepository = analysisRepository,
                 libraryRepository = repository,
                 mixCycleEngine = mixCycleEngine,
+                sessionStore = sessionStore,
             )
+        }
+        // Story 4.1 (FR-4.2, AD-5): restore a persisted session once on cold open; a null
+        // snapshot cold-starts with the library-pick flow (UX-DR24).
+        LaunchedEffect(Unit) {
+            val snapshot = withContext(Dispatchers.IO) { sessionStore.load() }
+            if (snapshot != null) {
+                mixerController.restoreSession(snapshot)
+            }
+        }
+        // Story 4.1: persist the session when the window closes (the root composition disposes
+        // before process exit), so a reopened app resumes at the same musical point.
+        DisposableEffect(Unit) {
+            onDispose { mixerController.saveSession() }
         }
         App(
             libraryPicker = libraryPicker,

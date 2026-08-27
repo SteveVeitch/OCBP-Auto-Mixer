@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.ocbpautomixer.audio.AndroidDecodePort
@@ -25,6 +26,9 @@ import com.ocbpautomixer.core.metadata.PoolStateRepository
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 import com.ocbpautomixer.core.mixplan.HarmonicBpmPicker
 import com.ocbpautomixer.core.mixplan.MixPlanRepository
+import com.ocbpautomixer.core.persist.SessionStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,6 +49,10 @@ class MainActivity : ComponentActivity() {
             val scanner = remember { AndroidLibraryScanner(context) }
             val grantVerifier = remember { AndroidLibraryGrantVerifier(context) }
             val libraryPicker = rememberAndroidLibraryPicker(context, scanner)
+            // Story 4.1 (FR-4.2, AD-5): the session save/restore store. Construction needs a
+            // Context for internal-storage persistence, so it lives here in the composition root
+            // and is shared with the MixerController (save) and the startup restore below.
+            val sessionStore = remember { SessionStore(AndroidSessionPersistence(context)) }
             // Story 2.3: real composition-root wiring for Deck 1 playback.
             val audioEngine = remember { OboeAudioEngine() }
             val decodePort = remember { AndroidDecodePort(context) }
@@ -105,11 +113,25 @@ class MainActivity : ComponentActivity() {
                     analysisRepository = analysisRepository,
                     libraryRepository = repository,
                     mixCycleEngine = mixCycleEngine,
+                    sessionStore = sessionStore,
                 )
+            }
+            // Story 4.1 (FR-4.2, AD-5): restore a persisted session into the controller once on
+            // cold open. Load runs off the composition scope; a null/unreadable snapshot (or one
+            // carrying an unknown schema version) reads as null → the app cold-starts with an
+            // empty MixerState and shows the library-pick flow (UX-DR24).
+            LaunchedEffect(Unit) {
+                val snapshot = withContext(Dispatchers.IO) { sessionStore.load() }
+                if (snapshot != null) {
+                    mixerController.restoreSession(snapshot)
+                }
             }
             // Story 4.0: attach the controller to the process-scoped holder so
             // MediaPlaybackService can access it for media-session command dispatch.
             remember { MediaSessionHolder.attach(mixerController) }
+            // Story 4.1: expose the controller + session store so onDestroy (outside the
+            // composition tree) can persist the session at process teardown.
+            remember { SessionHolder.attach(sessionStore, mixerController) }
             App(
                 libraryPicker = libraryPicker,
                 repository = repository,
@@ -131,7 +153,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        super.onDestroy()
+        // Story 4.1 (FR-4.2, AD-5): persist the session at process teardown BEFORE releasing the
+        // composition-root references, so a killed/restarted app resumes at the same musical point.
+        // Runs synchronously (file write is small); the media session is still alive here so any
+        // AA-issued command lands before save snapshots the authoritative state. The swipe-away
+        // kill path (which does NOT guarantee onDestroy) is covered by
+        // MediaPlaybackService.onTaskRemoved.
+        SessionHolder.mixerController?.saveSession()
+        SessionHolder.detach()
         MediaSessionHolder.detach()
+        super.onDestroy()
     }
 }

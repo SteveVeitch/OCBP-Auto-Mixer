@@ -289,6 +289,10 @@ class MediaPlaybackService : android.app.Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        // Story 4.1 (FR-4.2, AD-5): the swipe-away kill path — the activity's onDestroy is NOT
+        // guaranteed to run here, so persist the session before releasing the player, seeding the
+        // kill/restart resume (AC-1). Idempotent with MainActivity.onDestroy (same overwrite).
+        SessionHolder.mixerController?.saveSession()
         super.onTaskRemoved(rootIntent)
         releaseSession()
         stopSelf()

@@ -15,6 +15,10 @@ import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.LibraryFilter
 import com.ocbpautomixer.core.metadata.LibraryRepository
 import com.ocbpautomixer.core.metadata.audioSourceFor
+import com.ocbpautomixer.core.persist.EpochProgress
+import com.ocbpautomixer.core.persist.SessionEpochMapper
+import com.ocbpautomixer.core.persist.SessionSnapshot
+import com.ocbpautomixer.core.persist.SessionStore
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -87,6 +91,13 @@ class MixerController(
      * Expiry degrades to acting immediately (start/stop now) — never a hang.
      */
     private val transitionMaxStalledPolls: Int = DEFAULT_TRANSITION_MAX_STALLED_POLLS,
+    /**
+     * Story 4.1 (FR-4.2, AD-5): the session store backing [saveSession]/[restoreSession].
+     * Nullable so tests of earlier stories construct the controller unchanged; production wiring
+     * supplies it. When null, [saveSession] is a no-op (nothing to persist to) and
+     * [restoreSession] is a no-op (nothing was loaded through a store).
+     */
+    private val sessionStore: SessionStore? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val store = MixerStore()
@@ -235,6 +246,54 @@ class MixerController(
             audioEnginePort.publish(snapshot)
             lastPublishedSnapshot = snapshot
         }
+    }
+
+    /**
+     * Story 4.1 (FR-4.2, AD-5): serializes the current engine state + epoch re-anchor progress
+     * into a [SessionSnapshot] and persists via [sessionStore]. Called on process teardown
+     * (Android `onTaskRemoved`/activity finish, desktop window close) so a killed/restarted app
+     * resumes at the same musical point.
+     *
+     * Epoch progress is captured as time-in-current-track (never an absolute frame count), and
+     * `mixTimelinePosition` is 0 — plan history is per-launch-session (`sessionId` is random per
+     * launch), so no prior timeline carries over; the successful resume path is deck-position
+     * re-anchor via [SessionEpochMapper]. Plan-history restore is a future enhancement beyond
+     * this story's acceptance scope (the ACs require deck states, envelope, and automation flags,
+     * all of which [MixerState] already carries).
+     */
+    fun saveSession() {
+        val sessionStore = sessionStore ?: return
+        val state = this.store.state.value
+        sessionStore.save(buildSnapshot(state))
+    }
+
+    /**
+     * Story 4.1 (FR-4.2, AD-5): hydrates the engine from a restored [snapshot], re-anchoring the
+     * deck positions via [SessionEpochMapper] (clock already reset at frame 0 by process start,
+     * AD-20). Dispatched once during startup before any user input or transport sync. Restoring
+     * is a projection-safe operation: the restored [MixerState] flows through the one command
+     * pipeline ([Command.SessionRestored]) exactly like every other state change (AD-3).
+     */
+    fun restoreSession(snapshot: SessionSnapshot) {
+        val reanchored = SessionEpochMapper.applyEpochReanchor(snapshot)
+        store.dispatch(Command.SessionRestored(reanchored))
+    }
+
+    private fun buildSnapshot(state: MixerState): SessionSnapshot {
+        // Pick the playing deck, else the first non-stopped deck, else Deck 1 as fallback.
+        val target = state.decks.entries
+            .firstOrNull { it.value.transportState == DeckTransportState.PLAYING }
+            ?: state.decks.entries.firstOrNull { it.value.transportState != DeckTransportState.STOPPED }
+            ?: state.decks.entries.first()
+        val epochProgress = EpochProgress(
+            currentTrackId = target.value.nowPlayingTrackId,
+            timeInCurrentTrackMs = SessionEpochMapper.framesToMs(target.value.positionFrames),
+            mixTimelinePosition = 0,
+        )
+        return SessionSnapshot(
+            mixerState = state,
+            epochProgress = epochProgress,
+        )
     }
 
     /**
