@@ -16,6 +16,8 @@ import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.audio.TrackDecoder
 import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
+import com.ocbpautomixer.core.metadata.LibraryConfig
+import com.ocbpautomixer.core.metadata.LibraryConfigStore
 import com.ocbpautomixer.core.metadata.LibraryFilter
 import com.ocbpautomixer.core.metadata.LibraryRepository
 import com.ocbpautomixer.core.metadata.NoRepeatPoolRepository
@@ -137,6 +139,15 @@ private class FakeAudioEnginePort : AudioEnginePort {
 
 private class FakeTagExtractor(private val result: TagReadResult) : TagExtractor {
     override fun extract(source: AudioSource): TagReadResult = result
+}
+
+/** Story 3.5 Task 6: a settable [LibraryConfigStore] so tests can inject a specific active filter. */
+private class FakeLibraryConfigStore(initial: LibraryConfig = LibraryConfig()) : LibraryConfigStore {
+    private var config = initial
+    override fun load(): LibraryConfig = config
+    override fun save(config: LibraryConfig) {
+        this.config = config
+    }
 }
 
 /** In-memory [SessionPersistence] so restore tests run off-platform (Story 4.1 review D1). */
@@ -949,6 +960,14 @@ class MixerControllerTest {
         transitionPollIntervalMs: Long = 250L,
         transitionMaxStalledPolls: Int = 12,
         tapTagExtractor: TagExtractor = tagAnalyzedExtractor(),
+        /**
+         * Story 3.5 Task 6: every pre-existing test built on this fixture drives `onTrackTap`
+         * (loading the "playing" deck) then its OWN explicit `requestMixCycle` call as two
+         * deliberately separate steps — `false` here (this fixture's default) keeps that
+         * contract unchanged. Only the new bootstrap-trigger tests override this to `true`.
+         */
+        autoDjBootstrapEnabled: Boolean = false,
+        libraryConfigStore: LibraryConfigStore? = null,
     ): MixCycleFixture {
         val decodePort = FakeDecodePort()
         // Always-full ring: a committed deck stays PLAYING deterministically (see MixCycleEngineTest).
@@ -998,6 +1017,8 @@ class MixerControllerTest {
             mixCycleEngine = engine,
             transitionPollIntervalMs = transitionPollIntervalMs,
             transitionMaxStalledPolls = transitionMaxStalledPolls,
+            autoDjBootstrapEnabled = autoDjBootstrapEnabled,
+            libraryConfigStore = libraryConfigStore,
         )
         return MixCycleFixture(controller, audioEnginePort, database, analysisRepository, deck1, deck2)
     }
@@ -1686,6 +1707,104 @@ class MixerControllerTest {
         fx.controller.onPlayPause(DeckId.DECK_1)
         Thread.sleep(100)
         assertEquals(true, fx.controller.state.value.autoDjEngaged, "pausing one deck must not disengage auto-DJ")
+    }
+
+    // ── Story 3.5 Task 6 (2026-08-28 correction): the real production bootstrap trigger ──
+    // Tasks 1-5 above (the loop-continuation hook + engagement flag) were already real and
+    // tested (commit 12a47ef) - nothing in production ever ENGAGED auto-DJ or called the first
+    // requestMixCycle. These tests cover the genuinely new wiring: onTrackTap engaging auto-DJ
+    // and bootstrapping the first cycle when a track loads onto an otherwise fully-idle mixer.
+
+    @Test
+    fun `tapping a track on an idle mixer engages auto-DJ and bootstraps a mix cycle on the freed deck`() {
+        val fx = newMixCycleController(autoDjBootstrapEnabled = true)
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 127f)
+        fx.controller.start()
+
+        assertEquals(false, fx.controller.state.value.autoDjEngaged, "auto-DJ must start disengaged")
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.autoDjEngaged }
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId != null
+        }
+        assertEquals(
+            true,
+            fx.controller.state.value.autoDjEngaged,
+            "loading the first track onto an otherwise-idle mixer must engage auto-DJ" +
+                " (EXPERIENCE.md: \"Pick a track to start the set.\")",
+        )
+    }
+
+    @Test
+    fun `loading a track onto the other deck while the mixer is no longer idle does not re-trigger the bootstrap`() {
+        val fx = newMixCycleController(autoDjBootstrapEnabled = true)
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 127f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.autoDjEngaged }
+        // Let the bootstrap cycle land its own pick on DECK_2 first.
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId != null }
+
+        // DECK_1 is already playing (mixer no longer idle) - a manual tap on DECK_2 must load
+        // normally without re-engaging/re-bootstrapping a second cycle behind it.
+        val manualId = insertTrack(fx.database, "file:///manual.wav")
+        fx.controller.onTrackTap(DeckId.DECK_2, manualId, "Manual", source("manual"))
+
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == manualId
+        }
+        Thread.sleep(300) // grace window: a re-fired bootstrap would race to reload its own pick
+        assertEquals(
+            manualId,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId,
+            "the mixer was no longer idle (DECK_1 already playing) - this tap must not re-fire the bootstrap",
+        )
+    }
+
+    @Test
+    fun `the bootstrap mix cycle honors the currently active library filter`() {
+        // The one candidate is tagged "House"; the active filter is "Techno" - a bootstrap that
+        // ignored the active filter (defaulting to include-all) would still pick it anyway.
+        val configStore = FakeLibraryConfigStore(LibraryConfig(activeFilter = LibraryFilter(genre = "Techno")))
+        val fx = newMixCycleController(autoDjBootstrapEnabled = true, libraryConfigStore = configStore)
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        val candidateId = insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 127f)
+        fx.database.tagsQueries.insertOrReplaceMerging(track_id = candidateId, genre = "House", artist = null, album = null, year = null)
+        fx.controller.start()
+
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).statusMessage == Command.POOL_EXHAUSTED_MESSAGE
+        }
+        assertEquals(
+            null,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId,
+            "the Techno filter must exclude the House-tagged candidate - proving the bootstrap" +
+                " cycle used the active filter rather than defaulting to include-all",
+        )
+    }
+
+    @Test
+    fun `stopping the deck disengages auto-DJ even when it was engaged via the bootstrap trigger`() {
+        val fx = newMixCycleController(autoDjBootstrapEnabled = true)
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 127f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.autoDjEngaged }
+
+        // Stop BOTH decks explicitly - the bootstrap-committed candidate on DECK_2 may be held
+        // stopped (armed) or already playing (degraded immediate play, e.g. if the playing
+        // deck's grid was not yet resolved when it committed); either way, both must end up
+        // stopped for disengage to fire, matching the real "user stops the set" scenario.
+        fx.controller.onStop(DeckId.DECK_1)
+        fx.controller.onStop(DeckId.DECK_2)
+
+        waitUntil(timeoutMs = 2_000) { !fx.controller.state.value.autoDjEngaged }
     }
 
     // ── Story 3.6: onSkip() ───────────────────────────────────────────────────────

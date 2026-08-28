@@ -12,6 +12,7 @@ import com.ocbpautomixer.core.core.schedule.BarPhaseMath
 import com.ocbpautomixer.core.core.schedule.TransitionPlanner
 import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
+import com.ocbpautomixer.core.metadata.LibraryConfigStore
 import com.ocbpautomixer.core.metadata.LibraryFilter
 import com.ocbpautomixer.core.metadata.LibraryRepository
 import com.ocbpautomixer.core.metadata.audioSourceFor
@@ -71,6 +72,27 @@ class MixerController(
     /** Story 3.6 (FR-3.6): force-track override — resolves a track by primary key when the
      *  caller bypasses the picker. Nullable so tests of earlier stories compile unchanged. */
     private val libraryRepository: LibraryRepository? = null,
+    /**
+     * Story 3.5 Task 6 (FR-4.1): read-only source for the user's currently active library
+     * filter — consulted ONLY when a track loads onto an otherwise fully-idle mixer (starting a
+     * new hands-free set) so the very first auto-DJ mix cycle honors the same Genre/Artist/
+     * Album/Year scope the user was browsing under (FR-1.2/1.3), not an unfiltered library. That
+     * first call's filter becomes `lastMixCycleFilter` for the rest of the session (every later
+     * cycle/skip/force-track reuses it) — get it right once here. Nullable so tests of earlier
+     * stories compile unchanged; a null store (or no persisted filter) degrades to the empty
+     * include-all filter, never a crash.
+     */
+    private val libraryConfigStore: LibraryConfigStore? = null,
+    /**
+     * Story 3.5 Task 6: test-injection seam ONLY — do not expose as a user-facing setting.
+     * Production wiring never passes this (always the real `true`). Gates the "first track onto
+     * an otherwise-idle mixer engages auto-DJ and bootstraps the first mix cycle" behavior in
+     * [onTrackTap] — tests that need precise manual control over exactly when the first
+     * `requestMixCycle` fires (arming/skip/force-track/loop-continuation tests predating this
+     * story, which drive `onTrackTap` then `requestMixCycle` as two separate, deliberately
+     * sequenced steps) set this `false` so their own explicit call is the only one that runs.
+     */
+    private val autoDjBootstrapEnabled: Boolean = true,
     // Story 2.7: test-injection seam ONLY — do not expose as a user-facing setting (see KDoc on
     // `onEqChanged`). Default is the real AD-4/AC-3 "3 seconds" requirement.
     private val automationResumeDelayMs: Long = 3_000L,
@@ -454,6 +476,13 @@ class MixerController(
             store.dispatch(Command.DeckMessage(deckId, Command.CANNOT_PLAY_MESSAGE))
             return
         }
+        // Story 3.5 Task 6 (FR-4.1): snapshot BEFORE any dispatch below whether the mixer was
+        // otherwise fully idle — every deck not-playing and auto-DJ not already engaged. Taken up
+        // front (not after the load completes) so nothing this function itself dispatches can
+        // taint the "was this the set's first track?" read. A tap that fails to load (canLoad
+        // gate above, or a load error below) never reaches the engage-and-kick-off block.
+        val wasIdleMixer = !store.state.value.autoDjEngaged &&
+            decks.keys.all { id -> store.state.value.decks[id]?.transportState != DeckTransportState.PLAYING }
         store.dispatch(Command.DeckMessage(deckId, ""))
         // review, code review 2026-08-16: also cancel any pending EQ resume timers for this deck
         // before loading a new track - otherwise a timer started by a touch on the PREVIOUS
@@ -491,6 +520,25 @@ class MixerController(
             // previously-committed schedule for this deck is revoked while analysis is still
             // pending (AD-8), or committed at once if the track is already analyzed.
             publishScheduleIfDue(deckId)
+
+            // Story 3.5 Task 6 (FR-4.1): this tap just started playback on a mixer that was
+            // otherwise fully idle (per the pre-tap snapshot above) — that is "starting a set"
+            // (EXPERIENCE.md: "Pick a track to start the set."). Engage auto-DJ and kick off the
+            // FIRST mix cycle targeting the other (still-idle) deck, using this deck as the BPM/
+            // key reference, honoring the user's currently active library filter. Every later
+            // cycle in this session is self-triggered from armCommittedTransition's completion
+            // hook below — this is the one-time bootstrap that seeds it. Guarded so an ordinary
+            // manual load onto the other deck mid-set (auto-DJ already engaged, or the OTHER
+            // deck already playing) never re-fires this.
+            if (autoDjBootstrapEnabled && wasIdleMixer) {
+                store.dispatch(Command.AutoDjEngagedChanged(true))
+                val activeFilter = libraryConfigStore?.load()?.activeFilter ?: LibraryFilter()
+                requestMixCycle(
+                    activeFilter = activeFilter,
+                    playingDeckId = deckId,
+                    freedDeckId = deckId.other(),
+                )
+            }
 
             // review, code review 2026-08-15: launched as a structured CHILD of this load
             // coroutine (via the block's own CoroutineScope receiver, not a sibling

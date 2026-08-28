@@ -116,6 +116,7 @@ fun main() = application {
                 trackAnalysisResolver = trackAnalysisResolver,
                 analysisRepository = analysisRepository,
                 libraryRepository = repository,
+                libraryConfigStore = configStore,
                 mixCycleEngine = mixCycleEngine,
                 sessionStore = sessionStore,
             )

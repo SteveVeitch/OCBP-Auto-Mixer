@@ -380,20 +380,21 @@ fun App(
                         // helpers were removed in favor of these explicit per-deck lambdas.
                         onPlayPauseDeck1 = { mixerController.onPlayPause(DeckId.DECK_1) },
                         onStopDeck1 = { mixerController.onStop(DeckId.DECK_1) },
-                        // Story 2.9 AC-4 scope decision: Skip's real "advance-now" behavior needs
-                        // Epic 3's picker/MixPlan/queue (Story 3.6) - none of which exist yet
-                        // (confirmed absent from Command.kt/MixerReducer.kt). This is a real,
-                        // correctly-sized, accessible button with an honest no-op until then - do
-                        // not dispatch a fake "skip" command with no queue to advance within.
-                        onSkipDeck1 = {},
+                        // Story 3.5 Task 6 correction (2026-08-28): Story 3.6 landed onSkip()
+                        // (skip the engine's current pick, re-pick at the next bar boundary) as
+                        // the real, tested "advance-now" behavior the 2026-08-09 no-op note below
+                        // was waiting on. onSkip() itself determines which deck is playing — it
+                        // takes no deckId — so both deck columns' Skip buttons wire to the exact
+                        // same call (EXPERIENCE.md:62 scopes Skip to "Mixer + AA", both surfaces).
+                        onSkipDeck1 = mixerController::onSkip,
                         onEqChangedDeck1 = { band, value -> mixerController.onEqChanged(DeckId.DECK_1, band, value) },
                         onTempoChangedDeck1 = { value -> mixerController.onTempoChanged(DeckId.DECK_1, value) },
                         onSpeedBumpDeck1 = { delta -> mixerController.onSpeedBump(DeckId.DECK_1, delta) },
                         onJogNudgeDeck1 = { delta -> mixerController.onJogNudge(DeckId.DECK_1, delta) },
                         onPlayPauseDeck2 = { mixerController.onPlayPause(DeckId.DECK_2) },
                         onStopDeck2 = { mixerController.onStop(DeckId.DECK_2) },
-                        // Same documented skip no-op as Deck 1 (Story 3.6 owns real skip).
-                        onSkipDeck2 = {},
+                        // Same real onSkip() wiring as Deck 1 — see the note above.
+                        onSkipDeck2 = mixerController::onSkip,
                         onEqChangedDeck2 = { band, value -> mixerController.onEqChanged(DeckId.DECK_2, band, value) },
                         onTempoChangedDeck2 = { value -> mixerController.onTempoChanged(DeckId.DECK_2, value) },
                         onSpeedBumpDeck2 = { delta -> mixerController.onSpeedBump(DeckId.DECK_2, delta) },
