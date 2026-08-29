@@ -35,18 +35,34 @@ data class TransitionPlan(
  * anchored AT the chosen start, so the window can never disagree with the schedule publisher's
  * math (the same rounding lane, AD-20 frames-on-the-master-clock).
  *
- * **Start-boundary selection (FR-3.4):** prefer the first boundary at least [MIN_LEAD_BARS]
- * effective bars ahead of `playingAudibleNow` whose full window still completes before the track
- * runs out ("complete ahead of the coda", FR-3.2). Because the window length is fixed, if the
- * first lead-honoring boundary overruns then EVERY later one does too — so failure degrades to the
- * FIRST boundary at or after `playingAudibleNow` regardless of lead/coda (AD-7's least-bad spirit:
- * an ASAP start beats no transition, and the overrun is disclosed upstream via the status-message
- * lane). Fail-closed nulls: non-positive mix window/runway, degenerate grid or tempo.
+ * **Start-boundary selection (FR-3.4, redesigned Story 3.8):** prefer the LATEST boundary at
+ * least [MIN_LEAD_BARS] effective bars ahead of `playingAudibleNow` whose full window still
+ * completes before the track runs out ("complete ahead of the coda", FR-3.2) — maximizing how
+ * much of the CURRENTLY PLAYING track plays before mixing out. (Story 3.4's original design
+ * preferred the EARLIEST such boundary; Story 3.8 found this cut every track to ~10-20s, because
+ * the auto-DJ loop re-triggers a pick the instant a deck goes solo, so "earliest viable" always
+ * landed near the track's own beginning — see `3-8-transition-pacing-and-track-runtime.md`'s
+ * root-cause analysis.) Because the window length is fixed, if the LATEST candidate within the
+ * generated range overruns the coda, walking backward toward earlier candidates is exactly how the
+ * search finds the true latest-fitting one. Degrades to the FIRST boundary at or after
+ * `playingAudibleNow` when NO candidate satisfies both lead and coda constraints (AD-7's
+ * least-bad spirit: an ASAP start beats no transition; unchanged from Story 3.4). Fail-closed
+ * nulls: non-positive mix window/runway, degenerate grid or tempo.
  */
 object TransitionPlanner {
 
-    /** How many effective bars ahead of "now" a transition must be armed before it may start. */
+    /** How many effective bars ahead of "now" a transition must be armed before it may start —
+     *  a LOWER BOUND during the latest-viable search (Story 3.8), not directly "the" chosen offset. */
     const val MIN_LEAD_BARS = 1
+
+    /**
+     * Story 3.8 (AC-4): safety cap on how many bar-boundary candidates a single [planTransition]
+     * call will ever generate/scan. Generous headroom for any realistic track: even a slow 60 BPM
+     * 4/4 track (4s/bar) covers ~133 minutes at this cap; realistic tracks are 2-10 minutes (tens
+     * to a few hundred bars). Prevents an unbounded allocation if a mis-analyzed grid/tempo ever
+     * produced a degenerate tiny bar length.
+     */
+    private const val MAX_CANDIDATE_BARS = 2000
 
     fun planTransition(
         playingGrid: BeatGrid,
@@ -58,24 +74,40 @@ object TransitionPlanner {
         if (mixWindowBars <= 0 || playingRemainingAudibleFrames <= 0L) return null
 
         // Degenerate grid/tempo fails closed exactly like nextBarBoundaries does.
+        val beatInterval = BarPhaseMath.effectiveBeatIntervalFrames(playingGrid, playingTempo)
+        if (beatInterval <= 0L || beatInterval > Long.MAX_VALUE / BarPhaseMath.BEATS_PER_BAR) return null
+        val barFrames = beatInterval * BarPhaseMath.BEATS_PER_BAR
+
+        val codaLimit = saturatingAdd(playingAudibleNow, playingRemainingAudibleFrames)
+        // Story 3.8: generate enough candidates to reach the coda (not just MIN_LEAD_BARS +
+        // mixWindowBars + 1 as before) so the LATEST viable boundary can actually be found, capped
+        // defensively at MAX_CANDIDATE_BARS.
+        val remainingBars = (playingRemainingAudibleFrames / barFrames).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val candidateCount = (remainingBars + mixWindowBars + 4).coerceIn(MIN_LEAD_BARS + 1, MAX_CANDIDATE_BARS)
+
         val candidates = BarPhaseMath.nextBarBoundaries(
             playingGrid, playingTempo, fromFrameInclusive = playingAudibleNow,
-            count = MIN_LEAD_BARS + mixWindowBars + 1,
+            count = candidateCount,
         )
         if (candidates.size < MIN_LEAD_BARS + 1) return null
-        val codaLimit = saturatingAdd(playingAudibleNow, playingRemainingAudibleFrames)
 
-        // First lead-honoring boundary. Proof of index: boundaries are spaced one effective bar
-        // apart with b0 >= audibleNow and b0 - audibleNow < bar (b0 is the FIRST boundary at or
-        // after now), so for i >= MIN_LEAD_BARS, b_i - now >= MIN_LEAD_BARS bars, while
-        // b_{i-1} - now < MIN_LEAD_BARS bars — index MIN_LEAD_BARS is exactly the first qualifier.
-        val preferredStart = candidates[MIN_LEAD_BARS]
-        val preferredWindow = windowSpanAt(playingGrid, playingTempo, mixWindowBars, preferredStart)
-        if (preferredWindow != null && saturatingAdd(preferredStart, preferredWindow) <= codaLimit) {
-            return buildPlan(preferredStart, preferredWindow)
+        // Story 3.8: scan from the LATEST candidate backward for the first (= latest) one whose
+        // full window still completes before the coda, without violating the lead constraint
+        // (index < MIN_LEAD_BARS can never satisfy it - same proof-of-index the original
+        // earliest-viable logic relied on: boundaries are one effective bar apart with
+        // candidates[0] the first at/after `now`, so index MIN_LEAD_BARS is exactly the first
+        // lead-qualifying one).
+        for (i in candidates.indices.reversed()) {
+            if (i < MIN_LEAD_BARS) break
+            val start = candidates[i]
+            val window = windowSpanAt(playingGrid, playingTempo, mixWindowBars, start) ?: continue
+            if (saturatingAdd(start, window) <= codaLimit) {
+                return buildPlan(start, window)
+            }
         }
 
-        // Degrade: earliest possible start, even if it breaks lead/coda constraints.
+        // Degrade: earliest possible start, even if it breaks lead/coda constraints (AD-7,
+        // unchanged from Story 3.4).
         val degradedStart = candidates.first()
         val degradedWindow = windowSpanAt(playingGrid, playingTempo, mixWindowBars, degradedStart) ?: return null
         return buildPlan(degradedStart, degradedWindow)

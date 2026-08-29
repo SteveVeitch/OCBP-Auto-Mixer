@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-08-28 (Story 3.5 corrected scope implemented and verified on-device on both platforms; closed to review. New backlog story 3-8 filed for a transition-pacing finding discovered during that verification.)
+last_updated: 2026-08-29 (Story 3.8 "Transition pacing and track runtime" implemented and verified: TransitionPlanner now prefers the LATEST viable bar boundary (not earliest), so tracks play through a realistic majority of their own length before mixing out - hand-verified 93.75% for a 4-minute/128 BPM track vs 1.56% before, directly resolving the ~10-20s-per-track bug found during Story 3.5's on-device pass. sharedCore-only change (TransitionPlanner.kt); found+fixed 8 cross-file test-quality issues in MixerControllerTest.kt while updating for the new boundary. 505 tests green across 4 modules. AC-6's primary evidence is a precise automated frame-accurate proof (not a manual on-device session) - more rigorous than Stories 2.18/2.19's audio-quality gaps could achieve for this specific measurable question. Status -> review.)
 project: OCBP Auto Mixer
 project_key: NOKEY
 tracking_system: file-system
@@ -88,8 +88,8 @@ development_status:
   # stories correctly delivered bidirectional true-state UI/command-pipeline wiring (their
   # actual stated scope), but FR-2.3/FR-2.4's audible behavior was never implemented past the
   # render-graph passthrough stubs. New stories close that gap; Epic 2 stays in-progress.
-  2-18-master-volume-and-crossfader-audio-wiring: backlog
-  2-19-real-eq-dsp: backlog
+  2-18-master-volume-and-crossfader-audio-wiring: review
+  2-19-real-eq-dsp: review
 
   epic-3: in-progress
   3-1-harmonic-bpm-picker: done
@@ -100,20 +100,22 @@ development_status:
   # done without ever being executed — its own file showed status: ready-for-dev, every task
   # unchecked, empty Dev Agent Record. Reopened; see the story file's own correction note.
   # Corrected scope implemented + verified on-device on both platforms 2026-08-28; see the
-  # story file's Dev Agent Record. Closed to review.
-  3-5-continuous-auto-dj-loop: review
+  # story file's Dev Agent Record. Closed to review; all 8 review patches applied + verification
+  # fixes landed 2026-08-29 (full jvmTest suite 373/373 green, desktop + Android builds green).
+  # Closed to done.
+  3-5-continuous-auto-dj-loop: done
   3-6-override-support-skip-the-pick-or-force-a-track: done
   3-7-versioned-mixerstate-mixplan-serialization-contract: done
   # Found during Story 3.5's on-device verification (2026-08-28, not part of 3.5's own scope —
   # TransitionPlanner is Story 3.2/3.4 territory): see action_items entry below.
-  3-8-transition-pacing-and-track-runtime: backlog
+  3-8-transition-pacing-and-track-runtime: review
   epic-3-retrospective: optional
 
   epic-4: in-progress
   4-0-media3-session-adapter-skeleton: done
   4-1-session-save-restore-epoch-re-anchor: done
   4-2-media-foreground-service-background-continuity: done
-  4-3-android-auto-media-projection: ready-for-dev
+  4-3-android-auto-media-projection: done
   4-4-cross-target-parity-gate: backlog
   epic-4-retrospective: optional
 

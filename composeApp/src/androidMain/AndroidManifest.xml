@@ -9,6 +9,13 @@
     <application
         android:label="OCBP Auto Mixer"
         android:theme="@style/AppTheme">
+        <!-- Story 4.3 (FR-4.3, AD-17 reframed): declares this app a Google automotive media app.
+             Read by the Android Auto client at scan time (manifest-only — no Play Services SDK
+             integration, no new dependency). Paired with the MediaBrowserServiceCompat contract
+             in MediaPlaybackService to be discoverable + connectable as a media app. -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -18,16 +25,19 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Story 4.0 (AD-17, AD-24): Media3 session service for Android Auto projection
+        <!-- Story 4.0 (AD-17, AD-24): media foreground service for Android Auto projection
              and background playback. foregroundServiceType="mediaPlayback" enables the
              foreground-service notification and keeps the mixer alive in background/standby.
-             Intent filter makes the app browsable in Android Auto's media launcher. -->
+             Story 4.3 (AC-1): the intent-filter action is the real platform discovery mechanism
+             for MediaBrowser clients — android.media.browse.MediaBrowserService (the previous
+             android.media.browse.AUDIO_BROWSABLE action is not a real browser-discovery action).
+             exported=true is required for the browser/service IPC. -->
         <service
             android:name=".MediaPlaybackService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
-                <action android:name="android.media.browse.AUDIO_BROWSABLE" />
+                <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
         <!-- AudioEngineSoakActivity (Story 2.1 build-spike harness) is registered in the

@@ -8,9 +8,11 @@ import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.DetectionPort
 import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
 import com.ocbpautomixer.core.audio.AudioEnginePort
+import com.ocbpautomixer.core.audio.CrossfaderCurve
 import com.ocbpautomixer.core.audio.Deck
 import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.audio.DecodePort
+import com.ocbpautomixer.core.audio.EqCurve
 import com.ocbpautomixer.core.audio.GainRamp
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.audio.TrackDecoder
@@ -590,6 +592,50 @@ class MixerControllerTest {
     }
 
     @Test
+    fun `onEqChanged publishes the recomputed coefficients for that one deck only - Story 2-19 AC-5`() {
+        val fx = newScheduleController()
+
+        fx.controller.onEqChanged(DeckId.DECK_1, EqBand.BASS, 0.9f)
+
+        val published = fx.audioEnginePort.lastPublishedSnapshot?.eqCoefficients
+        val expectedBass = EqCurve.coefficientsFor(EqState(bass = 0.9f), 48_000).bass
+        assertEquals(expectedBass, published?.get(DeckId.DECK_1)?.bass)
+        // Mid/treble stay at their own flat default (0.5f) - only bass changed.
+        assertEquals(EqCurve.coefficientsFor(EqState(), 48_000).mid, published?.get(DeckId.DECK_1)?.mid)
+        assertFalse(
+            published?.containsKey(DeckId.DECK_2) == true,
+            "a deck never touched must have no published entry - render side defaults it to flat/identity",
+        )
+    }
+
+    @Test
+    fun `restoring a session with non-flat EQ on both decks publishes both decks' coefficients - Story 2-19 AC-5`() {
+        val fx = newScheduleController()
+
+        fx.controller.restoreSession(
+            SessionSnapshot(
+                mixerState = MixerState(
+                    decks = mapOf(
+                        DeckId.DECK_1 to DeckState(id = DeckId.DECK_1, eq = EqState(bass = 0.1f, mid = 0.5f, treble = 0.9f)),
+                        DeckId.DECK_2 to DeckState(id = DeckId.DECK_2, eq = EqState(bass = 0.8f, mid = 0.5f, treble = 0.2f)),
+                    ),
+                ),
+                epochProgress = EpochProgress(currentTrackId = null, timeInCurrentTrackMs = 0L),
+            ),
+        )
+
+        val published = fx.audioEnginePort.lastPublishedSnapshot?.eqCoefficients
+        assertEquals(
+            EqCurve.coefficientsFor(EqState(bass = 0.1f, mid = 0.5f, treble = 0.9f), 48_000),
+            published?.get(DeckId.DECK_1),
+        )
+        assertEquals(
+            EqCurve.coefficientsFor(EqState(bass = 0.8f, mid = 0.5f, treble = 0.2f), 48_000),
+            published?.get(DeckId.DECK_2),
+        )
+    }
+
+    @Test
     fun `onMasterVolumeChanged updates MixerState-masterVolume with no automationEngaged or eq side effect on any deck`() {
         val (controller, _, _) = newController()
 
@@ -598,6 +644,15 @@ class MixerControllerTest {
         assertEquals(0.6f, controller.state.value.masterVolume)
         assertEquals(DeckState(id = DeckId.DECK_1), controller.state.value.decks.getValue(DeckId.DECK_1))
         assertEquals(DeckState(id = DeckId.DECK_2), controller.state.value.decks.getValue(DeckId.DECK_2))
+    }
+
+    @Test
+    fun `onMasterVolumeChanged publishes the new value to the audio engine - Story 2-18 AC-1-AC-5`() {
+        val fx = newScheduleController()
+
+        fx.controller.onMasterVolumeChanged(0.6f)
+
+        assertEquals(0.6f, fx.audioEnginePort.lastPublishedSnapshot?.masterVolume)
     }
 
     @Test
@@ -705,6 +760,44 @@ class MixerControllerTest {
         assertEquals(0.25f, controller.state.value.crossfader)
         assertEquals(DeckState(id = DeckId.DECK_1), controller.state.value.decks.getValue(DeckId.DECK_1))
         assertEquals(DeckState(id = DeckId.DECK_2), controller.state.value.decks.getValue(DeckId.DECK_2))
+    }
+
+    @Test
+    fun `onCrossfaderChanged publishes the computed equal-power gains to the audio engine - Story 2-18 AC-2-AC-3-AC-5`() {
+        val fx = newScheduleController()
+
+        fx.controller.onCrossfaderChanged(0.25f)
+
+        assertEquals(CrossfaderCurve.gainsFor(0.25f), fx.audioEnginePort.lastPublishedSnapshot?.crossfaderGains)
+    }
+
+    @Test
+    fun `starting the controller publishes the DEFAULT masterVolume and crossfader gains without any user touch - Story 2-18 AC-4`() {
+        val fx = newScheduleController()
+
+        fx.controller.start()
+
+        assertEquals(1f, fx.audioEnginePort.lastPublishedSnapshot?.masterVolume, "default masterVolume is unity")
+        assertEquals(
+            CrossfaderCurve.gainsFor(0.5f),
+            fx.audioEnginePort.lastPublishedSnapshot?.crossfaderGains,
+            "default crossfader position (0.5, equal-power center) must reach the engine before any user touch",
+        )
+    }
+
+    @Test
+    fun `restoring a session with non-default masterVolume and crossfader publishes them to the audio engine - Story 2-18 AC-4`() {
+        val fx = newScheduleController()
+
+        fx.controller.restoreSession(
+            SessionSnapshot(
+                mixerState = MixerState(masterVolume = 0.42f, crossfader = 0.8f),
+                epochProgress = EpochProgress(currentTrackId = null, timeInCurrentTrackMs = 0L),
+            ),
+        )
+
+        assertEquals(0.42f, fx.audioEnginePort.lastPublishedSnapshot?.masterVolume)
+        assertEquals(CrossfaderCurve.gainsFor(0.8f), fx.audioEnginePort.lastPublishedSnapshot?.crossfaderGains)
     }
 
     @Test
@@ -968,8 +1061,11 @@ class MixerControllerTest {
          */
         autoDjBootstrapEnabled: Boolean = false,
         libraryConfigStore: LibraryConfigStore? = null,
+        /** Story 3.8: lets a test simulate a realistic track LENGTH (default preserves every
+         *  pre-existing test's abstract 5_000_000-frame stand-in unchanged). */
+        totalFrames: Int = 5_000_000,
     ): MixCycleFixture {
-        val decodePort = FakeDecodePort()
+        val decodePort = FakeDecodePort(totalFrames = totalFrames)
         // Always-full ring: a committed deck stays PLAYING deterministically (see MixCycleEngineTest).
         val deck1 = Deck(decodePort) { _, _ -> 0 }
         val deck2 = Deck(decodePort) { _, _ -> 0 }
@@ -1270,10 +1366,13 @@ class MixerControllerTest {
     }
 
     /**
-     * Story 3.4 Task 6 numbers: BeatGrid.fromBpm(128f, 48_000) -> interval 22_500, bar 90_000.
-     * With audible at 45_000 and an 8-bar window the planner prefers start boundary candidates[1]
-     * = 180_000; outgoing spans 180_000 -> 900_000 (1 -> 0) on DECK_1, incoming spans
-     * 0 -> 720_000 (0 -> 1) in DECK_2's own space.
+     * Story 3.4 Task 6 numbers, updated Story 3.8: BeatGrid.fromBpm(128f, 48_000) -> interval
+     * 22_500, bar 90_000. With audible at 45_000, the default fake totalFrames=5_000_000 (tempo 1,
+     * codaLimit=5_000_000), and an 8-bar window (720_000 frames), the planner now prefers the
+     * LATEST viable boundary (Story 3.8, not the earliest/`candidates[1]` as before) = 4_230_000
+     * (4230000+720000=4950000<=5000000; the next boundary 4320000+720000=5040000 would overrun).
+     * Outgoing spans 4_230_000 -> 4_950_000 (1 -> 0) on DECK_1, incoming spans 0 -> 720_000
+     * (0 -> 1) in DECK_2's own space.
      */
     @Test
     fun `arming commits both envelopes with correct spaces, locks the freed deck's tempo, shows microcopy, and holds it stopped`() {
@@ -1314,16 +1413,60 @@ class MixerControllerTest {
         )
         assertEquals(Command.nextTrackInMessage(8), deck2.statusMessage)
         val envelopes = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes
-        assertEquals(GainRamp(startFrame = 180_000L, endFrame = 900_000L, startGain = 1f, endGain = 0f), envelopes.getValue(DeckId.DECK_1))
+        // Story 3.8: TransitionPlanner now prefers the LATEST viable boundary (maximizing how much
+        // of the track plays before mixing out), not the earliest. Fixture: bar=90000 (128 BPM @
+        // 48kHz), audibleNow=45000, default fake totalFrames=5_000_000 (tempo 1) -> codaLimit=
+        // 5_000_000. Latest start with start+720000<=5_000_000 is 4_230_000
+        // (4230000+720000=4950000<=5000000; next boundary 4320000+720000=5040000>5000000 fails).
+        assertEquals(GainRamp(startFrame = 4_230_000L, endFrame = 4_950_000L, startGain = 1f, endGain = 0f), envelopes.getValue(DeckId.DECK_1))
         assertEquals(GainRamp(startFrame = 0L, endFrame = 720_000L, startGain = 0f, endGain = 1f), envelopes.getValue(DeckId.DECK_2))
         assertEquals(candidateId, deck2.nowPlayingTrackId, "arming still commits the pick - only its playback is deferred")
+    }
+
+    // --- Story 3.8: transition pacing - a track plays through most of its own length, not ~10-20s ---
+
+    @Test
+    fun `an armed transition on a realistic multi-minute track starts near its end, not cut short - Story 3-8 AC-6`() {
+        // Story 3.8's whole reason for existing, proven numerically: a realistic 4-minute, 128 BPM
+        // track (totalFrames = 4*60*48000 = 11_520_000; bar = 90_000, so the track is an EXACT
+        // 128 bars) is picked up moments after it starts playing (audibleNow=45_000 - the exact
+        // "auto-DJ loop just re-triggered a pick" scenario the bug report described).
+        //
+        // Under the OLD (pre-3.8) earliest-viable selection, this scenario would have produced
+        // startBoundaryFrame=180_000 - the track cut to ~180_000/48_000 + a bit ~= 3.75s before
+        // even starting its 15s fade (matching the reported "~10-20s per track" symptom exactly).
+        // The NEW (Story 3.8) latest-viable selection instead plays 93.75% of the track first.
+        val fx = newMixCycleController(totalFrames = 11_520_000)
+        val playingId = insertTrack(fx.database, "file:///realistic.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 128f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.containsKey(DeckId.DECK_1) == true }
+        val outgoing = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1)
+
+        // Exact hand-computed value: latest bar boundary `start` with start+720_000<=11_520_000
+        // is 10_800_000 (10800000+720000=11520000 - an EXACT fit, since 11_520_000/90_000=128
+        // bars exactly); the fade then completes exactly as the track ends.
+        assertEquals(GainRamp(startFrame = 10_800_000L, endFrame = 11_520_000L, startGain = 1f, endGain = 0f), outgoing)
+        // Qualitative proof, independent of the exact-fit arithmetic above: the overwhelming
+        // majority of the track plays before mixing out.
+        assertTrue(
+            outgoing.startFrame > 11_520_000L * 0.9,
+            "expected the transition to start after at least 90% of the track played, was ${outgoing.startFrame}/11520000",
+        )
     }
 
     @Test
     fun `crossing the committed start boundary starts the held deck while the outgoing deck keeps playing`() {
         val fx = newArmedFixture()
 
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 180_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_230_001L)
 
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
@@ -1342,12 +1485,12 @@ class MixerControllerTest {
     @Test
     fun `passing the outgoing ramp's end stops the outgoing deck and revokes both envelopes`() {
         val fx = newArmedFixture()
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 180_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_230_001L)
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
         }
 
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 900_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_950_001L)
 
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED &&
@@ -1394,27 +1537,27 @@ class MixerControllerTest {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
         }
         assertTrue(
-            fx.audioEnginePort.audiblePositionFrames(DeckId.DECK_1) < 180_000L,
+            // Story 3.8: the real committed boundary is now 4_230_000 (see the "arming commits..."
+            // test's fixture-math comment) - the frozen clock (stuck at 45_000, armOn's set
+            // position) is comfortably below it either way; tightened from the stale pre-3.8 value.
+            fx.audioEnginePort.audiblePositionFrames(DeckId.DECK_1) < 4_230_000L,
             "premise: the escape fired while the clock was still frozen below the boundary",
         )
     }
 
     @Test
     fun `a playing deck with no beat grid degrades to immediate play with a disclosure message`() {
-        val fx = newMixCycleController(
-            // UNTAGGED tap: the playing deck enters NeedsDetection, so NO sidecar row exists at
-            // plan time to read a grid from - the production-honest gridless state. (Any TAGGED
-            // tap persists a derived grid instantly under its id, tagged or not, so it could
-            // never model this; the fixture default extractor is tagged for exactly that speed.)
-            tapTagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
-        )
+        val fx = newMixCycleController()
         // The candidate is fully analyzed, so the commit itself needs no bounded wait.
         val candidateId = insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 127f)
-        // Tap a NON-COLLIDING id (the insert above took row id 1): only then does the resolver
-        // fall past the sidecar/tag fast paths into NeedsDetection - ANALYZING_MESSAGE shows and
-        // no analysis row exists for the playing track at plan time.
+        // Ambient/beatless track (KEEP a non-colliding phantom id - the insert above took row
+        // id 1): a CURRENT_VERSION sidecar row with a genuinely null BPM is returned by the
+        // resolver's sidecar fast path with NO derivable grid, so the playing deck is
+        // deterministically gridless at plan time. (The earlier untagged-tap recipe raced the
+        // detectAndPersist lane - the sidecar row removes that race entirely.)
+        saveAnalysisRow(fx, 999L, bpm = null, key = null, grid = null)
         fx.controller.onTrackTap(DeckId.DECK_1, 999L, "P", source("p"))
-        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).statusMessage == Command.ANALYZING_MESSAGE }
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
 
         fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
 
@@ -1438,15 +1581,21 @@ class MixerControllerTest {
     }
 
     @Test
-    fun `a playing deck with no synced runway degrades to immediate play with a disclosure message`() {
+    fun `a playing deck with no remaining runway degrades to immediate play with a disclosure message`() {
         val fx = newMixCycleController()
         val playingId = insertTrack(fx.database, "file:///p.wav")
         saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
         insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 127f)
-        // No controller.start(): totalFrames never syncs, so runway stays <= 0 and the planner
-        // fails closed - the transition cannot be planned, so play immediately.
+        fx.controller.start()
         fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
-        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        // Park the playing deck at the very end of its (5M-frame) track: a grid and a synced
+        // runway both exist, but the FULL window cannot complete ahead of the coda - remaining
+        // runway is exactly 0, so the planner fails closed and the candidate plays immediately
+        // (AD-7 floor). Deterministic NO_EXIT (the previous recipe relied on the transport-sync
+        // state lag, which the review patch's live-runway fix closed; positive runway never
+        // nulls - the planner degrades to ASAP start instead).
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 5_000_000L)
 
         fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
 
@@ -1485,10 +1634,12 @@ class MixerControllerTest {
 
     @Test
     fun `changing the mix window mid-window leaves the armed ramps untouched and the next arm uses the new window`() {
-        val fx = newMixCycleController()
+val fx = newMixCycleController()
         val playingId = insertTrack(fx.database, "file:///p.wav")
         saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
         val c1 = insertAnalyzedCandidate(fx, "file:///c1.wav", bpm = 128f)
+        // Second candidate: the re-armed cycle's own post-transition re-arm must not hit an
+        // exhausted pool before the engaged assertion (FR-4.1 survival after kill/restart).
         insertAnalyzedCandidate(fx, "file:///c2.wav", bpm = 128f)
         fx.controller.start()
         fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
@@ -1500,11 +1651,13 @@ class MixerControllerTest {
 
         // Mid-window change: already-committed ramps are immutable.
         fx.controller.onMixWindowChanged(16)
-        assertEquals(GainRamp(180_000L, 900_000L, 1f, 0f), fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1))
+        // Story 3.8: first commit's boundary is now the LATEST viable one (4_230_000), not the
+        // earliest (see "arming commits both envelopes..." test's own comment for the fixture math).
+        assertEquals(GainRamp(4_230_000L, 4_950_000L, 1f, 0f), fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1))
         assertEquals(GainRamp(0L, 720_000L, 0f, 1f), fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_2))
 
         // Complete cycle 1 naturally, then re-arm: c1 plays on DECK_2, DECK_1 is free again.
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 900_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_950_001L)
         waitUntil(timeoutMs = 5_000) {
             fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isEmpty() == true &&
                 fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED
@@ -1517,11 +1670,13 @@ class MixerControllerTest {
             fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId != null &&
                 fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.containsKey(DeckId.DECK_1) == true
         }
-        // The NEXT plan used the NEW window: 16 bars from 180_000 -> outgoing ends 1_620_000,
-        // incoming spans 1_440_000 (all bpms equal, so the locked tempo stays 1.0 and bars stay 90_000).
+        // Story 3.8: the NEXT plan uses the NEW 16-bar window (1_440_000 frames) and again prefers
+        // the LATEST viable boundary. codaLimit = 10_000 + (5_000_000 - 10_000) = 5_000_000; latest
+        // candidate (90_000-spaced from anchor 0) with start+1_440_000<=5_000_000 is 3_510_000
+        // (3510000+1440000=4950000<=5000000; next candidate 3600000+1440000=5040000>5000000 fails).
         val envelopes = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes
         assertEquals(c1, fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId, "cycle 2 plays the first commit")
-        assertEquals(GainRamp(180_000L, 1_620_000L, 1f, 0f), envelopes.getValue(DeckId.DECK_2))
+        assertEquals(GainRamp(3_510_000L, 4_950_000L, 1f, 0f), envelopes.getValue(DeckId.DECK_2))
         assertEquals(GainRamp(0L, 1_440_000L, 0f, 1f), envelopes.getValue(DeckId.DECK_1))
     }
 
@@ -1562,13 +1717,13 @@ class MixerControllerTest {
         }
 
         // Advance past the start boundary — DECK_2 starts playing.
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 180_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_230_001L)
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
         }
 
         // Advance past the outgoing ramp end — transition completes, auto-DJ should trigger cycle 2.
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 900_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_950_001L)
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED
         }
@@ -1610,11 +1765,11 @@ class MixerControllerTest {
         assertEquals(true, fx.controller.state.value.autoDjEngaged, "EQ adjustment must not disengage auto-DJ")
 
         // Envelopes are still armed (EQ does not interrupt transitions). Complete cycle 1 normally.
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 180_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_230_001L)
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
         }
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 900_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_950_001L)
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED
         }
@@ -1644,11 +1799,11 @@ class MixerControllerTest {
         }
 
         // Complete cycle 1 — auto-DJ triggers cycle 2, but the pool is exhausted.
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 180_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_230_001L)
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
         }
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 900_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_950_001L)
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED
         }
@@ -1720,6 +1875,10 @@ class MixerControllerTest {
         val fx = newMixCycleController(autoDjBootstrapEnabled = true)
         val playingId = insertTrack(fx.database, "file:///p.wav")
         insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 127f)
+        // Second candidate: with only one, the loop's post-transition re-arm would exhaust the
+        // pool and disengage before this test's final engaged assertion - the point here is that
+        // the set STAYS alive, so give the loop something to keep going (FR-4.1).
+        insertAnalyzedCandidate(fx, "file:///c2.wav", bpm = 127f)
         fx.controller.start()
 
         assertEquals(false, fx.controller.state.value.autoDjEngaged, "auto-DJ must start disengaged")
@@ -1793,6 +1952,7 @@ class MixerControllerTest {
         val fx = newMixCycleController(autoDjBootstrapEnabled = true)
         val playingId = insertTrack(fx.database, "file:///p.wav")
         insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 127f)
+        insertAnalyzedCandidate(fx, "file:///c2.wav", bpm = 127f)
         fx.controller.start()
         fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
         waitUntil(timeoutMs = 8_000) { fx.controller.state.value.autoDjEngaged }
@@ -1804,6 +1964,247 @@ class MixerControllerTest {
         fx.controller.onStop(DeckId.DECK_1)
         fx.controller.onStop(DeckId.DECK_2)
 
+        waitUntil(timeoutMs = 2_000) { !fx.controller.state.value.autoDjEngaged }
+    }
+
+    // ── Story 3.5 review patch 2026-08-27: loop disengage / survival / restore tests ──
+    // Code-review patches 1, 2, 2b, 4, 6 and 8 — see the story file findings.
+
+    @Test
+    fun `a deck's natural end-of-stream with the other deck idle disengages auto-DJ (patch 2 sweep)`() {
+        // Both decks accept every pushed frame (no backpressure), so a 200-frame track drains to
+        // natural end-of-stream almost immediately on the decode-ahead IO thread — no explicit
+        // Stop/command ever fires (the existing `natural end-of-stream` test proves the same
+        // drain). The transport-sync loop is the only observer of EOS, and its disengage sweep
+        // must drop the engaged flag when the stream ends and the other deck never started.
+        val decodePort = FakeDecodePort(totalFrames = 200)
+        val deck1 = Deck(decodePort) { _, count -> count }
+        val deck2 = Deck(decodePort) { _, count -> count }
+        val audioEnginePort = FakeAudioEnginePort()
+        val database = inMemoryDatabase()
+        val tinyId = insertTrack(database, "file:///tiny.wav")
+        val analysisRepository = AnalysisRepository(database)
+        val resolver = TrackAnalysisResolver(
+            decodePort = decodePort,
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+        val controller = MixerController(
+            decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2),
+            audioEnginePort = audioEnginePort,
+            trackAnalysisResolver = resolver,
+            analysisRepository = analysisRepository,
+            sessionStore = SessionStore(FakeSessionPersistence()),
+        )
+        controller.start()
+        controller.onAutoDjEngagedChanged(true)
+        controller.onTrackTap(DeckId.DECK_1, tinyId, "Tiny", source("tiny"))
+
+        waitUntil(timeoutMs = 4_000) {
+            !controller.state.value.autoDjEngaged &&
+                controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId == null
+        }
+    }
+
+    @Test
+    fun `a PAUSED other deck cannot bootstrap a new set onto it (patch 2 gate)`() {
+        val fx = newMixCycleController(autoDjBootstrapEnabled = true)
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        val c1 = insertAnalyzedCandidate(fx, "file:///c1.wav", bpm = 127f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        // First bootstrap commits c1 onto DECK_2 (held stopped).
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == c1
+        }
+        // Cross the start boundary so DECK_2 is really PLAYING.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_230_001L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+        // Pause DECK_2, stop DECK_1: the set is parked/paused, engaged drops (both not playing).
+        fx.controller.onPlayPause(DeckId.DECK_2)
+        fx.controller.onStop(DeckId.DECK_1)
+        waitUntil(timeoutMs = 2_000) { !fx.controller.state.value.autoDjEngaged }
+
+        // Manually load a NEW track on the PAUSED deck: this is not a fresh-idle bootstrap, and
+        // the `== STOPPED` gate must refuse to re-engage auto-DJ onto a set the user left paused.
+        val manualId = insertTrack(fx.database, "file:///manual.wav")
+        fx.controller.onTrackTap(DeckId.DECK_2, manualId, "Manual", source("manual"))
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == manualId
+        }
+        Thread.sleep(300) // grace window: a re-fired bootstrap would engage inside this window
+        assertEquals(false, fx.controller.state.value.autoDjEngaged)
+    }
+
+    @Test
+    fun `a plain tap without the bootstrap opt-in never engages auto-DJ (patch 8 default)`() {
+        val fx = newMixCycleController() // fixture default: autoDjBootstrapEnabled = false
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId == playingId
+        }
+        Thread.sleep(300)
+        assertEquals(false, fx.controller.state.value.autoDjEngaged)
+    }
+
+    @Test
+    fun `a degraded cycle hands off the decks and the loop re-arms the next cycle (patch 1)`() {
+        val fx = newMixCycleController()
+        val c1 = insertAnalyzedCandidate(fx, "file:///c1.wav", bpm = 128f)
+        val c2 = insertAnalyzedCandidate(fx, "file:///c2.wav", bpm = 128f)
+        val c3 = insertAnalyzedCandidate(fx, "file:///c3.wav", bpm = 128f)
+        // Ambient playing track (sidecar CURRENT_VERSION, genuinely null BPM -> no derivable
+        // grid): the resolver's sidecar fast path hands it back instantly, so the playing deck
+        // is DETERMINISTICALLY gridless at plan time -> the cycle degrades, every time (the
+        // untagged-tap recipe raced the detectAndPersist lane for the same outcome).
+        saveAnalysisRow(fx, 999L, bpm = null, key = null, grid = null)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, 999L, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING
+        }
+
+        fx.controller.onAutoDjEngagedChanged(true)
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        // Degrade: D2 plays c1 immediately (NO_GRID hand-off), the role-swapped D1 is stopped.
+        waitUntil(timeoutMs = 8_000) {
+            val d1 = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
+            val d2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+            d2.nowPlayingTrackId == c1 &&
+                d2.transportState == DeckTransportState.PLAYING &&
+                d2.statusMessage == Command.MIX_CYCLE_NO_GRID_MESSAGE &&
+                d1.transportState == DeckTransportState.STOPPED
+        }
+
+        // The loop survives the degrade: cycle 2 commits a fresh candidate onto the freed D1
+        // while engaged stays ON — no dead air, no stuck set (AD-7, FR-4.1).
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId in setOf(c2, c3)
+        }
+        assertEquals(true, fx.controller.state.value.autoDjEngaged)
+    }
+
+    @Test
+    fun `pool exhaustion disengages the auto-DJ flag (patch 2b)`() {
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val c1 = insertAnalyzedCandidate(fx, "file:///c1.wav", bpm = 128f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+        fx.controller.onAutoDjEngagedChanged(true)
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_230_001L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_950_001L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED
+        }
+        // Cycle 2 exhausts (c1 now sits in the no-repeat pool) -> the flag must come OFF so a
+        // later New-set tap can re-engage cleanly through the bootstrap.
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).statusMessage == Command.POOL_EXHAUSTED_MESSAGE
+        }
+        waitUntil(timeoutMs = 2_000) { !fx.controller.state.value.autoDjEngaged }
+    }
+
+    @Test
+    fun `stopping the playing deck mid-transition never re-arms a ghost cycle (patch 4)`() {
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val c1 = insertAnalyzedCandidate(fx, "file:///c1.wav", bpm = 128f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+        fx.controller.onAutoDjEngagedChanged(true)
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true }
+
+        // User stops the playing deck mid-transition (candidate still held): AD-4 user wins, the
+        // armed transition is cancelled outright — its completion hook never runs.
+        fx.controller.onStop(DeckId.DECK_1)
+        waitUntil(timeoutMs = 5_000) { !fx.controller.state.value.autoDjEngaged }
+
+        Thread.sleep(400) // grace window: a ghost re-arm would load a new pick inside this window
+        assertEquals(
+            c1,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId,
+            "no cycle may re-arm after the set was stopped",
+        )
+        assertEquals(
+            DeckTransportState.STOPPED,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState,
+        )
+    }
+
+    @Test
+    fun `a restored engaged session re-arms the next cycle once the playing deck is re-linked (patch 6)`() {
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val c1 = insertAnalyzedCandidate(fx, "file:///c1.wav", bpm = 128f)
+        fx.controller.start()
+
+        fx.controller.restoreSession(
+            SessionSnapshot(
+                mixerState = MixerState(
+                    autoDjEngaged = true,
+                    decks = mapOf(
+                        DeckId.DECK_1 to DeckState(
+                            id = DeckId.DECK_1,
+                            transportState = DeckTransportState.PLAYING,
+                            nowPlayingTrackId = playingId,
+                            nowPlayingTitle = "Resumed P",
+                            bpm = 128f,
+                        ),
+                        DeckId.DECK_2 to DeckState(id = DeckId.DECK_2),
+                    ),
+                ),
+                epochProgress = EpochProgress(currentTrackId = playingId, timeInCurrentTrackMs = 0L),
+            ),
+        )
+
+        // reconnectRestoredDecks re-links p onto the live DECK_1 deck; the re-arm's bounded poll
+        // waits until that real deck is genuinely playing with a loaded track, then commits the
+        // next candidate onto the freed DECK_2 — the loop resumes after kill/restart (AD-5).
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId == playingId
+        }
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == c1
+        }
+        assertEquals(true, fx.controller.state.value.autoDjEngaged)
+    }
+
+    @Test
+    fun `a restored session with both decks stopped and engaged normalizes the flag off (patch 6)`() {
+        val fx = newMixCycleController()
+        fx.controller.restoreSession(
+            SessionSnapshot(
+                mixerState = MixerState(
+                    autoDjEngaged = true,
+                    decks = mapOf(
+                        DeckId.DECK_1 to DeckState(id = DeckId.DECK_1),
+                        DeckId.DECK_2 to DeckState(id = DeckId.DECK_2),
+                    ),
+                ),
+                epochProgress = EpochProgress(currentTrackId = null, timeInCurrentTrackMs = 0L),
+            ),
+        )
+        // No single playing/freed pair -> a stale engaged flag must not chase a loop over nothing.
         waitUntil(timeoutMs = 2_000) { !fx.controller.state.value.autoDjEngaged }
     }
 

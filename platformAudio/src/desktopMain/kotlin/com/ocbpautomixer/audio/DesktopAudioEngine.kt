@@ -1,6 +1,9 @@
 package com.ocbpautomixer.audio
 
 import com.ocbpautomixer.core.audio.AudioEnginePort
+import com.ocbpautomixer.core.audio.BiquadCoefficients
+import com.ocbpautomixer.core.audio.BiquadState
+import com.ocbpautomixer.core.audio.DeckEqCoefficients
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.audio.SnapshotHolder
 import com.ocbpautomixer.core.core.DeckId
@@ -146,6 +149,28 @@ private class DeckSource {
      * engine is stopped, where no concurrent writer exists).
      */
     val stretchRetirePending = AtomicBoolean(false)
+
+    // --- Story 2.19: per-channel 3-band EQ filter memory (writer-thread-only, never touched by
+    // the control thread - only the COEFFICIENTS, published via RenderSnapshot, cross threads).
+    // Cascaded in series: bass -> mid -> treble, matching AD-2's chain order.
+    val eqBassLeft = BiquadState()
+    val eqBassRight = BiquadState()
+    val eqMidLeft = BiquadState()
+    val eqMidRight = BiquadState()
+    val eqTrebleLeft = BiquadState()
+    val eqTrebleRight = BiquadState()
+
+    /** Zeroes every band/channel's filter memory (Story 2.19 AC-6) - called on
+     *  [DesktopAudioEngine.clearDecodedTrackSource] so a filter's history never bleeds from one
+     *  loaded track into the next. */
+    fun resetEq() {
+        eqBassLeft.reset()
+        eqBassRight.reset()
+        eqMidLeft.reset()
+        eqMidRight.reset()
+        eqTrebleLeft.reset()
+        eqTrebleRight.reset()
+    }
 
     /** Releases any native-backed stretcher and forgets its tempo/backlog state. WRITER-THREAD-ONLY
      *  (or control-side when the engine is stopped): [close] must never race an in-flight process(). */
@@ -391,6 +416,11 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         // Story 3.2: the completion counter resets with it - a fresh load's schedule starts from
         // base 0 against a zeroed position, so any stale count would corrupt closure indices.
         source.completedScheduleTargets.set(0)
+        // Story 2.19 (AC-6): a fresh load must never inherit the previous track's EQ filter
+        // memory - reset all 3 bands x 2 channels of history (the coefficients themselves are
+        // untouched here; they are published separately and persist across track loads, matching
+        // real-DJ-mixer behavior where EQ knobs stay put regardless of what's loaded).
+        source.resetEq()
         // Story 3.4, Task 4: a fresh load must never inherit the previous track's native
         // stretcher, its applied tempo or its unclaimed output backlog. Story 3.4 review fix
         // (teardown race): while the engine runs, the native handle is closed BY THE WRITER on
@@ -451,6 +481,8 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         val snapshot = snapshotHolder.current()
         val temposByDeck = snapshot.tempos
         val envelopesByDeck = snapshot.envelopes
+        val crossfaderGainsByDeck = snapshot.crossfaderGains
+        val eqCoefficientsByDeck = snapshot.eqCoefficients
         for (deckId in DeckId.entries) {
             val source = deckSources[deckId] ?: continue
             if (!source.usingDecodedTrackSource) continue
@@ -474,17 +506,40 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             // [lastChunkRingDry] as the honest starvation signal for underrun accounting.
             val outFrames = routeThroughStretcher(source, temposByDeck[deckId], target, frames)
 
+            // --- Story 2.19: real per-deck 3-band EQ (AD-2 chain order: stretch -> EQ -> gain) ---
+            // Cascaded bass -> mid -> treble, each band's own left/right filter state, applied to
+            // this deck's OWN signal before the transition-envelope/crossfader gain multiply below
+            // and before the mixer sum. A deck absent from eqCoefficientsByDeck uses
+            // DeckEqCoefficients.IDENTITY (a real, provable no-op - see BiquadTest's identity
+            // invariant).
+            if (outFrames > 0) {
+                val eq = eqCoefficientsByDeck[deckId] ?: DeckEqCoefficients.IDENTITY
+                applyEqBand(eq.bass, source.eqBassLeft, source.eqBassRight, target, outFrames)
+                applyEqBand(eq.mid, source.eqMidLeft, source.eqMidRight, target, outFrames)
+                applyEqBand(eq.treble, source.eqTrebleLeft, source.eqTrebleRight, target, outFrames)
+            }
+
             // --- Story 3.4, Task 4: real per-deck transition envelope (replaces applyGainPassthrough) ---
-            // Evaluated per output frame at that frame's own audible position, BEFORE the mixer
-            // sum - exactly where AD-21 places the envelope (on each deck's own signal). A deck
-            // absent from the map plays at identity gain (1f), preserving every pre-existing path.
+            // Story 2.18: now ALSO folds in this deck's crossfader gain (AD-2's "mixer/crossfader"
+            // stage) - both are per-deck, pre-sum multiplies, so they combine into ONE per-frame
+            // multiply rather than a second full pass over the buffer. Evaluated per output frame
+            // at that frame's own audible position, BEFORE the mixer sum - exactly where AD-21
+            // places the envelope (on each deck's own signal). A deck absent from either map plays
+            // at identity gain (1f) for that factor, preserving every pre-existing path.
+            //
+            // Story 2.18 critical fix: this loop previously only ran `if (ramp != null && ...)`,
+            // which SKIPPED it entirely whenever no transition envelope was active - the common
+            // case. The crossfader must apply regardless of whether an envelope is active, so the
+            // guard is now `outFrames > 0` alone; each factor independently defaults to identity.
             val ramp = envelopesByDeck[deckId]
-            if (ramp != null && outFrames > 0) {
+            val crossfaderGain = crossfaderGainsByDeck[deckId] ?: 1f
+            if (outFrames > 0) {
                 var position = chunkStartAudible
                 var i = 0
                 val end = outFrames * CHANNELS
                 while (i < end) {
-                    val gain = ramp.gainAt(position)
+                    val envGain = ramp?.gainAt(position) ?: 1f
+                    val gain = envGain * crossfaderGain
                     target[i] *= gain
                     target[i + 1] *= gain
                     i += CHANNELS
@@ -560,6 +615,23 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
     // real-time-adjacent writer path (AD-14). Structurally unreachable at current capacities;
     // kept as a fail-safe tripwire.
     private val stretchOverflowCounter = AtomicLong(0)
+
+    /**
+     * Story 2.19: applies one EQ band's biquad filter to `target[0 until outFrames*CHANNELS)`,
+     * processing the interleaved-stereo left/right channels independently through their own
+     * [BiquadState] (separate filter memory per channel) but the SAME [coefficients]. Called three
+     * times per deck per chunk (bass, then mid, then treble - each band's output feeds the next),
+     * matching the cascaded topology `2-19-real-eq-dsp.md` pins.
+     */
+    private fun applyEqBand(coefficients: BiquadCoefficients, left: BiquadState, right: BiquadState, target: FloatArray, outFrames: Int) {
+        var i = 0
+        val end = outFrames * CHANNELS
+        while (i < end) {
+            target[i] = left.process(coefficients, target[i])
+            target[i + 1] = right.process(coefficients, target[i + 1])
+            i += CHANNELS
+        }
+    }
 
     /**
      * Story 3.4, Task 4 (review rework): routes this deck's chunk through its SoundTouch
@@ -675,13 +747,27 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         return resolvedLine to false
     }
 
-    // --- Render-graph stages (Task 4, Story 2.1): named, no-op pass-throughs so Stories
-    // 2.7 (EQ/gain) and 2.9 (crossfader/mixer) have seams to fill instead of a
-    // monolithic function to restructure. Mirrors OboeEngine.cpp's stage shape. ---
+    // --- Render-graph stages (Task 4, Story 2.1): named seams so each stage lands as its own
+    // function instead of a monolithic one to restructure. Mirrors OboeEngine.cpp's stage shape.
+    // EQ (Story 2.19) is real but applied earlier, per-deck, inside mixDeckChunk's per-deck loop
+    // (applyEqBand - AD-2 chain order: stretch -> EQ -> gain, before the mixer sum) - NOT here;
+    // there is deliberately no post-mix EQ stage anymore (that was the bug Story 2.19 fixed). The
+    // per-deck crossfader gain is applied in that same per-deck loop, folded into the transition
+    // envelope multiply (both are per-deck, pre-sum). Only master volume is a true post-mix stage. ---
 
-    /** Story 2.7 fills this in with the real per-deck 3-band EQ. */
-    private fun applyEqPassthrough(stereo: FloatArray, numFrames: Int) {
-        // no-op this story
+    /**
+     * Story 2.18 (AD-2's "master" render-graph stage): the single final gain applied AFTER the
+     * two decks are summed, right before the sink - regardless of source (decoded-track mix or
+     * the Story 2.1 test-tone fallback). `internal`, not `private`, matching [mixDeckChunk]'s own
+     * rationale: `desktopTest` drives this deterministically without an audio device.
+     */
+    internal fun applyMasterVolume(stereo: FloatArray, numFrames: Int, masterVolume: Float) {
+        val gain = masterVolume.coerceIn(0f, 1f)
+        if (gain == 1f) return
+        val end = numFrames * CHANNELS
+        for (i in 0 until end) {
+            stereo[i] *= gain
+        }
     }
 
     /** AC-4: control-side underrun logging, polled off the real-time writer thread entirely.
@@ -747,7 +833,15 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
                 toneHasData
             }
 
-            applyEqPassthrough(stereo, CHUNK_FRAMES)
+            // Story 2.19: EQ used to have a post-mix passthrough stage here (applyEqPassthrough) -
+            // removed. Real EQ now runs per-deck, pre-mix, inside mixDeckChunk's per-deck loop
+            // (applyEqBand), matching AD-2's chain order. Nothing replaces this call site.
+            // Story 2.18: master volume is the last stage before the sink, applied uniformly to
+            // BOTH the decoded-track mix and the test-tone fallback path above. Second
+            // snapshotHolder.current() read within this chunk (mixDeckChunk already read one) -
+            // an accepted, disclosed one-chunk-window tear, the same class already accepted for
+            // Story 2.13's counters and Story 3.2's schedule index (not over-synchronized).
+            applyMasterVolume(stereo, CHUNK_FRAMES, snapshotHolder.current().masterVolume)
 
             chunkBytes.clear()
             for (i in 0 until CHUNK_FRAMES * CHANNELS) {

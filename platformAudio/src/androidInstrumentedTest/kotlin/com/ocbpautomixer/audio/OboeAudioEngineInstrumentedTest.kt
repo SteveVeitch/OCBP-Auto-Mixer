@@ -2,9 +2,11 @@ package com.ocbpautomixer.audio
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.ocbpautomixer.core.audio.DeckSchedule
+import com.ocbpautomixer.core.audio.EqCurve
 import com.ocbpautomixer.core.audio.MixSchedule
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.DeckId
+import com.ocbpautomixer.core.core.EqState
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -278,6 +280,64 @@ class OboeAudioEngineInstrumentedTest {
                     "best-effort scope; real device/emulator audio timing is not deterministic.",
             )
         }
+    }
+
+    /**
+     * Story 2.18: `OboeAudioEngine` exposes no direct getter for the native `mMasterVolume`/
+     * `mCrossfaderGain` atomics (matching tempo/envelope's own setter-only surface) - there is no
+     * synchronous seam to assert the actual numeric mix effect on Android (same disclosed limit
+     * Story 2-17 established for this whole file). This proves only that the new JNI bridge
+     * (`nativeSetMasterVolume`/`nativeSetDeckCrossfaderGain`, reachable through `publish`) runs
+     * without an `UnsatisfiedLinkError` or native crash, and that the engine keeps advancing
+     * normally afterward. The real Android verification is Story 2.18's required manual listening
+     * pass, not this smoke check.
+     */
+    @Test
+    fun publishingMasterVolumeAndCrossfaderGainsReachesTheNativeEngineWithoutThrowing() {
+        engine.start()
+        pushSilenceSeconds(DeckId.DECK_1, seconds = 1.0)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        waitUntil { engine.audiblePositionFrames(DeckId.DECK_1) > 0L }
+
+        engine.publish(
+            RenderSnapshot(
+                masterVolume = 0.4f,
+                crossfaderGains = mapOf(DeckId.DECK_1 to 0.3f, DeckId.DECK_2 to 0.9f),
+            ),
+        )
+
+        // The deck must keep advancing normally after the publish - proof the new native calls
+        // did not corrupt engine state or crash the real-time callback.
+        val positionAfterPublish = engine.audiblePositionFrames(DeckId.DECK_1)
+        waitUntil(timeoutMs = 3_000L) { engine.audiblePositionFrames(DeckId.DECK_1) > positionAfterPublish }
+    }
+
+    /**
+     * Story 2.19: same disclosed scope limit as the Story 2.18 smoke test above -
+     * `OboeAudioEngine` exposes no getter for the native EQ coefficient/filter-state atomics, and
+     * there is no synchronous seam to assert the actual filtered-audio numeric effect on Android.
+     * This proves only that a genuinely non-identity 15-float coefficient set reaches the native
+     * engine (via `nativeSetDeckEqCoefficients`) without throwing/`UnsatisfiedLinkError`, and that
+     * the engine keeps advancing normally afterward. The real Android verification is Story
+     * 2.19's required manual listening pass, not this harness.
+     */
+    @Test
+    fun publishingEqCoefficientsReachesTheNativeEngineWithoutThrowing() {
+        engine.start()
+        pushSilenceSeconds(DeckId.DECK_1, seconds = 1.0)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        waitUntil { engine.audiblePositionFrames(DeckId.DECK_1) > 0L }
+
+        engine.publish(
+            RenderSnapshot(
+                eqCoefficients = mapOf(
+                    DeckId.DECK_1 to EqCurve.coefficientsFor(EqState(bass = 1f, mid = 0.2f, treble = 0.8f), 48_000),
+                ),
+            ),
+        )
+
+        val positionAfterPublish = engine.audiblePositionFrames(DeckId.DECK_1)
+        waitUntil(timeoutMs = 3_000L) { engine.audiblePositionFrames(DeckId.DECK_1) > positionAfterPublish }
     }
 
     /**

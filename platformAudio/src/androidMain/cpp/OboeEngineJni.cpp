@@ -88,6 +88,29 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeClearDeckEnvelope(JNIEnv *, j
     engineInstance()->clearDeckEnvelope(deckIndex);
 }
 
+// --- Story 2.18: master volume + per-deck crossfader gain (control-thread only) ---
+
+JNIEXPORT void JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetMasterVolume(JNIEnv *, jobject, jfloat volume) {
+    engineInstance()->setMasterVolume(volume);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetDeckCrossfaderGain(JNIEnv *, jobject, jint deckIndex, jfloat gain) {
+    engineInstance()->setDeckCrossfaderGain(deckIndex, gain);
+}
+
+// Story 2.19: [coefficients] is a plain float[15] - 3 bands x 5 floats each, fixed order (bass
+// b0,b1,b2,a1,a2, then mid, then treble). JNI_ABORT on release: read-only, never mutate the
+// Kotlin-side array. Mirrors nativeSetDeckSchedule's existing array-passing pattern.
+JNIEXPORT void JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetDeckEqCoefficients(JNIEnv *env, jobject, jint deckIndex, jfloatArray coefficients) {
+    jfloat *elements = env->GetFloatArrayElements(coefficients, nullptr);
+    if (elements == nullptr) return;
+    engineInstance()->setDeckEqCoefficients(deckIndex, reinterpret_cast<const float *>(elements));
+    env->ReleaseFloatArrayElements(coefficients, elements, JNI_ABORT);
+}
+
 JNIEXPORT jint JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetSampleRate(JNIEnv *, jobject) {
     return static_cast<jint>(engineInstance()->sampleRate());

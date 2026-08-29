@@ -4,10 +4,13 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
+import android.support.v4.media.MediaBrowserCompat
+import android.support.v4.media.session.MediaControllerCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.cash.sqldelight.db.SqlDriver
@@ -45,6 +48,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Story 4.2: instrumented tests for the media foreground service + background continuity —
@@ -230,6 +235,89 @@ class MediaPlaybackServiceInstrumentedTest {
         )
     }
 
+    // --- Story 4.3 (AC-1, AC-2, AC-5): the browsable-service contract. These tests drive a REAL
+    // MediaBrowserCompat client against the service the way Android Auto's media launcher does —
+    // connect → session token → empty browse tree. A green result here is genuine, automatable
+    // proof the browser-service contract works (the story's Known Brushes boundary: it is NOT
+    // proof a real head unit rendered the icon/UI — that stays in the manual/deferred gap).
+
+    @Test
+    fun browserConnects_toMediaPlaybackService() {
+        // Bind-only, exactly like a head unit: MediaBrowserCompat.connect() binds the service,
+        // the service's onCreate()/createSession() then materializes the session + token. No
+        // startForegroundService, no controller, no promotion path — AC-1's discoverability.
+        val browser = connectBrowser()
+        try {
+            // The connection already fired onConnected() inside connectBrowser() — that is the
+            // proof onGetRoot() returned a non-null BrowserRoot and the service is bindable as
+            // a browser (AC-1's discoverability contract).
+        } finally {
+            browser.disconnect()
+        }
+    }
+
+    @Test
+    fun browserConnect_exposesSessionToken_withUsableTransportControls() {
+        val browser = connectBrowser()
+        try {
+            val token = browser.sessionToken
+            assertNotNull("sessionToken must be non-null after connect (Task 1's sessionToken wiring)", token)
+            // MediaControllerCompat construction on the main thread — the same thread a real
+            // driver's UI builds it on (and the only thread guaranteed to have a Looper).
+            var transportControls: MediaControllerCompat.TransportControls? = null
+            runOnMainSync {
+                transportControls = MediaControllerCompat(context, token).transportControls
+            }
+            assertNotNull("transportControls must be usable from the browser's session token", transportControls)
+        } finally {
+            browser.disconnect()
+        }
+    }
+
+    @Test
+    fun browseRoot_returnsEmptyChildren_noLibraryOnCarSurface() {
+        val connected = CountDownLatch(1)
+        val childrenLoaded = CountDownLatch(1)
+        val children = CopyOnWriteArrayList<MediaBrowserCompat.MediaItem>()
+        // Build + subscribe on the main thread from the instrumentation thread (correct Looper for
+        // MediaBrowserCompat's callbacks). lateinit (not a val self-reference): onConnected()
+        // fires only after connect(), so the captured reference is always assigned by then.
+        lateinit var browser: MediaBrowserCompat
+        runOnMainSync {
+            val b = MediaBrowserCompat(
+                context,
+                ComponentName(context, MediaPlaybackService::class.java),
+                object : MediaBrowserCompat.ConnectionCallback() {
+                    override fun onConnected() {
+                        connected.countDown()
+                        browser.subscribe(
+                            browser.root,
+                            object : MediaBrowserCompat.SubscriptionCallback() {
+                                override fun onChildrenLoaded(
+                                    parentId: String,
+                                    list: MutableList<MediaBrowserCompat.MediaItem>,
+                                ) {
+                                    children.addAll(list)
+                                    childrenLoaded.countDown()
+                                }
+                            },
+                        )
+                    }
+                },
+                null,
+            )
+            b.connect()
+            browser = b
+        }
+        try {
+            assertTrue("browser must connect", awaitLatch(connected))
+            assertTrue("browser children must be delivered for the root", awaitLatch(childrenLoaded))
+            assertTrue("the car-surface browse tree must be empty — no library, EQ, or crossfader (AC-5, UX-DR21)", children.isEmpty())
+        } finally {
+            browser.disconnect()
+        }
+    }
+
     // --- Composition-root controller, mirroring MainActivity's wiring exactly (AD-18 shape).
 
     private fun buildController(): MixerController {
@@ -351,6 +439,43 @@ class MediaPlaybackServiceInstrumentedTest {
             }
         }
         return !condition()
+    }
+
+    private fun awaitLatch(latch: CountDownLatch, timeoutMs: Long = 10_000): Boolean {
+        return try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
+
+    /**
+     * Story 4.3 (AC-1): connects a REAL [MediaBrowserCompat] to [MediaPlaybackService] the same
+     * way Android Auto's media launcher connects — binder through the service's browser contract.
+     * Returns only after [MediaBrowserCompat.ConnectionCallback.onConnected] has fired (which is
+     * proof [MediaPlaybackService.onGetRoot] returned a non-null root); the caller must
+     * `disconnect()` when done.
+     */
+    private fun connectBrowser(): MediaBrowserCompat {
+        val connected = CountDownLatch(1)
+        // Build + connect on the main thread — MediaBrowserCompat's callback delivery assumes a
+        // Looper; the instrumentation thread has none.
+        lateinit var browser: MediaBrowserCompat
+        runOnMainSync {
+            val b = MediaBrowserCompat(
+                context,
+                ComponentName(context, MediaPlaybackService::class.java),
+                object : MediaBrowserCompat.ConnectionCallback() {
+                    override fun onConnected() = connected.countDown()
+                },
+                null,
+            )
+            b.connect()
+            browser = b
+        }
+        assertTrue("MediaBrowserCompat must connect to MediaPlaybackService", awaitLatch(connected))
+        return browser
     }
 
     private fun runOnMainSync(block: () -> Unit) {

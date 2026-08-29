@@ -6,6 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * Story 3.4, Task 1: pure transition math — bar-aligned start selection over a [BeatGrid] +
@@ -16,21 +17,23 @@ import kotlin.test.assertNull
 class TransitionPlannerTest {
 
     @Test
-    fun `planTransition picks the first boundary a full bar ahead with an exact full-window fade`() {
+    fun `planTransition prefers the LATEST viable boundary, not the earliest, when ample runway remains`() {
         val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
-        // now=5000 sits mid-bar [4000,8000): b0=8000 (only ~3000 ahead, less than one full bar),
-        // so the MIN_LEAD_BARS=1 constraint lands on the NEXT boundary, 12000.
+        // Story 3.8: with a modest but real amount of extra runway beyond the bare minimum
+        // lead+window (9 bars), the LATEST viable boundary sits several bars later than the
+        // earliest one - proving the fix actually changed the selection, not just re-derived the
+        // same answer. now=5000 (mid-bar [4000,8000)); codaLimit = 5000+53000 = 58000. Candidates
+        // from 5000: 8000,12000,16000,20000,24000,28000,... Latest start with
+        // start+32000<=58000 is 24000 (24000+32000=56000<=58000; 28000+32000=60000>58000 fails).
         val plan = TransitionPlanner.planTransition(
             playingGrid = grid,
             playingTempo = 1f,
             playingAudibleNow = 5000L,
-            playingRemainingAudibleFrames = 10_000_000L,
+            playingRemainingAudibleFrames = 53_000L,
             mixWindowBars = 8,
         )
-        assertEquals(12000L, plan?.startBoundaryFrame)
-        // Window = nextBarBoundaries anchored AT 12000, count=9: [12000..44000] -> 32000 frames
-        // (= 8 bars x 4000, derived by list arithmetic, never hand-multiplied).
-        assertEquals(GainRamp(startFrame = 12000L, endFrame = 44000L, startGain = 1f, endGain = 0f), plan?.outgoing)
+        assertEquals(24000L, plan?.startBoundaryFrame)
+        assertEquals(GainRamp(startFrame = 24000L, endFrame = 56000L, startGain = 1f, endGain = 0f), plan?.outgoing)
         assertEquals(GainRamp(startFrame = 0L, endFrame = 32000L, startGain = 0f, endGain = 1f), plan?.incoming)
     }
 
@@ -72,11 +75,14 @@ class TransitionPlannerTest {
         val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
         // Effective beat interval at 1.04f = round(1000/1.04) = 962 -> bar = 3848.
         // now=0 is exactly on the anchor boundary, so b0=0, b1=3848 -> lead start = 3848.
+        // Story 3.8: runway is EXACTLY lead(1)+window(8)=9 bars (9*3848=34632) - the minimum
+        // possible, leaving only ONE viable boundary. This isolates "tempo scaling still works"
+        // from "latest-boundary selection" (already covered by the test above) on purpose.
         val plan = TransitionPlanner.planTransition(
             playingGrid = grid,
             playingTempo = 1.04f,
             playingAudibleNow = 0L,
-            playingRemainingAudibleFrames = 10_000_000L,
+            playingRemainingAudibleFrames = 34_632L,
             mixWindowBars = 8,
         )
         assertEquals(3848L, plan?.startBoundaryFrame)
@@ -91,11 +97,11 @@ class TransitionPlannerTest {
             playingGrid = grid,
             playingTempo = 1f,
             playingAudibleNow = 5000L,
-            playingRemainingAudibleFrames = 10_000_000L,
+            playingRemainingAudibleFrames = 53_000L,
             mixWindowBars = 8,
         )!!
         // Outgoing: PLAYING deck's audible space, anchored at the shared start boundary.
-        assertEquals(12000L, plan.outgoing.startFrame)
+        assertEquals(24000L, plan.outgoing.startFrame)
         assertEquals(plan.startBoundaryFrame, plan.outgoing.startFrame)
         // Incoming: ITS OWN audible space, counted from 0 (it has not sounded yet).
         assertEquals(0L, plan.incoming.startFrame)
@@ -105,6 +111,53 @@ class TransitionPlannerTest {
         assertEquals(1f, plan.incoming.endGain)
         assertEquals(1f, plan.outgoing.startGain)
         assertEquals(0f, plan.outgoing.endGain)
+    }
+
+    @Test
+    fun `a realistic multi-minute remaining runway pushes the transition close to the track's own end, not near its start - Story 3-8`() {
+        // A plausible real track: 128 BPM at 48kHz -> beat interval 22500 frames -> bar 90000
+        // frames (~1.875s/bar). now=500_000 (a few bars into the track); remaining=11_000_000
+        // (~229s left, i.e. nearly the whole track) - the exact scenario Story 3.8 fixes: with
+        // ample runway remaining, the OLD (earliest-viable) behavior would have picked a boundary
+        // only ~1 bar past `now`; the NEW (latest-viable) behavior must instead land close to the
+        // END of that runway.
+        val grid = BeatGrid(startFrame = 0L, intervalFrames = 22_500L)
+        val playingAudibleNow = 500_000L
+        val remaining = 11_000_000L
+        val mixWindowBars = 8
+        val barFrames = 22_500L * 4
+
+        val plan = TransitionPlanner.planTransition(
+            playingGrid = grid,
+            playingTempo = 1f,
+            playingAudibleNow = playingAudibleNow,
+            playingRemainingAudibleFrames = remaining,
+            mixWindowBars = mixWindowBars,
+        )
+
+        requireNotNull(plan)
+        val minimumLeadAndWindowFrames = (TransitionPlanner.MIN_LEAD_BARS + mixWindowBars) * barFrames
+        assertTrue(
+            plan.startBoundaryFrame > playingAudibleNow + minimumLeadAndWindowFrames * 3,
+            "expected a boundary well past the bare lead+window minimum (${playingAudibleNow + minimumLeadAndWindowFrames}), " +
+                "was ${plan.startBoundaryFrame} - the fix must push the transition toward the runway's END, not its start",
+        )
+        // Sanity: still genuinely completes at or before the coda, never overrunning it.
+        assertTrue(plan.outgoing.endFrame <= playingAudibleNow + remaining)
+    }
+
+    @Test
+    fun `an extremely long remaining runway is bounded by MAX_CANDIDATE_BARS without crashing or hanging - Story 3-8 AC-4`() {
+        val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
+        // Far beyond any realistic track length - a defensive/pathological-input check only.
+        val plan = TransitionPlanner.planTransition(
+            playingGrid = grid,
+            playingTempo = 1f,
+            playingAudibleNow = 0L,
+            playingRemainingAudibleFrames = 50_000_000_000L,
+            mixWindowBars = 8,
+        )
+        assertTrue(plan != null, "an extreme (but not degenerate) input must still produce a valid plan, never null/crash")
     }
 
     @Test

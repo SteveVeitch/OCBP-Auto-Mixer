@@ -2,6 +2,7 @@ package com.ocbpautomixer.audio
 
 import android.util.Log
 import com.ocbpautomixer.core.audio.AudioEnginePort
+import com.ocbpautomixer.core.audio.DeckEqCoefficients
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.audio.SnapshotHolder
 import com.ocbpautomixer.core.core.DeckId
@@ -84,6 +85,29 @@ class OboeAudioEngine : AudioEnginePort {
                 nativeSetDeckEnvelope(deckIndex, ramp.startFrame, ramp.endFrame, ramp.startGain, ramp.endGain)
             }
         }
+        // Story 2.18: push master volume + each deck's precomputed crossfader gain across JNI -
+        // a control-thread crossing, never per-callback. Absent crossfaderGains entries revoke to
+        // identity (1f), mirroring the tempo/envelope revoke-not-empty rule above.
+        nativeSetMasterVolume(snapshot.masterVolume)
+        for (deckId in DeckId.entries) {
+            nativeSetDeckCrossfaderGain(deckId.deckIndex(), snapshot.crossfaderGains[deckId] ?: 1f)
+        }
+        // Story 2.19: push each deck's precomputed 3-band EQ coefficients across JNI as a single
+        // flat 15-float array (fixed order: bass b0..a2, mid b0..a2, treble b0..a2) - a
+        // control-thread crossing, never per-callback. Absent entries revoke to
+        // DeckEqCoefficients.IDENTITY (flat/pass-through), same convention as every other
+        // per-deck map here.
+        for (deckId in DeckId.entries) {
+            val eq = snapshot.eqCoefficients[deckId] ?: DeckEqCoefficients.IDENTITY
+            nativeSetDeckEqCoefficients(
+                deckId.deckIndex(),
+                floatArrayOf(
+                    eq.bass.b0, eq.bass.b1, eq.bass.b2, eq.bass.a1, eq.bass.a2,
+                    eq.mid.b0, eq.mid.b1, eq.mid.b2, eq.mid.a1, eq.mid.a2,
+                    eq.treble.b0, eq.treble.b1, eq.treble.b2, eq.treble.a1, eq.treble.a2,
+                ),
+            )
+        }
     }
 
     override fun currentFrame(): Long = nativeGetFrameCount()
@@ -141,6 +165,9 @@ class OboeAudioEngine : AudioEnginePort {
     private external fun nativeSetDeckTempo(deckIndex: Int, tempo: Float)
     private external fun nativeSetDeckEnvelope(deckIndex: Int, startFrame: Long, endFrame: Long, startGain: Float, endGain: Float)
     private external fun nativeClearDeckEnvelope(deckIndex: Int)
+    private external fun nativeSetMasterVolume(volume: Float)
+    private external fun nativeSetDeckCrossfaderGain(deckIndex: Int, gain: Float)
+    private external fun nativeSetDeckEqCoefficients(deckIndex: Int, coefficients: FloatArray)
     private external fun nativeGetSampleRate(): Int
     private external fun nativeGetFramesPerBurst(): Int
     private external fun nativeIsUsingLowLatencyPath(): Boolean

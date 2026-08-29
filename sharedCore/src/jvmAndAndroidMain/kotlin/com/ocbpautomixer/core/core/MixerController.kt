@@ -2,9 +2,11 @@ package com.ocbpautomixer.core.core
 
 import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
 import com.ocbpautomixer.core.audio.AudioEnginePort
+import com.ocbpautomixer.core.audio.CrossfaderCurve
 import com.ocbpautomixer.core.audio.Deck
 import com.ocbpautomixer.core.audio.DeckSchedule
 import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.audio.EqCurve
 import com.ocbpautomixer.core.audio.GainRamp
 import com.ocbpautomixer.core.audio.MixSchedule
 import com.ocbpautomixer.core.audio.RenderSnapshot
@@ -84,15 +86,18 @@ class MixerController(
      */
     private val libraryConfigStore: LibraryConfigStore? = null,
     /**
-     * Story 3.5 Task 6: test-injection seam ONLY — do not expose as a user-facing setting.
-     * Production wiring never passes this (always the real `true`). Gates the "first track onto
-     * an otherwise-idle mixer engages auto-DJ and bootstraps the first mix cycle" behavior in
-     * [onTrackTap] — tests that need precise manual control over exactly when the first
-     * `requestMixCycle` fires (arming/skip/force-track/loop-continuation tests predating this
-     * story, which drive `onTrackTap` then `requestMixCycle` as two separate, deliberately
-     * sequenced steps) set this `false` so their own explicit call is the only one that runs.
+     * Story 3.5 Task 6, review patch 2026-08-27: gates the "first track onto an otherwise-idle
+     * mixer engages auto-DJ and bootstraps the first mix cycle" behavior. A test-injection seam
+     * with an EXPLICIT production opt-in: tests that need precise manual control over exactly
+     * when the first `requestMixCycle` fires (arming/skip/force-track/loop-continuation tests
+     * predating this story, which drive `onTrackTap` then `requestMixCycle` as two separate,
+     * deliberately sequenced steps) leave the `false` default so their own explicit call is the
+     * only one that runs; the composition roots pass `true` explicitly. Default flipped from
+     * `true` (review): a footgun default would silently bootstrap a mix the moment any future
+     * constructor site (a test, a restored-session carrier, an embedder) constructs a controller
+     * without thinking about engagement.
      */
-    private val autoDjBootstrapEnabled: Boolean = true,
+    private val autoDjBootstrapEnabled: Boolean = false,
     // Story 2.7: test-injection seam ONLY — do not expose as a user-facing setting (see KDoc on
     // `onEqChanged`). Default is the real AD-4/AC-3 "3 seconds" requirement.
     private val automationResumeDelayMs: Long = 3_000L,
@@ -155,7 +160,13 @@ class MixerController(
      * Story 3.5: the active library filter captured at mix-cycle request time — used by the
      * auto-DJ loop to re-trigger the next cycle on transition completion without requiring the
      * caller to re-provide it.
+     *
+     * review, code review 2026-08-27: `@Volatile` — written by [requestMixCycle] and read by the
+     * loop's re-arm hooks from other `Dispatchers.Default` coroutines ([maybeContinueAutoDjLoop],
+     * [degradeAndContinueLoop], [maybeReArmRestoredSet]); a torn read could re-trigger a cycle
+     * with a half-constructed filter object.
      */
+    @Volatile
     private var lastMixCycleFilter: LibraryFilter = LibraryFilter()
 
     /**
@@ -287,6 +298,46 @@ class MixerController(
     }
 
     /**
+     * Story 2.18 (AD-2's "master"/"mixer" render-graph stages, AD-21): commits the current
+     * `MixerState.masterVolume`/`crossfader` to the render engine under the same
+     * [publishLock]-serialized, read-modify-write, whole-snapshot-swap discipline as
+     * [publishScheduleIfDue]/[publishEnvelopeChange]. Always reads live `store.state.value` (never
+     * a captured value), so calling this from multiple sites (a control change, [start], a
+     * restored session) is safe — whichever call lands last simply republishes the
+     * then-current state.
+     */
+    private fun publishMixerLevels() {
+        synchronized(publishLock) {
+            val state = store.state.value
+            val snapshot = lastPublishedSnapshot.copy(
+                masterVolume = state.masterVolume,
+                crossfaderGains = CrossfaderCurve.gainsFor(state.crossfader),
+            )
+            audioEnginePort.publish(snapshot)
+            lastPublishedSnapshot = snapshot
+        }
+    }
+
+    /**
+     * Story 2.19 (AD-2's "3-band EQ" render-graph stage): recomputes [deckId]'s biquad
+     * coefficients from its current `EqState` and publishes them under the same
+     * [publishLock]-serialized, read-modify-write discipline as [publishEnvelopeChange]/
+     * [publishMixerLevels] — per-deck, not global, since EQ (unlike master volume/crossfader) is
+     * scoped to one deck at a time. A deck with no [DeckState] entry is skipped (defensive —
+     * should not happen in production, both decks always exist in [MixerState]).
+     */
+    private fun publishEqCoefficients(deckId: DeckId) {
+        synchronized(publishLock) {
+            val eq = store.state.value.decks[deckId]?.eq ?: return@synchronized
+            val merged = lastPublishedSnapshot.eqCoefficients.toMutableMap()
+            merged[deckId] = EqCurve.coefficientsFor(eq, AUDIO_SAMPLE_RATE_HZ)
+            val snapshot = lastPublishedSnapshot.copy(eqCoefficients = merged)
+            audioEnginePort.publish(snapshot)
+            lastPublishedSnapshot = snapshot
+        }
+    }
+
+    /**
      * Story 4.1 (FR-4.2, AD-5): serializes the current engine state + epoch re-anchor progress
      * into a [SessionSnapshot] and persists via [sessionStore]. Called on process teardown
      * (Android `onTaskRemoved`/activity finish, desktop window close) so a killed/restarted app
@@ -368,7 +419,25 @@ class MixerController(
         restoredOnce = true
         val reanchored = SessionEpochMapper.applyEpochReanchor(snapshot)
         store.dispatch(Command.SessionRestored(reanchored))
+        // Story 2.18 (AC-4): a restored session's masterVolume/crossfader must also reach the
+        // engine — start() and restoreSession() run from separate, unsequenced LaunchedEffect
+        // blocks in the composition roots (this restore path itself hops through
+        // Dispatchers.IO), so there is no guaranteed ordering between "engine starts with default
+        // levels" and "session restores possibly-different persisted levels." Always reading
+        // live store.state.value (never a captured value) makes calling this from both sites
+        // safe regardless of which runs last.
+        publishMixerLevels()
+        // Story 2.19: same rationale, per-deck — a restored session's non-flat EQ must also reach
+        // the engine (flat EQ's coefficients already equal the render side's identity default, so
+        // this is only observable when a restored deck's EQ is NOT flat, but the fix is the same
+        // shape regardless).
+        for (deckId in DeckId.entries) {
+            publishEqCoefficients(deckId)
+        }
         reconnectRestoredDecks(reanchored)
+        // Story 3.5 review patch 2026-08-27 (patch 6): a restored session with auto-DJ engaged
+        // must resume the auto-DJ loop itself (AD-5) — see [maybeReArmRestoredSet].
+        maybeReArmRestoredSet(reanchored)
     }
 
     /**
@@ -435,6 +504,11 @@ class MixerController(
      * expanding [MixerState]'s scope.
      */
     fun start(onEngineStartFailed: () -> Unit = {}) {
+        // Story 2.18 (AC-4): publish the current masterVolume/crossfader BEFORE the engine opens
+        // its stream, synchronously, so the very first render callback already reflects true
+        // state (default or otherwise) — the user must never need to touch either control once
+        // before it takes audible effect.
+        publishMixerLevels()
         scope.launch {
             runCatching { audioEnginePort.start() }.onFailure { onEngineStartFailed() }
         }
@@ -456,6 +530,12 @@ class MixerController(
                 // Story 4.1 review decision D2: debounced periodic save while a deck plays — the
                 // loop's own Default dispatcher (never the main thread) and the same cadence tick.
                 periodicSaveIfDue(System.currentTimeMillis())
+                // Story 3.5 review patch 2026-08-27: a deck's OWN natural end-of-stream fires no
+                // command (the decode-ahead just IDLEs — only this loop observes it). When that,
+                // or any other teardown that never sits on the completeStopDeckCore/onPlayPause
+                // paths, leaves BOTH decks not-playing while auto-DJ is engaged, nothing else
+                // disengages the flag; sweep it here on the same cadence as the periodic save.
+                disengageAutoDjIfBothStopped()
             }
         }
     }
@@ -481,8 +561,11 @@ class MixerController(
         // front (not after the load completes) so nothing this function itself dispatches can
         // taint the "was this the set's first track?" read. A tap that fails to load (canLoad
         // gate above, or a load error below) never reaches the engage-and-kick-off block.
+        // review, code review 2026-08-27: gate on `== STOPPED`, not `!= PLAYING` — a PAUSED deck
+        // means a set the user is tending, not an idle mixer; bootstrapping a second set onto a
+        // paused one would fight the user's paused state.
         val wasIdleMixer = !store.state.value.autoDjEngaged &&
-            decks.keys.all { id -> store.state.value.decks[id]?.transportState != DeckTransportState.PLAYING }
+            decks.keys.all { id -> store.state.value.decks[id]?.transportState == DeckTransportState.STOPPED }
         store.dispatch(Command.DeckMessage(deckId, ""))
         // review, code review 2026-08-16: also cancel any pending EQ resume timers for this deck
         // before loading a new track - otherwise a timer started by a touch on the PREVIOUS
@@ -521,24 +604,14 @@ class MixerController(
             // pending (AD-8), or committed at once if the track is already analyzed.
             publishScheduleIfDue(deckId)
 
-            // Story 3.5 Task 6 (FR-4.1): this tap just started playback on a mixer that was
-            // otherwise fully idle (per the pre-tap snapshot above) — that is "starting a set"
-            // (EXPERIENCE.md: "Pick a track to start the set."). Engage auto-DJ and kick off the
-            // FIRST mix cycle targeting the other (still-idle) deck, using this deck as the BPM/
-            // key reference, honoring the user's currently active library filter. Every later
-            // cycle in this session is self-triggered from armCommittedTransition's completion
-            // hook below — this is the one-time bootstrap that seeds it. Guarded so an ordinary
-            // manual load onto the other deck mid-set (auto-DJ already engaged, or the OTHER
-            // deck already playing) never re-fires this.
-            if (autoDjBootstrapEnabled && wasIdleMixer) {
-                store.dispatch(Command.AutoDjEngagedChanged(true))
-                val activeFilter = libraryConfigStore?.load()?.activeFilter ?: LibraryFilter()
-                requestMixCycle(
-                    activeFilter = activeFilter,
-                    playingDeckId = deckId,
-                    freedDeckId = deckId.other(),
-                )
-            }
+            // review, code review 2026-08-27 (patch): the bootstrap engage + first mix cycle moved OUT of
+            // this post-load block and INTO the analysis child below ([maybeEngageAutoDj] from the
+            // Instant/Detected arms). Firing it here would call requestMixCycle BEFORE the
+            // analysis lane resolved the tapped track, so the first cycle's arm could never see a
+            // committed grid and would degrade to immediate play on every tagged load. The
+            // [wasIdleMixer] snapshot is still taken up front (above) and passed down — the child
+            // re-evaluates it against live state, so a near-simultaneous second tap can't
+            // double-fire and an analysis that fails still keeps the set alive (AD-7 survival).
 
             // review, code review 2026-08-15: launched as a structured CHILD of this load
             // coroutine (via the block's own CoroutineScope receiver, not a sibling
@@ -560,6 +633,10 @@ class MixerController(
                         // Story 3.2: the grid just landed - commit this deck's schedule (AD-8's
                         // "commit requires analysis" now satisfied).
                         publishScheduleIfDue(deckId)
+                        // Story 3.5 Task 6 + review patch 2026-08-27: the grid resolved via the
+                        // sidecar/tag fast path - the earliest point the FIRST mix cycle can
+                        // actually be planned, so engage auto-DJ and seed the loop here.
+                        maybeEngageAutoDj(deckId, wasIdleMixer)
                     }
 
                     is TrackAnalysisResolver.Resolution.NeedsDetection -> {
@@ -580,6 +657,11 @@ class MixerController(
                                 succeeded = detected !is TrackAnalysisResolver.Resolution.Failed,
                             ),
                         )
+                        // Story 3.5 Task 6 + review patch 2026-08-27: detection completed (success
+                        // or failure). On success the grid is committed so the first cycle can
+                        // plan; on failure it degrades into the survival path (AD-7) — either way
+                        // the set the user just started is under way, so engage and seed the loop.
+                        maybeEngageAutoDj(deckId, wasIdleMixer)
                     }
 
                     // Unreachable from resolve() — it only ever returns Instant or NeedsDetection;
@@ -701,6 +783,9 @@ class MixerController(
      */
     fun onEqChanged(deckId: DeckId, band: EqBand, value: Float) {
         store.dispatch(Command.DeckEqChanged(deckId, band, value, isUserInitiated = true))
+        // Story 2.19: publish this deck's recomputed 3-band coefficients to the audio engine —
+        // previously this only ever reached the reducer/UI, never the render side.
+        publishEqCoefficients(deckId)
         val key = deckId to band
         eqResumeJobs[key]?.cancel()
         eqResumeJobs[key] = scope.launch {
@@ -712,18 +797,24 @@ class MixerController(
     /**
      * Real master-volume entry point (Story 2.7, AD-21/AC-4). No timer, no automation-engaged
      * bookkeeping — master volume is user-only, full stop; there is nothing to abort or resume.
+     * Story 2.18: also publishes the new value to the audio engine (the "master" render-graph
+     * stage) — previously this only ever reached the reducer/UI, never the render side.
      */
     fun onMasterVolumeChanged(value: Float) {
         store.dispatch(Command.MasterVolumeChanged(value))
+        publishMixerLevels()
     }
 
     /**
      * Real crossfader entry point (Story 2.9, AD-21/AC-1/AC-2). Identical shape to
      * [onMasterVolumeChanged] — no timer, no automation-engaged bookkeeping. The crossfader is
-     * user-only, full stop; there is nothing to abort or resume.
+     * user-only, full stop; there is nothing to abort or resume. Story 2.18: also publishes the
+     * computed per-deck equal-power gain ([CrossfaderCurve]) to the audio engine — previously
+     * this only ever reached the reducer/UI, never the render side.
      */
     fun onCrossfaderChanged(value: Float) {
         store.dispatch(Command.CrossfaderChanged(value))
+        publishMixerLevels()
     }
 
     /**
@@ -921,7 +1012,15 @@ class MixerController(
             when (outcome) {
                 is MixCycleOutcome.Committed -> armCommittedTransition(outcome, playingDeckId, freedDeckId)
 
-                is MixCycleOutcome.Exhausted -> store.dispatch(Command.DeckMessage(freedDeckId, Command.POOL_EXHAUSTED_MESSAGE))
+                is MixCycleOutcome.Exhausted -> {
+                    store.dispatch(Command.DeckMessage(freedDeckId, Command.POOL_EXHAUSTED_MESSAGE))
+                    // Story 3.5 review patch 2026-08-27: exhaustion is a terminal condition for
+                    // the auto-DJ loop — nothing more can be committed, so the engaged flag must
+                    // not stick on. A later "New set" (a re-tap on an idle mixer) re-engages
+                    // cleanly through the bootstrap. Dispatching `false` when already `false` is a
+                    // harmless no-op projection update, so no guard is needed.
+                    store.dispatch(Command.AutoDjEngagedChanged(false))
+                }
 
                 is MixCycleOutcome.Refused -> store.dispatch(Command.DeckMessage(freedDeckId, Command.MIX_CYCLE_REFUSED_MESSAGE))
             }
@@ -977,18 +1076,29 @@ class MixerController(
             // publisher uses - never its own sidecar path (AD-9/Story 2.2's contract).
             val playingGrid = runCatching { analysisRepository.loadAnalysis(outcome.plan.playingTrackId) }.getOrNull()?.beatGrid
             if (playingGrid == null) {
-                degradeToImmediatePlay(freedDeckId, Command.MIX_CYCLE_NO_GRID_MESSAGE)
+                // Story 3.5 review patch 2026-08-27 (decision 1): the auto-DJ loop lives on
+                // through a degrade — play the candidate now, swap the roles, and re-arm the next
+                // cycle (see [degradeAndContinueLoop]). 
+                degradeAndContinueLoop(playingDeckId, freedDeckId, Command.MIX_CYCLE_NO_GRID_MESSAGE)
                 return
             }
             val audibleNow = audioEnginePort.audiblePositionFrames(playingDeckId)
+            val livePlaying = decks[playingDeckId]
             val syncedPlaying = store.state.value.decks[playingDeckId]
-            val totalFrames = syncedPlaying?.totalFrames ?: 0L
-            val tempo = syncedPlaying?.tempo ?: 1f
             // totalFrames counts SOURCE frames while audiblePositionFrames counts POST-STRETCH
             // OUTPUT frames (Story 2.13). At committed tempo t, consuming S source frames yields
             // S/t output frames, so remaining OUTPUT frames = totalFrames/t - audibleNow (equal
-            // to totalFrames - audibleNow at identity). Fail-closed zero when the transport sync
-            // has not landed yet - the planner then declines and we degrade below.
+            // to totalFrames - audibleNow at identity). Fail-closed zero when no track has
+            // actually landed - the planner then declines and we degrade below.
+            // Story 3.5 review patch 2026-08-27 (verification fix): read the LIVE deck's duration,
+            // not the transport-sync mirror in MixerState. The loop mirrors totalFrames into state
+            // on a 200 ms cadence, so the very first cycle on a fresh tap (the bootstrap engage
+            // firing from the analysis child moments after DeckPlaying) could read the still-zero
+            // state value and degrade its first commitment as a no-runway NO_EXIT even though a
+            // grid and a full track are right there. The live Deck knows its duration the instant
+            // [Deck.load] lands, which is exactly the runway the planner must see (AD-2/AD-20).
+            val totalFrames = livePlaying?.totalFrames?.takeIf { it > 0L } ?: 0L
+            val tempo = syncedPlaying?.tempo ?: 1f
             val remainingAudibleFrames = if (tempo > 0f && totalFrames > 0L) {
                 (totalFrames / tempo).toLong() - audibleNow
             } else {
@@ -1002,7 +1112,7 @@ class MixerController(
                 mixWindowBars = store.state.value.mixWindowBars,
             )
             if (transitionPlan == null) {
-                degradeToImmediatePlay(freedDeckId, Command.MIX_CYCLE_NO_EXIT_MESSAGE)
+                degradeAndContinueLoop(playingDeckId, freedDeckId, Command.MIX_CYCLE_NO_EXIT_MESSAGE)
                 return
             }
             armed = true
@@ -1033,28 +1143,17 @@ class MixerController(
             revokeAllEnvelopes()
             armed = false
 
-            // Story 3.5 (FR-4.1, AD-2): auto-DJ loop — when engaged, immediately begin the next
-            // mix cycle on the opposite deck. The outgoing deck (now stopped) becomes the freed
-            // deck; the incoming deck (now playing) becomes the playing deck. User input wins per
-            // control (AD-4) but does not cancel the loop — this hook fires only after the
-            // transition fully completes and all envelopes are revoked.
-            //
-            // Wrapped in scope.launch to decouple from the current mixCycleJob: requestMixCycle
-            // calls interruptArmedTransition() which cancels the CURRENT job (this coroutine).
-            // Running in a fresh coroutine avoids the self-cancellation interfering with the new
-            // cycle's launch and state setup.
-            if (store.state.value.autoDjEngaged) {
-                val filter = lastMixCycleFilter
-                val nextPlaying = freedDeckId
-                val nextFreed = playingDeckId
-                scope.launch {
-                    requestMixCycle(
-                        activeFilter = filter,
-                        playingDeckId = nextPlaying,
-                        freedDeckId = nextFreed,
-                    )
-                }
-            }
+            // Story 3.5 (FR-4.1, AD-2) + review patch 2026-08-27: auto-DJ loop — when engaged, immediately
+            // begin the next mix cycle on the opposite deck. The outgoing deck (now stopped)
+            // becomes the freed deck; the incoming deck (now playing) becomes the playing deck.
+            // User input wins per control (AD-4) but does not cancel the loop — this hook fires
+            // only after the transition fully completes and all envelopes are revoked.
+            // [maybeContinueAutoDjLoop] runs the re-arm in a fresh coroutine (decoupled from the
+            // current mixCycleJob: requestMixCycle calls interruptArmedTransition() which cancels
+            // THIS coroutine) and re-checks the live state inside it, so a user stop that landed
+            // between completion and the re-arm's launch cannot resurrect a ghost cycle (review
+            // patch 4).
+            maybeContinueAutoDjLoop(freedDeckId, playingDeckId)
         } finally {
             // Story 3.4 review fix: only revoke if this cycle is still the current one — a
             // superseded cycle's finally must not wipe the successor's freshly-armed envelopes.
@@ -1097,6 +1196,128 @@ class MixerController(
         store.dispatch(Command.DeckMessage(deckId, message))
     }
 
+    /**
+     * Story 3.5 review patch 2026-08-27 (decision 1): the auto-DJ loop's survival path when a
+     * transition cannot be armed (no playing grid, or no exit boundary left). The current
+     * cycle's candidate STILL plays immediately (legacy Story 3.3 degrade behavior, disclosed via
+     * [message] — AD-7: never a silent downgrade), then the deck roles swap — the candidate
+     * becomes the new playing deck, the outgoing deck becomes freed — and the loop re-arms the
+     * NEXT cycle on the opposite deck exactly like a completed transition does (FR-4.1: no dead
+     * air, no stuck set). The playing-deck stop runs AFTER the candidate starts, so
+     * [completeStopDeckCore]'s both-stopped check never disengages the loop mid-degrade.
+     */
+    private fun degradeAndContinueLoop(playingDeckId: DeckId, freedDeckId: DeckId, message: String) {
+        startHeldDeck(freedDeckId)
+        store.dispatch(Command.DeckMessage(freedDeckId, message))
+        // when the auto-DJ loop is NOT actually running (a one-shot skip/force cycle on a deck
+        // the user is tending manually), the degrade must keep the user's playing deck up -
+        // stopping it would kill the very set being played. Only a running loop claims the role
+        // swap + next-cycle re-arm (FR-4.1).
+        if (!store.state.value.autoDjEngaged) return
+        loadJobs[playingDeckId]?.cancel()
+        cancelEqResumeJobs(playingDeckId)
+        cancelTempoResumeJobs(playingDeckId)
+        cancelPhaseResumeJobs(playingDeckId)
+        completeStopDeckCore(playingDeckId)
+        revokeAllEnvelopes()
+        maybeContinueAutoDjLoop(freedDeckId, playingDeckId)
+    }
+
+    /**
+     * Story 3.5 Task 6 + review patch 2026-08-27 (decision 1): engages auto-DJ and bootstraps the
+     * first mix cycle once a track's analysis has actually resolved. [wasIdleMixer] is the
+     * pre-tap snapshot from [onTrackTap]; the live re-checks guard the race where a
+     * near-simultaneous second tap put another deck into an in-flight load, or the user engaged
+     * auto-DJ themselves mid-load — the snapshot alone could double-fire.
+     */
+    private fun maybeEngageAutoDj(deckId: DeckId, wasIdleMixer: Boolean) {
+        if (!autoDjBootstrapEnabled || !wasIdleMixer) return
+        if (store.state.value.autoDjEngaged) return
+        val otherDeckId = deckId.other()
+        if (store.state.value.decks[otherDeckId]?.transportState != DeckTransportState.STOPPED) return
+        if (loadJobs[otherDeckId]?.isActive == true) return
+        store.dispatch(Command.AutoDjEngagedChanged(true))
+        val activeFilter = runCatching { libraryConfigStore?.load()?.activeFilter }.getOrNull() ?: LibraryFilter()
+        requestMixCycle(
+            activeFilter = activeFilter,
+            playingDeckId = deckId,
+            freedDeckId = otherDeckId,
+        )
+    }
+
+    /**
+     * Story 3.5 (FR-4.1, AD-2) + review patch 2026-08-27 (patch 4): begins the next mix cycle on
+     * the opposite deck after a transition completes — or after a degraded cycle hands off
+     * ([degradeAndContinueLoop]). [nextPlayingDeckId]/[nextFreedDeckId] are the role-swapped
+     * decks. Runs the re-arm in a FRESH coroutine (decoupled from the caller's mixCycleJob:
+     * requestMixCycle calls interruptArmedTransition() which cancels THIS caller) AND re-checks
+     * the live state inside the launch, so a user stop or a superseding transition that landed
+     * between the completer and the block running cannot resurrect a ghost cycle (AD-4).
+     */
+    private fun maybeContinueAutoDjLoop(nextPlayingDeckId: DeckId, nextFreedDeckId: DeckId) {
+        if (!store.state.value.autoDjEngaged) return
+        val filter = lastMixCycleFilter
+        scope.launch {
+            if (!store.state.value.autoDjEngaged) return@launch
+            if (store.state.value.decks[nextPlayingDeckId]?.transportState != DeckTransportState.PLAYING) return@launch
+            requestMixCycle(
+                activeFilter = filter,
+                playingDeckId = nextPlayingDeckId,
+                freedDeckId = nextFreedDeckId,
+            )
+        }
+    }
+
+    /**
+     * Story 4.1 review decision D2 + Story 3.5 review patch 2026-08-27 (patch 6): after a session
+     * restore whose snapshot had auto-DJ engaged, re-arm the loop from the EPOCH-REANCHORED
+     * projection — [maybeEngageAutoDj]'s bootstrap seam is deliberately not used, because a
+     * restore must resume an existing set on its own terms (AD-5), and that seam's `wasIdleMixer`
+     * snapshot would miscount the restored set as an idle-mixer first tap. Normalizes the flag
+     * off deterministically when the restored snapshot has no single playing+freed pair (e.g.
+     * both decks stopped — a stale engaged flag must not chase a loop over nothing). Otherwise
+     * polls the LIVE decks under the same bounded stall budget the transition awaits use ([
+     * transitionMaxStalledPolls], pace [transitionPollIntervalMs]) until the restored playing deck
+     * is genuinely playing with a loaded track and the freed deck is stopped — the re-link in
+     * [reconnectRestoredDecks] is async — and only then re-arms the next cycle with the active
+     * library filter.
+     */
+    private fun maybeReArmRestoredSet(state: MixerState) {
+        if (!store.state.value.autoDjEngaged) return
+        val playingDeckId = state.decks.entries.firstOrNull { it.value.transportState == DeckTransportState.PLAYING }?.key
+        val freedDeckId = state.decks.entries.firstOrNull { it.value.transportState == DeckTransportState.STOPPED }?.key
+        if (playingDeckId == null || freedDeckId == null) {
+            store.dispatch(Command.AutoDjEngagedChanged(false))
+            return
+        }
+        val filter = runCatching { libraryConfigStore?.load()?.activeFilter }.getOrNull() ?: LibraryFilter()
+        scope.launch {
+            var stalledPolls = 0
+            var lastTotal = -1L
+            while (isActive) {
+                if (!store.state.value.autoDjEngaged) return@launch
+                val livePlaying = decks[playingDeckId]
+                val liveFreed = decks[freedDeckId]
+                val playingNow = livePlaying?.transportState == DeckTransportState.PLAYING
+                val hasTrack = (livePlaying?.totalFrames ?: 0L) > 0L
+                val freedStopped = liveFreed?.transportState == DeckTransportState.STOPPED
+                if (playingNow && hasTrack && freedStopped) {
+                    requestMixCycle(
+                        activeFilter = filter,
+                        playingDeckId = playingDeckId,
+                        freedDeckId = freedDeckId,
+                    )
+                    return@launch
+                }
+                val total = livePlaying?.totalFrames ?: 0L
+                stalledPolls = if (total == lastTotal) stalledPolls + 1 else 0
+                lastTotal = total
+                if (stalledPolls >= transitionMaxStalledPolls) return@launch
+                delay(transitionPollIntervalMs)
+            }
+        }
+    }
+
     /** Revokes EVERY deck's committed envelope under the publish lock (interruption/completion cleanup). */
     private fun revokeAllEnvelopes() {
         synchronized(publishLock) {
@@ -1136,6 +1357,11 @@ class MixerController(
 
     private companion object {
         const val TRANSPORT_SYNC_INTERVAL_MS = 200L
+
+        /** Story 2.19: AD-15's fixed 48 kHz output anchor — the sample rate `EqCurve.coefficientsFor`
+         *  computes filter coefficients against. Both engines' own internal `SAMPLE_RATE` constants
+         *  are the same fixed value; this is the control-side (Kotlin) copy used only here. */
+        const val AUDIO_SAMPLE_RATE_HZ = 48_000
 
         /** Story 4.1 review decision D2: debounce for the periodic session save (AD-5). */
         const val PERIODIC_SAVE_INTERVAL_MS = 5_000L

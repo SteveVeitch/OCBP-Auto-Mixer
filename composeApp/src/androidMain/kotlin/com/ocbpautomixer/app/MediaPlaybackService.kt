@@ -9,11 +9,13 @@ import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
+import android.support.v4.media.MediaBrowserCompat
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.media.MediaBrowserServiceCompat
 import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.MediaSessionProjection
@@ -63,8 +65,19 @@ import kotlinx.coroutines.withContext
  * genuinely user-initiated launch (e.g. a notification tap, which IS exempt) can reopen the UI
  * from here. The notification's own `contentIntent` already does exactly that; there is
  * deliberately no second, service-initiated launch attempt anymore.
+ *
+ * Story 4.3 (AD-17 reframed, FR-4.3): now ALSO a browsable media service (`MediaBrowserServiceCompat`
+ * — the same `androidx.media:media:1.7.0` artifact the session/notification already use, NOT Media3).
+ * Verified against the 1.7.0 artifact on 2026-08-29: `MediaBrowserCompat` still ships under the
+ * legacy `android.support.v4.media` package while `MediaBrowserServiceCompat` itself lives in the
+ * modern `androidx.media` namespace. Android Auto's media launcher discovers the app via the
+ * manifest's `com.google.android.gms.car.application` meta-data + the
+ * `android.media.browse.MediaBrowserService` intent-filter action, connects through the browser
+ * contract, and projects the same [MixerState] through the same command pipeline — there is no
+ * second engine or state. The browse tree is deliberately EMPTY (AC-5/UX-DR21: no library, EQ or
+ * crossfader on the car screen).
  */
-class MediaPlaybackService : android.app.Service() {
+class MediaPlaybackService : MediaBrowserServiceCompat() {
 
     private var mediaSession: MediaSessionCompat? = null
 
@@ -167,7 +180,18 @@ class MediaPlaybackService : android.app.Service() {
         }
     }
 
-    override fun onBind(intent: Intent): android.os.IBinder? = null
+    // Story 4.3 (AC-1): the browsable-service contract for Android Auto and any MediaBrowser
+    // client. The old `override fun onBind(intent) = null` is deliberately GONE — the base class's
+    // own (non-final) `onBind()` must run to serve the browser's IPC binder contract.
+    override fun onGetRoot(clientPackageName: String, clientUid: Int, rootHints: Bundle?): MediaBrowserServiceCompat.BrowserRoot? =
+        // Single fixed root, no caller-identity filtering in MVP (Known Brushes — see story file).
+        MediaBrowserServiceCompat.BrowserRoot("root", null)
+
+    override fun onLoadChildren(parentId: String, result: MediaBrowserServiceCompat.Result<MutableList<MediaBrowserCompat.MediaItem>>) {
+        // AC-5 / UX-DR21: no library, EQ, or crossfader on the car screen — this is a literal
+        // empty browse tree (an empty child list for every parent id), not a UI-layer filter.
+        result.sendResult(mutableListOf())
+    }
 
     override fun onDestroy() {
         releaseSession()
@@ -198,6 +222,10 @@ class MediaPlaybackService : android.app.Service() {
         if (session == null) {
             session = MediaSessionCompat(this, "OCBPAutoMixer").apply { isActive = true }
             mediaSession = session
+            // Story 4.3 (AC-1): without a session token, a connecting MediaBrowserCompat cannot
+            // build a MediaControllerCompat and transport control fails silently. Wired the moment
+            // the session is (re)created — the browser contract then resolves the token for free.
+            sessionToken = session.sessionToken
         }
         return session
     }

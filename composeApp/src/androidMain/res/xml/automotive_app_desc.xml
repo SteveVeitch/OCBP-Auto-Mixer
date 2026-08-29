@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Story 4.3 (FR-4.3): declares the automotive app feature set for Google's Android Auto
+     client. A media-only declaration — matched in the manifest by
+     <meta-data android:name="com.google.android.gms.car.application">. -->
+<automotiveApp>
+    <uses name="media"/>
+</automotiveApp>

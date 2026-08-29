@@ -24,14 +24,24 @@ constexpr int32_t kChannels = 2;
 // desktop-side sizing.
 constexpr int32_t kDecodeRingCapacityFrames = 48000 * 3;
 
-// --- Render-graph stages (Task 4, Story 2.1): named, no-op pass-throughs so Stories
-// 2.7 (EQ/gain) and 2.9 (crossfader/mixer) have seams to fill instead of a
-// monolithic function to restructure. Each stage operates on the same
-// interleaved-stereo buffer in place. ---
+// --- Render-graph stages (Task 4, Story 2.1): named seams so each stage lands as its own
+// function instead of a monolithic one to restructure. EQ (Story 2.19) is real but applied
+// earlier, per-deck, inside onAudioReady's per-deck loop (AD-2 chain order: stretch -> EQ ->
+// gain, before the mixer sum) - NOT here; there is deliberately no post-mix EQ stage anymore
+// (that was the bug Story 2.19 fixed). The per-deck crossfader gain is applied in that same
+// per-deck loop, folded into the transition envelope multiply. Only master volume is a true
+// post-mix stage. ---
 
-// Story 2.7 fills this in with the real per-deck 3-band EQ.
-void applyEqPassthrough(float * /*stereo*/, int32_t /*numFrames*/) {
-    // no-op this story
+// Story 2.18 (AD-2's "master" render-graph stage): the single final gain applied AFTER the two
+// decks are summed, right before the sink - regardless of source (decoded-track mix or the
+// Story 2.1 test-tone fallback). Mirrors DesktopAudioEngine.applyMasterVolume's exact semantics.
+void applyMasterVolume(float *stereo, int32_t numFrames, float masterVolume) {
+    const float gain = std::clamp(masterVolume, 0.0f, 1.0f);
+    if (gain == 1.0f) return;
+    const size_t end = static_cast<size_t>(numFrames) * kChannels;
+    for (size_t i = 0; i < end; ++i) {
+        stereo[i] *= gain;
+    }
 }
 
 // Sink stage: copies the interleaved-stereo render-graph output to the
@@ -233,6 +243,10 @@ void OboeEngine::clearDecodedTrackSource(int32_t deckIndex) {
     // (The published schedule itself stays until the next publish, exactly like desktop,
     // where the snapshot outlives a clear; the control-side publisher revokes it.)
     mCompletedScheduleTargets[deck].store(0, std::memory_order_relaxed);
+    // Story 2.19 (AC-6): a fresh load must never inherit the previous track's EQ filter memory -
+    // reset all 3 bands x 2 channels of history (coefficients themselves are untouched here; they
+    // persist across track loads, matching real-DJ-mixer behavior where EQ knobs stay put).
+    resetDeckEq(static_cast<int32_t>(deck));
     // Story 3.4, Task 5: a fresh load must never inherit the previous track's stretched FIFO
     // contents or applied tempo. The deck's using-flag is already false (first statement of this
     // method), so at most one in-flight callback can still be inside stretchDeck - the accepted
@@ -305,6 +319,58 @@ void OboeEngine::setDeckEnvelope(int32_t deckIndex, int64_t startFrame, int64_t 
 
 void OboeEngine::clearDeckEnvelope(int32_t deckIndex) {
     mEnvelopeActive[static_cast<size_t>(clampedDeckIndex(deckIndex))].store(0, std::memory_order_release);
+}
+
+// --- Story 2.18: master volume + per-deck crossfader gain ---
+
+void OboeEngine::setMasterVolume(float volume) {
+    mMasterVolume.store(std::clamp(volume, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+
+void OboeEngine::setDeckCrossfaderGain(int32_t deckIndex, float gain) {
+    mCrossfaderGain[static_cast<size_t>(clampedDeckIndex(deckIndex))].store(std::clamp(gain, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+
+// --- Story 2.19: per-deck 3-band EQ ---
+
+void OboeEngine::setDeckEqCoefficients(int32_t deckIndex, const float *coefficients15) {
+    const size_t deck = static_cast<size_t>(clampedDeckIndex(deckIndex));
+    // Fixed order (mirrors OboeEngineJni.cpp's nativeSetDeckEqCoefficients contract exactly):
+    // [0..4] = bass b0,b1,b2,a1,a2; [5..9] = mid; [10..14] = treble. Relaxed stores - no gate
+    // needed, identity is always a safe default (see this class's own KDoc on the member fields).
+    mEqBassB0[deck].store(coefficients15[0], std::memory_order_relaxed);
+    mEqBassB1[deck].store(coefficients15[1], std::memory_order_relaxed);
+    mEqBassB2[deck].store(coefficients15[2], std::memory_order_relaxed);
+    mEqBassA1[deck].store(coefficients15[3], std::memory_order_relaxed);
+    mEqBassA2[deck].store(coefficients15[4], std::memory_order_relaxed);
+    mEqMidB0[deck].store(coefficients15[5], std::memory_order_relaxed);
+    mEqMidB1[deck].store(coefficients15[6], std::memory_order_relaxed);
+    mEqMidB2[deck].store(coefficients15[7], std::memory_order_relaxed);
+    mEqMidA1[deck].store(coefficients15[8], std::memory_order_relaxed);
+    mEqMidA2[deck].store(coefficients15[9], std::memory_order_relaxed);
+    mEqTrebleB0[deck].store(coefficients15[10], std::memory_order_relaxed);
+    mEqTrebleB1[deck].store(coefficients15[11], std::memory_order_relaxed);
+    mEqTrebleB2[deck].store(coefficients15[12], std::memory_order_relaxed);
+    mEqTrebleA1[deck].store(coefficients15[13], std::memory_order_relaxed);
+    mEqTrebleA2[deck].store(coefficients15[14], std::memory_order_relaxed);
+}
+
+float OboeEngine::applyBiquad(BiquadState &state, float b0, float b1, float b2, float a1, float a2, float input) {
+    // Direct-Form-I: mirrors sharedCore's Biquad.kt BiquadState.process() exactly - keep both in
+    // sync if this ever changes.
+    const float output = b0 * input + b1 * state.x1 + b2 * state.x2 - a1 * state.y1 - a2 * state.y2;
+    state.x2 = state.x1;
+    state.x1 = input;
+    state.y2 = state.y1;
+    state.y1 = output;
+    return output;
+}
+
+void OboeEngine::resetDeckEq(int32_t deckIndex) {
+    const size_t deck = static_cast<size_t>(clampedDeckIndex(deckIndex));
+    mEqBassState[deck] = {};
+    mEqMidState[deck] = {};
+    mEqTrebleState[deck] = {};
 }
 
 void OboeEngine::resetDeckStretcher(int32_t deckIndex) {
@@ -428,18 +494,62 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
                 outFrames = stretchDeck(static_cast<int32_t>(deck), target, framesRead, framesThisCallback);
             }
 
+            // --- Story 2.19: real per-deck 3-band EQ (AD-2 chain order: stretch -> EQ -> gain) ---
+            // Cascaded bass -> mid -> treble, each band's own left/right filter state for THIS
+            // deck, applied before the transition-envelope/crossfader gain loop below and before
+            // the mixer sum. Coefficients are relaxed atomic loads - always well-defined (identity
+            // by default), no gate needed.
+            if (outFrames > 0) {
+                auto &bassState = mEqBassState[static_cast<size_t>(deck)];
+                auto &midState = mEqMidState[static_cast<size_t>(deck)];
+                auto &trebleState = mEqTrebleState[static_cast<size_t>(deck)];
+                const float bassB0 = mEqBassB0[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float bassB1 = mEqBassB1[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float bassB2 = mEqBassB2[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float bassA1 = mEqBassA1[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float bassA2 = mEqBassA2[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float midB0 = mEqMidB0[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float midB1 = mEqMidB1[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float midB2 = mEqMidB2[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float midA1 = mEqMidA1[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float midA2 = mEqMidA2[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float trebleB0 = mEqTrebleB0[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float trebleB1 = mEqTrebleB1[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float trebleB2 = mEqTrebleB2[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float trebleA1 = mEqTrebleA1[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const float trebleA2 = mEqTrebleA2[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                for (int32_t i = 0; i < outFrames; ++i) {
+                    for (int32_t ch = 0; ch < kChannels; ++ch) {
+                        float &sample = target[static_cast<size_t>(i) * kChannels + static_cast<size_t>(ch)];
+                        sample = applyBiquad(bassState[static_cast<size_t>(ch)], bassB0, bassB1, bassB2, bassA1, bassA2, sample);
+                        sample = applyBiquad(midState[static_cast<size_t>(ch)], midB0, midB1, midB2, midA1, midA2, sample);
+                        sample = applyBiquad(trebleState[static_cast<size_t>(ch)], trebleB0, trebleB1, trebleB2, trebleA1, trebleA2, sample);
+                    }
+                }
+            }
+
             // --- Story 3.4, Task 5: real per-deck transition envelope (replaces applyGainPassthrough) ---
-            // Evaluated per output frame at that frame's own audible position, BEFORE the mixer
-            // sum - exactly where AD-21 places the envelope (on each deck's own signal). A
-            // revoked/absent envelope leaves samples untouched (identity gain).
-            if (mEnvelopeActive[static_cast<size_t>(deck)].load(std::memory_order_acquire) && outFrames > 0) {
+            // Story 2.18: now ALSO folds in this deck's crossfader gain (AD-2's "mixer/crossfader"
+            // stage) - both are per-deck, pre-sum multiplies, so they combine into ONE per-frame
+            // multiply. Evaluated per output frame at that frame's own audible position, BEFORE
+            // the mixer sum - exactly where AD-21 places the envelope (on each deck's own signal).
+            // A revoked/absent envelope or crossfader entry leaves that factor at identity gain.
+            //
+            // Story 2.18 critical fix: this loop previously only ran when mEnvelopeActive was set,
+            // which SKIPPED it entirely whenever no transition envelope was active - the common
+            // case. The crossfader must apply regardless of envelope activity, so the guard is now
+            // `outFrames > 0` alone; each factor independently defaults to identity.
+            const float crossfaderGain = mCrossfaderGain[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+            const bool envelopeActive = mEnvelopeActive[static_cast<size_t>(deck)].load(std::memory_order_acquire);
+            if (outFrames > 0) {
                 const int64_t envStart = mEnvStartFrame[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
                 const int64_t envEnd = mEnvEndFrame[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
                 const float g0 = mEnvStartGain[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
                 const float g1 = mEnvEndGain[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
                 int64_t position = chunkStartAudible;
                 for (int32_t i = 0; i < outFrames; ++i, ++position) {
-                    const float gain = envelopeGainAt(position, envStart, envEnd, g0, g1);
+                    const float envGain = envelopeActive ? envelopeGainAt(position, envStart, envEnd, g0, g1) : 1.0f;
+                    const float gain = envGain * crossfaderGain;
                     target[static_cast<size_t>(i) * kChannels + 0] *= gain;
                     target[static_cast<size_t>(i) * kChannels + 1] *= gain;
                 }
@@ -510,7 +620,12 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
         }
     }
 
-    applyEqPassthrough(stereo, framesThisCallback);
+    // Story 2.19: EQ used to have a post-mix passthrough stage here (applyEqPassthrough) -
+    // removed. Real EQ now runs per-deck, pre-mix, inside onAudioReady's per-deck loop, matching
+    // AD-2's chain order. Nothing replaces this call site.
+    // Story 2.18: master volume is the last stage before the sink, applied uniformly to BOTH the
+    // decoded-track mix and the test-tone fallback path above.
+    applyMasterVolume(stereo, framesThisCallback, mMasterVolume.load(std::memory_order_relaxed));
     writeToSink(out, stereo, framesThisCallback, channels, hasData);
     if (framesThisCallback < numFrames) {
         // Defensive tail-fill if Oboe ever requests more than our fixed

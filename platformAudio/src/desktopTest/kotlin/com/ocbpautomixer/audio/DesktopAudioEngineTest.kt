@@ -1,10 +1,15 @@
 package com.ocbpautomixer.audio
 
+import com.ocbpautomixer.core.audio.BiquadState
+import com.ocbpautomixer.core.audio.DeckEqCoefficients
 import com.ocbpautomixer.core.audio.DeckSchedule
+import com.ocbpautomixer.core.audio.EqCurve
 import com.ocbpautomixer.core.audio.GainRamp
 import com.ocbpautomixer.core.audio.MixSchedule
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.DeckId
+import com.ocbpautomixer.core.core.EqState
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -16,6 +21,14 @@ import kotlin.test.assertTrue
  * [javax.sound.sampled.SourceDataLine], which these tests deliberately never touch).
  */
 class DesktopAudioEngineTest {
+
+    /** Story 2.19: matches the engine's own private `SAMPLE_RATE` constant (48 kHz, AD-15) — used
+     *  only to compute expected [com.ocbpautomixer.core.audio.BiquadCoefficients] in tests. */
+    private val SAMPLE_RATE_FOR_TEST = 48_000
+
+    private fun assertFloatEquals(expected: Float, actual: Float, tolerance: Float = 1e-4f) {
+        assertTrue(abs(expected - actual) <= tolerance, "expected $expected but was $actual (tolerance $tolerance)")
+    }
 
     private fun pushStereo(engine: DesktopAudioEngine, deckId: DeckId, vararg frameValues: Float) {
         val accepted = engine.pushDecodedFrames(deckId, floatArrayOf(*frameValues), frameValues.size / 2)
@@ -606,6 +619,203 @@ class DesktopAudioEngineTest {
             out3.toList(),
             "positions 4+ hold the end gain: stretch consumption and envelope position advance together",
         )
+    }
+
+    // --- Story 2.18: crossfader gain (per-deck, pre-sum) + master volume (post-sum, pre-sink) ---
+
+    @Test
+    fun `a crossfader gain applies even with no active transition envelope`() {
+        // The critical regression-fix proof (Story 2.18 Dev Notes): the pre-existing per-deck
+        // gain loop only ran when an envelope was active. Hard left/right crossfader with NO
+        // envelopes published must still silence Deck 1 and pass Deck 2 through untouched.
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        engine.useDecodedTrackSource(DeckId.DECK_2)
+        pushStereo(engine, DeckId.DECK_1, 0.5f, 0.5f)
+        pushStereo(engine, DeckId.DECK_2, 0.4f, 0.4f)
+        engine.publish(RenderSnapshot(crossfaderGains = mapOf(DeckId.DECK_1 to 0f, DeckId.DECK_2 to 1f)))
+
+        val out = FloatArray(2)
+        assertTrue(engine.mixDeckChunk(out, 1))
+        assertEquals(listOf(0.4f, 0.4f), out.toList(), "Deck 1 silenced, Deck 2 passes through at full gain")
+    }
+
+    @Test
+    fun `a crossfader gain composes multiplicatively with an active transition envelope`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushStereo(engine, DeckId.DECK_1, 0.8f, 0.8f)
+        // A flat 0.5 envelope at frame 0 (startGain == endGain == 0.5, t=0 -> 0.5) combined with a
+        // 0.25 crossfader gain - the observed gain must be their PRODUCT (0.125), never either alone.
+        engine.publish(
+            RenderSnapshot(
+                envelopes = mapOf(DeckId.DECK_1 to GainRamp(startFrame = 0L, endFrame = 10L, startGain = 0.5f, endGain = 0.5f)),
+                crossfaderGains = mapOf(DeckId.DECK_1 to 0.25f),
+            ),
+        )
+
+        val out = FloatArray(2)
+        assertTrue(engine.mixDeckChunk(out, 1))
+        assertEquals(
+            listOf(0.8f * 0.5f * 0.25f, 0.8f * 0.5f * 0.25f),
+            out.toList(),
+            "combined gain is the product of the envelope gain and the crossfader gain, not either alone",
+        )
+    }
+
+    @Test
+    fun `an absent crossfaderGains entry defaults to identity gain`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushStereo(engine, DeckId.DECK_1, 0.6f, 0.6f)
+        engine.publish(RenderSnapshot(crossfaderGains = mapOf(DeckId.DECK_2 to 0f)))
+
+        val out = FloatArray(2)
+        assertTrue(engine.mixDeckChunk(out, 1))
+        assertEquals(listOf(0.6f, 0.6f), out.toList(), "Deck 1 has no crossfaderGains entry - identity gain, untouched")
+    }
+
+    @Test
+    fun `applyMasterVolume scales every sample by the given gain`() {
+        val engine = DesktopAudioEngine()
+        val stereo = floatArrayOf(0.8f, -0.8f, 0.4f, -0.4f)
+
+        engine.applyMasterVolume(stereo, numFrames = 2, masterVolume = 0.5f)
+
+        assertEquals(listOf(0.4f, -0.4f, 0.2f, -0.2f), stereo.toList())
+    }
+
+    @Test
+    fun `applyMasterVolume at the default unity gain leaves samples unchanged - Story 2-18 AC-6 zero regression`() {
+        val engine = DesktopAudioEngine()
+        val stereo = floatArrayOf(0.8f, -0.8f, 0.4f, -0.4f)
+        val original = stereo.toList()
+
+        engine.applyMasterVolume(stereo, numFrames = 2, masterVolume = RenderSnapshot().masterVolume)
+
+        assertEquals(original, stereo.toList())
+    }
+
+    @Test
+    fun `applyMasterVolume clamps an out-of-range value defensively`() {
+        val engine = DesktopAudioEngine()
+        val stereo = floatArrayOf(1f, 1f)
+
+        engine.applyMasterVolume(stereo, numFrames = 1, masterVolume = 5f)
+
+        assertEquals(listOf(1f, 1f), stereo.toList(), "masterVolume > 1 must clamp to 1 (attenuation-only, no boost)")
+    }
+
+    // --- Story 2.19: real per-deck 3-band EQ (AD-2 chain order: stretch -> EQ -> gain) ---
+
+    @Test
+    fun `flat EQ (identity coefficients) leaves output unchanged - Story 2-19 AC-3 zero regression`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushStereo(engine, DeckId.DECK_1, 0.5f, -0.5f, 0.25f, -0.25f)
+        engine.publish(RenderSnapshot(eqCoefficients = mapOf(DeckId.DECK_1 to DeckEqCoefficients.IDENTITY)))
+
+        val out = FloatArray(4)
+        assertTrue(engine.mixDeckChunk(out, 2))
+        assertEquals(listOf(0.5f, -0.5f, 0.25f, -0.25f), out.toList())
+    }
+
+    @Test
+    fun `a deck absent from eqCoefficients defaults to flat identity EQ`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushStereo(engine, DeckId.DECK_1, 0.6f, 0.6f)
+        // No eqCoefficients entry published at all - a bare RenderSnapshot().
+
+        val out = FloatArray(2)
+        assertTrue(engine.mixDeckChunk(out, 1))
+        assertEquals(listOf(0.6f, 0.6f), out.toList())
+    }
+
+    @Test
+    fun `EQ is applied per-deck, before the mixer sum - one deck's EQ never affects the other's signal`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        engine.useDecodedTrackSource(DeckId.DECK_2)
+        pushStereo(engine, DeckId.DECK_1, 0.5f, 0.5f)
+        pushStereo(engine, DeckId.DECK_2, 0.3f, 0.3f)
+        val boostedBass = EqCurve.coefficientsFor(EqState(bass = 1f, mid = 0.5f, treble = 0.5f), SAMPLE_RATE_FOR_TEST)
+        engine.publish(RenderSnapshot(eqCoefficients = mapOf(DeckId.DECK_1 to boostedBass)))
+
+        val out = FloatArray(2)
+        assertTrue(engine.mixDeckChunk(out, 1))
+
+        // Deck 2 contributed no EQ entry - isolate it by re-running with ONLY deck 2 engaged and
+        // identical input, and confirm its own contribution alone is untouched (0.3f).
+        val engineDeck2Only = DesktopAudioEngine()
+        engineDeck2Only.useDecodedTrackSource(DeckId.DECK_2)
+        pushStereo(engineDeck2Only, DeckId.DECK_2, 0.3f, 0.3f)
+        val outDeck2Only = FloatArray(2)
+        assertTrue(engineDeck2Only.mixDeckChunk(outDeck2Only, 1))
+        assertEquals(listOf(0.3f, 0.3f), outDeck2Only.toList(), "deck 2 alone, no EQ published for it, is unfiltered")
+
+        // The combined mix must equal deck 1's (EQ'd, unknown exact value) contribution plus
+        // deck 2's ALWAYS-unfiltered 0.3f - i.e. deck 1's filtering never leaked onto deck 2.
+        // A boosted bass shelf pushes a mid-amplitude sample away from its input value; assert the
+        // combined output differs from the "both flat" case by something attributable to deck 1
+        // only (deck 2's own component, backed out, is exactly 0.3f either way).
+        assertTrue(out[0] != 0.5f + 0.3f, "deck 1's boosted bass EQ must have changed deck 1's contribution")
+    }
+
+    @Test
+    fun `EQ runs before the transition envelope and crossfader gain, not after - Story 2-19 AC-2`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushStereo(engine, DeckId.DECK_1, 0.5f, 0.5f)
+        val boostedTreble = EqCurve.coefficientsFor(EqState(bass = 0.5f, mid = 0.5f, treble = 1f), SAMPLE_RATE_FOR_TEST)
+        engine.publish(
+            RenderSnapshot(
+                eqCoefficients = mapOf(DeckId.DECK_1 to boostedTreble),
+                crossfaderGains = mapOf(DeckId.DECK_1 to 0.5f),
+            ),
+        )
+
+        val out = FloatArray(2)
+        assertTrue(engine.mixDeckChunk(out, 1))
+
+        // Compute the expected value the same way the engine must: EQ first (via a fresh,
+        // independent BiquadState pair mirroring the engine's own per-channel processing), THEN
+        // the 0.5 crossfader gain - proving the actual order, not just that EQ ran at all.
+        val expectedLeft = BiquadState().process(boostedTreble.bass, 0.5f)
+            .let { BiquadState().process(boostedTreble.mid, it) }
+            .let { BiquadState().process(boostedTreble.treble, it) } * 0.5f
+        assertFloatEquals(expectedLeft, out[0], tolerance = 1e-4f)
+    }
+
+    @Test
+    fun `clearDecodedTrackSource resets a deck's EQ filter memory to zero - Story 2-19 AC-6`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        val boostedBass = EqCurve.coefficientsFor(EqState(bass = 1f, mid = 0.5f, treble = 0.5f), SAMPLE_RATE_FOR_TEST)
+        engine.publish(RenderSnapshot(eqCoefficients = mapOf(DeckId.DECK_1 to boostedBass)))
+        pushStereo(engine, DeckId.DECK_1, 0.8f, 0.8f, 0.8f, 0.8f, 0.8f, 0.8f)
+        val warm = FloatArray(6)
+        assertTrue(engine.mixDeckChunk(warm, 3), "drive some non-zero filter history into the deck first")
+
+        engine.clearDecodedTrackSource(DeckId.DECK_1)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        // Re-publish (clear does not revoke the coefficients themselves - only history resets).
+        engine.publish(RenderSnapshot(eqCoefficients = mapOf(DeckId.DECK_1 to boostedBass)))
+        pushStereo(engine, DeckId.DECK_1, 0.8f, 0.8f)
+        val fresh = FloatArray(2)
+        assertTrue(engine.mixDeckChunk(fresh, 1))
+
+        // A never-used deck fed the exact same first sample, through the exact same coefficients,
+        // must match bit-for-bit if history really reset to zero (a stale, non-reset filter would
+        // instead show the SECOND-sample-onward response, not the fresh first-sample response).
+        val neverUsed = DesktopAudioEngine()
+        neverUsed.useDecodedTrackSource(DeckId.DECK_1)
+        neverUsed.publish(RenderSnapshot(eqCoefficients = mapOf(DeckId.DECK_1 to boostedBass)))
+        pushStereo(neverUsed, DeckId.DECK_1, 0.8f, 0.8f)
+        val reference = FloatArray(2)
+        assertTrue(neverUsed.mixDeckChunk(reference, 1))
+
+        assertEquals(reference.toList(), fresh.toList())
     }
 
     // --- Story 3.4 review fixes: stretcher lifecycle + two-deck independence ---

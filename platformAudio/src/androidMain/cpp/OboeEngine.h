@@ -131,6 +131,31 @@ public:
     // publish() lands here.
     void clearDeckEnvelope(int32_t deckIndex);
 
+    // --- Story 2.18: master volume + per-deck crossfader gain (control-thread setters,
+    // following the exact setDeckTempo/setDeckEnvelope gate-store pattern; both pushed from
+    // OboeAudioEngine.publish, never called per-callback). ---
+
+    // Commits the single final render-graph "master" stage gain, clamped to [0,1] (attenuation
+    // only, no boost) — applied AFTER the two decks are summed, right before the sink.
+    void setMasterVolume(float volume);
+    // Commits [deckIndex]'s precomputed equal-power crossfader gain (CrossfaderCurve, the
+    // Kotlin-side control-thread computation) — applied per-deck, BEFORE the mixer sum, combined
+    // multiplicatively with that deck's transition envelope gain. Clamped to [0,1].
+    void setDeckCrossfaderGain(int32_t deckIndex, float gain);
+
+    // --- Story 2.19: per-deck 3-band EQ coefficients (control-thread setter; pushed from
+    // OboeAudioEngine.publish, never called per-callback). The coefficient MATH (sqrt/cos/sin/pow)
+    // lives ONLY in Kotlin (sharedCore's Biquad.kt/EqCurve.kt) - this is a plain data commit, no
+    // trig on the C++ side at all. ---
+
+    // Commits [deckIndex]'s 15 already-computed biquad coefficients (3 bands x 5 floats each,
+    // fixed order: bass b0,b1,b2,a1,a2, then mid, then treble - see OboeEngineJni.cpp's
+    // nativeSetDeckEqCoefficients for the JNI-side array contract). No gate flag needed (unlike
+    // the envelope's revoke/absent concept): identity (b0=1,rest=0) is always a safe default, so
+    // there is nothing to "revoke" - plain relaxed atomic stores, same accepted one-callback
+    // torn-read window this codebase already tolerates elsewhere (schedule targets, envelope).
+    void setDeckEqCoefficients(int32_t deckIndex, const float *coefficients15);
+
     int32_t sampleRate() const;
     int32_t framesPerBurst() const;
     bool isUsingLowLatencyPath() const;
@@ -203,6 +228,58 @@ private:
     std::array<std::atomic<int64_t>, kMaxDecks> mEnvEndFrame{};
     std::array<std::atomic<float>, kMaxDecks> mEnvStartGain{};
     std::array<std::atomic<float>, kMaxDecks> mEnvEndGain{};
+
+    // --- Story 2.18: master volume + per-deck crossfader gain. Identity defaults (1.0f) so a
+    // process that never calls setMasterVolume/setDeckCrossfaderGain (e.g. a raw engine test)
+    // behaves exactly as before this story — same "absent/unset = identity" convention as the
+    // envelope/tempo state above and DesktopAudioEngine's RenderSnapshot defaults. ---
+    std::atomic<float> mMasterVolume{1.0f};
+    std::array<std::atomic<float>, kMaxDecks> mCrossfaderGain{{1.0f, 1.0f}};
+
+    // --- Story 2.19: per-deck 3-band EQ ---
+    //
+    // COEFFICIENTS cross the control/audio boundary (control-computed via Kotlin's Biquad.kt,
+    // published here as plain floats) - relaxed atomics, defaulting to the exact identity
+    // (b0=1, rest=0), matching every other "absent/unset = identity" convention in this class.
+    // Flat per-field arrays (not a struct-of-atomics) to match this class's existing style
+    // (mEnvStartFrame/mEnvEndFrame/mEnvStartGain/mEnvEndGain are the same shape for one envelope).
+    std::array<std::atomic<float>, kMaxDecks> mEqBassB0{{1.0f, 1.0f}};
+    std::array<std::atomic<float>, kMaxDecks> mEqBassB1{};
+    std::array<std::atomic<float>, kMaxDecks> mEqBassB2{};
+    std::array<std::atomic<float>, kMaxDecks> mEqBassA1{};
+    std::array<std::atomic<float>, kMaxDecks> mEqBassA2{};
+    std::array<std::atomic<float>, kMaxDecks> mEqMidB0{{1.0f, 1.0f}};
+    std::array<std::atomic<float>, kMaxDecks> mEqMidB1{};
+    std::array<std::atomic<float>, kMaxDecks> mEqMidB2{};
+    std::array<std::atomic<float>, kMaxDecks> mEqMidA1{};
+    std::array<std::atomic<float>, kMaxDecks> mEqMidA2{};
+    std::array<std::atomic<float>, kMaxDecks> mEqTrebleB0{{1.0f, 1.0f}};
+    std::array<std::atomic<float>, kMaxDecks> mEqTrebleB1{};
+    std::array<std::atomic<float>, kMaxDecks> mEqTrebleB2{};
+    std::array<std::atomic<float>, kMaxDecks> mEqTrebleA1{};
+    std::array<std::atomic<float>, kMaxDecks> mEqTrebleA2{};
+
+    // Per-channel filter MEMORY (x[n-1], x[n-2], y[n-1], y[n-2]) - render-thread-only, NEVER
+    // touched by the control thread (unlike the coefficients above), so plain (non-atomic)
+    // fields, matching mPhase's existing precedent. Index 0 = left channel, 1 = right channel.
+    // Reset to {0,0,0,0} in clearDecodedTrackSource (Story 2.19 AC-6).
+    struct BiquadState {
+        float x1 = 0.0f;
+        float x2 = 0.0f;
+        float y1 = 0.0f;
+        float y2 = 0.0f;
+    };
+    std::array<std::array<BiquadState, 2>, kMaxDecks> mEqBassState{};
+    std::array<std::array<BiquadState, 2>, kMaxDecks> mEqMidState{};
+    std::array<std::array<BiquadState, 2>, kMaxDecks> mEqTrebleState{};
+
+    /** Story 2.19: evaluates the Direct-Form-I difference equation for one sample through one
+     *  band's filter, mirroring `BiquadState.process()` in sharedCore's `Biquad.kt` EXACTLY -
+     *  keep both in sync if this ever changes. Static + pure; the only mutation is to [state]. */
+    static float applyBiquad(BiquadState &state, float b0, float b1, float b2, float a1, float a2, float input);
+
+    /** Story 2.19: zeroes all 3 bands x 2 channels of filter memory for [deckIndex] (AC-6). */
+    void resetDeckEq(int32_t deckIndex);
 
     /** Story 3.4: empties the deck's SoundTouch FIFOs and forces a fresh setTempo on next
      *  engagement. Callers clear the deck's using-flag FIRST (one-callback TOCTOU, disclosed). */

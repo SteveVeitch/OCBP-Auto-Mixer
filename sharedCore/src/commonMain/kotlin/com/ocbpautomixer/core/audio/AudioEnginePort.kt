@@ -10,8 +10,9 @@ import com.ocbpautomixer.core.core.DeckId
  * the control side has committed for the real-time path to evaluate).
  *
  * Still deliberately NOT a second MixerState: only values the real-time path actually consumes
- * belong here. Do not add UI-facing state (EQ/gain/crossfader live in [com.ocbpautomixer.core.core.MixerState]
- * and reach the audio graph through each engine's own parameter path).
+ * belong here. Master volume and the crossfader crossed this boundary in Story 2.18
+ * ([masterVolume]/[crossfaderGains]); EQ crossed it in Story 2.19 ([eqCoefficients]) — all three
+ * because the real-time path genuinely consumes them now, not speculatively.
  */
 data class RenderSnapshot(
     val testToneAmplitude: Float = 0f,
@@ -19,11 +20,11 @@ data class RenderSnapshot(
     /** Story 3.2: the committed bar-boundary schedule; defaults to [MixSchedule.NONE] (no deck scheduled). */
     val schedule: MixSchedule = MixSchedule.NONE,
     /**
-     * Story 3.4, Task 3: each deck's committed per-deck playback tempo (1.0 = native rate) — the
-     * value the render side feeds its SoundTouch stretcher for that deck (AD-16). Absent entry =
+     * Story 3.4, Task 3: each deck's committed gain envelope ([GainRamp], evaluated against that
+     * deck's own audible position — AD-21's per-deck transition-envelope node). Absent entry =
      * identity (`1f`). This is the FIRST mixer parameter beyond schedules/test-tone to cross this
-     * channel because the real-time path genuinely consumes it; EQ/crossfader/master volume still
-     * have NO render consumption and must not be added speculatively.
+     * channel because the real-time path genuinely consumes it; master volume, the crossfader
+     * (Story 2.18), and EQ (Story 2.19, see [eqCoefficients]) all followed the same pattern.
      */
     val tempos: Map<DeckId, Float> = emptyMap(),
     /**
@@ -32,6 +33,28 @@ data class RenderSnapshot(
      * identity gain ([GainRamp.IDENTITY_GAIN]). Never mutated after publish.
      */
     val envelopes: Map<DeckId, GainRamp> = emptyMap(),
+    /**
+     * Story 2.18: the "master" render-graph stage (AD-2) — a single final gain applied AFTER the
+     * two decks are summed, right before the sink. Defaults to `1f` (unity/identity) so any code
+     * path that never publishes a mixer-levels snapshot (a raw engine test, the Story 2.1 soak
+     * harnesses) behaves exactly as before this story.
+     */
+    val masterVolume: Float = 1f,
+    /**
+     * Story 2.18: each deck's precomputed equal-power crossfader gain ([CrossfaderCurve]),
+     * applied per-deck BEFORE the mixer sum, multiplied together with (never replacing) that same
+     * deck's [envelopes] entry. Absent entry = identity gain `1f` — same "absent = identity"
+     * convention as [tempos]/[envelopes], so a bare `RenderSnapshot()` leaves every existing
+     * caller's output unaffected (Story 2.18 AC-6).
+     */
+    val crossfaderGains: Map<DeckId, Float> = emptyMap(),
+    /**
+     * Story 2.19: each deck's precomputed 3-band EQ coefficients ([EqCurve]), applied per-deck
+     * immediately after time-stretch and BEFORE [envelopes]/[crossfaderGains] (AD-2's exact chain
+     * order: stretch → EQ → gain). Absent entry = [DeckEqCoefficients.IDENTITY] (flat/pass-through)
+     * — same "absent = identity" convention as every other per-deck map here.
+     */
+    val eqCoefficients: Map<DeckId, DeckEqCoefficients> = emptyMap(),
 )
 
 /**
