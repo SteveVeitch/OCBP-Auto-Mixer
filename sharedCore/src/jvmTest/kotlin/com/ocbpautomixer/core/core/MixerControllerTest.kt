@@ -1316,6 +1316,78 @@ class MixerControllerTest {
         assertEquals(trackId, controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId)
     }
 
+    @Test
+    fun `restoreSession re-applies a persisted FR-2_5 auto-lock tempo so a resumed set never shifts to natural speed (review D2, patch 4-4)`() {
+        // Parity gate 4.4 / Task 7.1 review finding: DeckTrackLoaded now RESETS tempo to identity
+        // on load, and reconnectRestoredDecks was re-dispatching it — so a session killed mid-set
+        // with an active lock (tempo != 1f, TEMPO flag engaged) restored at NATURAL speed, and the
+        // next freed-deck lock was computed against the wrong reference (AD-5 "resume at the same
+        // musical point"). The reconnect path must re-apply the saved ratio immediately after the
+        // load, mirroring armCommittedTransition's reset-then-lock.
+        val decodePort = FakeDecodePort()
+        val deck1 = Deck(decodePort) { _, _ -> 0 }
+        val deck2 = Deck(decodePort) { _, _ -> 0 }
+        val audioEnginePort = FakeAudioEnginePort()
+        val database = inMemoryDatabase()
+        val analysisRepository = AnalysisRepository(database)
+        val trackId = insertTrack(database, "file:///resume.wav")
+        val libraryRepository = LibraryRepository(
+            database,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            sourceFileName = { null },
+        )
+        val resolver = TrackAnalysisResolver(
+            decodePort = decodePort,
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+        val controller = MixerController(
+            decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2),
+            audioEnginePort = audioEnginePort,
+            trackAnalysisResolver = resolver,
+            analysisRepository = analysisRepository,
+            libraryRepository = libraryRepository,
+            sessionStore = SessionStore(FakeSessionPersistence()),
+        )
+
+        controller.restoreSession(
+            SessionSnapshot(
+                mixerState = MixerState(
+                    decks = mapOf(
+                        DeckId.DECK_1 to DeckState(
+                            id = DeckId.DECK_1,
+                            transportState = DeckTransportState.PLAYING,
+                            nowPlayingTrackId = trackId,
+                            nowPlayingTitle = "Resumed Track",
+                            tempo = 0.94f,
+                            automationEngaged = mapOf(ControlId.TEMPO to true),
+                        ),
+                        DeckId.DECK_2 to DeckState(id = DeckId.DECK_2),
+                    ),
+                ),
+                epochProgress = EpochProgress(currentTrackId = trackId, timeInCurrentTrackMs = 0L),
+            ),
+        )
+
+        waitUntil { deck1.transportState == DeckTransportState.PLAYING }
+        waitUntil {
+            controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING
+        }
+        val restored = controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals(
+            0.94f,
+            restored.tempo,
+            "a restored auto-locked deck must keep its persisted ratio, not snap back to identity (AD-5)",
+        )
+        assertEquals(
+            true,
+            restored.automationEngaged.getValue(ControlId.TEMPO),
+            "a re-applied auto-lock re-engages the TEMPO flag (the load cleared it, the restore re-locks)",
+        )
+    }
+
     // --- Story 3.4 Task 6: requestMixCycle as the arming pipeline (deferred start + envelopes) ---
 
     private fun saveAnalysisRow(
@@ -1460,6 +1532,50 @@ class MixerControllerTest {
             outgoing.startFrame > 11_520_000L * 0.9,
             "expected the transition to start after at least 90% of the track played, was ${outgoing.startFrame}/11520000",
         )
+    }
+
+    @Test
+    fun `a completed transition re-arms the loop and the next pick ALSO arms near its own end - Story 3-8 AC-6 (multi-cycle)`() {
+        // Story 3.8's bug lived in the interaction the single-plan AC-6 test could not see: the
+        // LOOP firing requestMixCycle the instant a deck goes solo (audibleNow ~ 0), so "earliest
+        // viable" always cut the track short. Prove the whole loop keeps arming latest-viable:
+        // bootstrap cycle 1 (outgoing near the END of DECK_1's 4-minute track), complete it
+        // naturally, and let maybeContinueAutoDjLoop re-arm cycle 2 - whose outgoing envelope must
+        // also sit near ITS end (DECK_2 last sounded 0 frames ago, the exact re-trigger scenario).
+        val total = 11_520_000 // 4 min @128 BPM = exactly 128 bars at 90_000/bar.
+        val fx = newMixCycleController(autoDjBootstrapEnabled = true, totalFrames = total)
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        insertAnalyzedCandidate(fx, "file:///c1.wav", bpm = 128f)
+        insertAnalyzedCandidate(fx, "file:///c2.wav", bpm = 128f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.autoDjEngaged }
+
+        // Cycle 1 armed: outgoing envelope near the END of DECK_1, not 1 bar in.
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.containsKey(DeckId.DECK_1) == true }
+        val first = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1)
+        assertEquals(GainRamp(10_800_000L, 11_520_000L, 1f, 0f), first, "cycle 1 must arm near DECK_1's end")
+
+        // Cross the start boundary (DECK_2 starts) then the outgoing ramp's end (cycle 1 completes,
+        // outgoing deck stops - the loop-continuation hook fires the re-arm).
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 10_800_001L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 11_520_001L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED
+        }
+
+        // Cycle 2 re-armed by the loop itself: outgoing on the now-solo DECK_2, again near ITS end.
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.containsKey(DeckId.DECK_2) == true }
+        val second = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_2)
+        assertTrue(
+            second.startFrame > total * 0.9,
+            "the loop's re-armed cycle 2 must also start after ~90% of DECK_2's track, was ${second.startFrame}/$total",
+        )
+        assertEquals(true, fx.controller.state.value.autoDjEngaged, "the loop must survive into cycle 2")
     }
 
     @Test
@@ -1634,7 +1750,7 @@ class MixerControllerTest {
 
     @Test
     fun `changing the mix window mid-window leaves the armed ramps untouched and the next arm uses the new window`() {
-val fx = newMixCycleController()
+        val fx = newMixCycleController()
         val playingId = insertTrack(fx.database, "file:///p.wav")
         saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
         val c1 = insertAnalyzedCandidate(fx, "file:///c1.wav", bpm = 128f)

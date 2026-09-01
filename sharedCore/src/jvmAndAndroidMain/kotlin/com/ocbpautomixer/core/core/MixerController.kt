@@ -451,6 +451,16 @@ class MixerController(
         for ((deckId, deckState) in state.decks) {
             val trackId = deckState.nowPlayingTrackId ?: continue
             val savedTransport = deckState.transportState
+            // Review decision D2 / patch 4.4-2026-09-01: the restored deck state carries the
+            // persisted FR-2.5 lock (or last user tempo) and its automation-engaged flag (AD-5).
+            // Task 7.1 now resets tempo to identity on DeckTrackLoaded, so this path must
+            // re-apply the saved ratio IMMEDIATELY afterwards — otherwise a session killed
+            // mid-set with an active lock resumes the deck at natural speed and computes the
+            // next freed-deck lock against the wrong reference. Mirror the auto-commit's
+            // reset-then-lock pattern (armCommittedTransition); isUserInitiated carries the
+            // saved engaged-state so a user-held tempo does not turn into a fake automation hold.
+            val savedTempo = deckState.tempo
+            val savedTempoLocked = deckState.automationEngaged.getOrDefault(ControlId.TEMPO, false)
             // A STOPPED deck restores clean with no media behind it; only live decks (PLAYING or
             // PAUSED) need a real decoder re-linked behind the restored state.
             if (savedTransport != DeckTransportState.PLAYING && savedTransport != DeckTransportState.PAUSED) continue
@@ -472,6 +482,21 @@ class MixerController(
                 }
                 audioEnginePort.useDecodedTrackSource(deckId)
                 store.dispatch(Command.DeckTrackLoaded(deckId, track.id, track.title))
+                // Re-apply the persisted ratio (values are already TEMPO_MIN/MAX-coerced on
+                // save; re-coercion is a no-op). DeckTempoChanged with a lock-engaged deck
+                // restores both the value and the automation flag the load just cleared.
+                store.dispatch(
+                    Command.DeckTempoChanged(
+                        deckId = deckId,
+                        value = savedTempo,
+                        isUserInitiated = !savedTempoLocked,
+                    ),
+                )
+                // Same commit-on-resolution as onTrackTap + Task 7.1 reorder (patch 4.4-2026-09-01):
+                // publish the re-applied tempo BEFORE starting playback so a restored playing deck
+                // never renders a stretch at identity; analysis-pending tracks revoke their
+                // schedule, analyzed ones commit at once (AD-8).
+                publishScheduleIfDue(deckId)
                 if (savedTransport == DeckTransportState.PLAYING) {
                     audioEnginePort.setDecodedSourcePaused(deckId, false)
                     deck.play()
@@ -484,9 +509,6 @@ class MixerController(
                     deck.pause()
                     store.dispatch(Command.DeckPaused(deckId))
                 }
-                // Same commit-on-resolution as onTrackTap: republish so an already-analyzed
-                // track gets its schedule committed, or an analysis-pending one revokes it (AD-8).
-                publishScheduleIfDue(deckId)
             }
         }
     }
@@ -595,14 +617,17 @@ class MixerController(
                 return@launch
             }
             audioEnginePort.useDecodedTrackSource(deckId)
-            audioEnginePort.setDecodedSourcePaused(deckId, false)
-            deck.play()
             store.dispatch(Command.DeckTrackLoaded(deckId, trackId, title))
             store.dispatch(Command.DeckPlaying(deckId))
             // Story 3.2: the new track's identity is now live - publish immediately so a
             // previously-committed schedule for this deck is revoked while analysis is still
             // pending (AD-8), or committed at once if the track is already analyzed.
+            // Review patch 4.4-2026-09-01: publish BEFORE deck.play() so the freshly-published
+            // identity tempo (Task 7.1) reaches the render snapshot ahead of the first decoded
+            // frames — playing first could stretch one callback-buffer at the stale ratio.
             publishScheduleIfDue(deckId)
+            audioEnginePort.setDecodedSourcePaused(deckId, false)
+            deck.play()
 
             // review, code review 2026-08-27 (patch): the bootstrap engage + first mix cycle moved OUT of
             // this post-load block and INTO the analysis child below ([maybeEngageAutoDj] from the

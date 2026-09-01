@@ -185,6 +185,26 @@ class MixerReducerTest {
     }
 
     @Test
+    fun `DeckTrackLoaded resets a stale non-identity tempo to identity`() {
+        // Parity gate 4.4 (T3.5 finding / task-7 fix): a manual track load must not carry a
+        // stale FR-2.5 auto-lock ratio forward, or the newly-loaded track plays time-stretched.
+        var state = MixerReducer.reduce(
+            MixerState(),
+            Command.DeckTempoChanged(DeckId.DECK_1, 0.94f, isUserInitiated = false),
+        )
+        assertEquals(0.94f, state.decks.getValue(DeckId.DECK_1).tempo, "precondition: tempo is non-identity")
+        assertEquals(true, state.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.TEMPO), "precondition: the auto-lock engaged the TEMPO flag")
+
+        state = MixerReducer.reduce(state, Command.DeckTrackLoaded(DeckId.DECK_1, 43L, "T2"))
+        val loaded = state.decks.getValue(DeckId.DECK_1)
+        assertEquals(1.0f, loaded.tempo, "a freshly-loaded track starts at identity tempo")
+        // Review patch 4.4-2026-09-01: the identity reset is a hard hand-back — the stale
+        // automation-engaged claim must die with the stale ratio (AD-3 true-state). The auto-DJ
+        // commit path re-engages it via DeckTempoChanged afterwards.
+        assertEquals(false, loaded.automationEngaged.getValue(ControlId.TEMPO), "load clears the TEMPO automation-engaged flag alongside the identity reset")
+    }
+
+    @Test
     fun `DeckStopped clears bpm and beatGrid`() {
         var state = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, 42L, "T"))
         state = MixerReducer.reduce(state, Command.DeckAnalysisResolved(DeckId.DECK_1, 42L, 128f, BeatGrid(0L, 22_500L)))

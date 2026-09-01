@@ -18,10 +18,16 @@ object MixerReducer {
         // every other command is deck-scoped and the deckIdOrNull() guard below would otherwise
         // silently no-op them.
         if (command is Command.MasterVolumeChanged) {
-            return state.copy(masterVolume = command.value.coerceIn(0f, 1f))
+            // coerceIn is NaN-transparent; fail closed to unity (1f) on non-finite input (review
+            // patch, Story 2.18 — a corrupt/NaN value must never reach the sample path).
+            val value = if (command.value.isFinite()) command.value.coerceIn(0f, 1f) else 1f
+            return state.copy(masterVolume = value)
         }
         if (command is Command.CrossfaderChanged) {
-            return state.copy(crossfader = command.value.coerceIn(0f, 1f))
+            // Same NaN fail-closed discipline; the conservative read of an undefined position is
+            // the default equal-power center (the value a fresh MixerState ships with).
+            val value = if (command.value.isFinite()) command.value.coerceIn(0f, 1f) else 0.5f
+            return state.copy(crossfader = value)
         }
         // Story 3.4 (FR-3.5): third global command — snaps to the nearest allowed mix window
         // (defensive; the UI only ever offers allowed values) and touches no deck.
@@ -48,6 +54,22 @@ object MixerReducer {
                 // resolved BPM/grid must never leak onto the newly-loaded one.
                 bpm = null,
                 beatGrid = null,
+                // Parity gate 4.4 (T3.5 finding, task-7 fix): a freshly-loaded track always
+                // starts at IDENTITY tempo. A stale non-identity ratio left on the deck by a
+                // prior FR-2.5 auto-lock (auto-commit sets it AFTER this dispatch) or a manual
+                // slider position would otherwise make the newly-loaded track play
+                // time-stretched (audibly slow/fast) — surprising after a manual load. The
+                // auto-DJ commit path re-applies its own lock via DeckTempoChanged afterwards.
+                tempo = 1.0f,
+                // Review patch 4.4-2026-09-01: a load is a hard hand-back of the control. The
+                // auto-lock (DeckTempoChanged, isUserInitiated = false) sets ControlId.TEMPO's
+                // automation-engaged flag true, and a manual load must not leave the fresh deck
+                // claiming "tempo, automation engaged" (AD-3 true-state, UX-DR17/UX-DR13, UX-DR23)
+                // while nothing drives the control. DeckTempoChanged will re-engage it on the path
+                // that needs it (auto-commit at MixerController.kt:1068, restore-reconnect
+                // re-applies the persisted lock since 4.4-2026-09-01). Clear the flag with the
+                // identity reset.
+                automationEngaged = deck.automationEngaged + (ControlId.TEMPO to false),
             )
 
             is Command.DeckPlaying -> deck.copy(transportState = DeckTransportState.PLAYING)

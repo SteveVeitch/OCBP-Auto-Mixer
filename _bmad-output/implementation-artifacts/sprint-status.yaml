@@ -1,5 +1,5 @@
 # generated: 2026-08-13
-# last_updated: 2026-08-14
+# last_updated: 2026-08-30
 # project: OCBP Auto Mixer
 # project_key: NOKEY
 # tracking_system: file-system
@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-08-29 (Story 3.8 "Transition pacing and track runtime" implemented and verified: TransitionPlanner now prefers the LATEST viable bar boundary (not earliest), so tracks play through a realistic majority of their own length before mixing out - hand-verified 93.75% for a 4-minute/128 BPM track vs 1.56% before, directly resolving the ~10-20s-per-track bug found during Story 3.5's on-device pass. sharedCore-only change (TransitionPlanner.kt); found+fixed 8 cross-file test-quality issues in MixerControllerTest.kt while updating for the new boundary. 505 tests green across 4 modules. AC-6's primary evidence is a precise automated frame-accurate proof (not a manual on-device session) - more rigorous than Stories 2.18/2.19's audio-quality gaps could achieve for this specific measurable question. Status -> review.)
+last_updated: 2026-09-01 (Story 4-4 code review closed to DONE: bmad-code-review over the Task 7.1 tempo-reset patch (3 review layers: Blind Hunter, Edge Case Hunter, Acceptance Auditor) surfaced 4 patch findings, all applied + tested — (1) restore-reconnect AD-5 regression: reconnectRestoredDecks re-applied the persisted FR-2.5 lock/engaged-flag after the DeckTrackLoaded identity reset — a killed mid-set session otherwise resumed at natural speed; (2) load now clears the stale TEMPO automation-engaged flag (true-state); (3) DeckTempoChanged KDoc corrected (DeckTrackLoaded also writes identity); (4) manual-load publish-before-play reorder so first frames never render at a stale ratio — plus 2 new/updated tests (MixerReducerTest flag-clear assert + MixerControllerTest restore-keeps-lock). 4 defer entries filed (DeckStopped/EOS stale tempo, auto-DJ commit identity flash, silent lockedTempo==null degradation, IDENTITY_TEMPO literal). Fresh cache-free :sharedCore:jvmTest 116/116 green (MixerReducerTest 35/35, MixerControllerTest 81/81). | Prior: 2026-09-01 (Story 4-4 cross-target parity gate CLOSED to review - all Tasks 1-8 `[x]`: both re-required AC-7 listening passes now complete on BOTH targets - 2-18 master/crossfader by-ear confirmed desktop+Fold7 (T3.3), 2-19 EQ +12/-26 dB by-ear extremes confirmed on desktop+Fold7 (T3.5 final sweep on a real TURNO tune, listener-confirmed); BH-3 48 kHz anchor confirmed on ocbp_fold + desktop (no rate-ratio shift to accept); live hands-free multi-transition auto-mix sessions observed on both targets (MixPlan DB forensics); AA skip = same onSkip() as phone (instrumented 6/6 green, no-head-unit boundary recorded); one sharedCore parity gap fixed (DeckTrackLoaded resets tempo to identity) with regression test, full cache-free regression baseline green (1m27s, 116/116, MixerReducerTest 35/35); four defer/boundary entries filed to deferred-work.md (force-track UI absence, stale Next-track microcopy, AVD folded-posture tooling boundary, AA no-head-unit). Prior: 2026-08-31 (Story 4-4 cross-target parity gate started — marked in-progress; genuinely decodable fixtures + boot check under way. Prior: Stories 3.8 AND 2.18 code reviews closed to done. 3.8: 5 patches (Long-arithmetic candidate-count, multi-cycle AC-6 test, exact cap-boundary assert, midpoint-stronger runway test, indentation fix) + decision deferred (accepted for MVP). 2.18: AC-7 human-ear listening pass deferred (accepted for MVP, re-required at Story 4.4 parity gate); 5 patches applied — Android OboeEngine sum clamp moved AFTER master volume (pinned §4.3 chain; NFR-1 parity at default crossfader center), NaN fail-closed guards across CrossfaderCurve/MixerReducer/desktop/Oboe clamp paths, desktop crossfader-gain clamp parity, bit-exact equal-power endpoint snap, `tempos` KDoc restore — 2 new CrossfaderCurve tests, fresh cache-free :sharedCore:jvmTest + :platformAudio:desktopTest + :platformAudio:assembleDebug (both CMake ABIs) green. All four stories in the Epic-3-gap-closure run (3-8, 2-18, 2-19) are now closed to done; 2-19 closed 2026-08-30 (10 patch findings applied — ECH-1 NaN/Inf EQ fail-closed at setter+render both engines + JNI length guard + component-wise isolation test + KDoc precision + ±3 dB thresholds; AC-7 listening pass deferred, re-required at the Story 4.4 parity gate with the BH-3 sample-rate-fallback caveat — fresh cache-free jvmTest + desktopTest + assembleDebug both ABIs green). 4-4 (cross-target parity gate) created 2026-08-30 (ready-for-dev) — the gate's two re-required AC-7 listening passes (2-18 master/crossfader + 2-19 EQ incl. BH-3 rate check) are baked in as hard prerequisites.)
 project: OCBP Auto Mixer
 project_key: NOKEY
 tracking_system: file-system
@@ -88,8 +88,24 @@ development_status:
   # stories correctly delivered bidirectional true-state UI/command-pipeline wiring (their
   # actual stated scope), but FR-2.3/FR-2.4's audible behavior was never implemented past the
   # render-graph passthrough stubs. New stories close that gap; Epic 2 stays in-progress.
-  2-18-master-volume-and-crossfader-audio-wiring: review
-  2-19-real-eq-dsp: review
+  # Code review closed 2026-08-30: AC-7 human-ear pass deferred (accepted for MVP, re-required at the
+  # Story 4.4 parity gate); 5 patches applied (Android sum-clamp-after-master parity fix, NaN
+  # fail-closed on all new clamp paths + reducer, desktop crossfader clamp, bit-exact endpoint snap,
+  # tempos KDoc restore). Fresh jvmTest + desktopTest + native CMake both ABIs green. Closed to done.
+  2-18-master-volume-and-crossfader-audio-wiring: done
+  # Code review closed 2026-08-30 (Story 2-19, final story of the pre-Epic-3 gap-closure run):
+  # AC-7 human-ear listening pass deferred (accepted for MVP by project owner, re-required at the
+  # Story 4.4 parity gate WITH the BH-3 EQ sample-rate-fallback caveat folded in); 10 patch findings
+  # applied — ECH-1 (High) NaN/Inf EQ coefficients fail-closed to identity at setter + render on both
+  # engines (native sanitize loop + eqCoefficientsFinite gate + desktop applyEqBand guard) + new
+  # device-free desktop poison test; JNI jfloatArray length-15 validation; component-wise deck-isolation
+  # test (replacing the vacuous != 0.5+0.3 assert); cross-band torn-read window documented on
+  # BiquadState; LOGW stream-rate!=48000 warning (flagged for the 4.4 listening pass); Biquad/EqCurve
+  # KDoc precision (flat == IDENTITY "as transfer function, not as stored values"); BiquadTest exact-
+  # equality comment; mid-cut + treble-cut tests added; all dB thresholds tightened to nominal ±3 dB.
+  # Fresh cache-free :sharedCore:jvmTest + :platformAudio:desktopTest + :platformAudio:assembleDebug
+  # (native CMake recompiled, both ABIs green). Closed to done.
+  2-19-real-eq-dsp: done
 
   epic-3: in-progress
   3-1-harmonic-bpm-picker: done
@@ -108,7 +124,10 @@ development_status:
   3-7-versioned-mixerstate-mixplan-serialization-contract: done
   # Found during Story 3.5's on-device verification (2026-08-28, not part of 3.5's own scope —
   # TransitionPlanner is Story 3.2/3.4 territory): see action_items entry below.
-  3-8-transition-pacing-and-track-runtime: review
+  # Code review closed 2026-08-30: 5 patches applied (Long-arithmetic hardening, multi-cycle AC-6
+  # test, exact cap-boundary assert, midpoint-stronger runway test, indentation fix), 1 decision
+  # deferred (accepted for MVP), 1 defer filed. Fresh cache-free jvmTest green. Closed to done.
+  3-8-transition-pacing-and-track-runtime: done
   epic-3-retrospective: optional
 
   epic-4: in-progress
@@ -116,7 +135,7 @@ development_status:
   4-1-session-save-restore-epoch-re-anchor: done
   4-2-media-foreground-service-background-continuity: done
   4-3-android-auto-media-projection: done
-  4-4-cross-target-parity-gate: backlog
+  4-4-cross-target-parity-gate: done
   epic-4-retrospective: optional
 
 action_items:

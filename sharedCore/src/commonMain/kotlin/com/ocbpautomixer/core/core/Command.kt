@@ -112,7 +112,9 @@ sealed interface Command {
     data class MasterVolumeChanged(val value: Float) : Command
 
     /**
-     * Writes `DeckState.tempo` (Story 2.8, AD-3/AC-1/AC-2). The ONLY command that ever writes it.
+     * Writes `DeckState.tempo` (Story 2.8, AD-3/AC-1/AC-2). The ONLY command that writes a
+     * *non-identity* tempo — `DeckTrackLoaded` also writes it, always to identity (1f), as the
+     * parity-gate Task 7.1 load-time reset (MixerReducer.kt); everything else flows through here.
      * `isUserInitiated = true` is dispatched by BOTH the real tempo-slider drag AND the
      * speed-bump buttons, funneled through the same `MixerController.onTempoChanged` entry point
      * — structurally, not just conventionally, guaranteeing AC-2's "slider always reflects the
@@ -124,7 +126,10 @@ sealed interface Command {
      * write: `requestMixCycle`'s commit-time BPM auto-lock (`playing/chosen`, reducer-coerced into
      * [TEMPO_MIN]/[TEMPO_MAX]) — it engages the TEMPO flag and starts NO resume timer (AD-4's 3 s
      * hand-back belongs to user-touched controls; an auto-locked deck stays automation-held until
-     * the user touches the slider or bump).
+     * the user touches the slider or bump). The AD-5 restore path re-applies the persisted ratio
+     * through this command after `DeckTrackLoaded` clears it (MixerController.kt,
+     * reconnectRestoredDecks) — `isUserInitiated` carries the saved lock state so a user-held
+     * tempo restores without becoming a fake automation hold.
      */
     data class DeckTempoChanged(val deckId: DeckId, val value: Float, val isUserInitiated: Boolean) : Command
 
