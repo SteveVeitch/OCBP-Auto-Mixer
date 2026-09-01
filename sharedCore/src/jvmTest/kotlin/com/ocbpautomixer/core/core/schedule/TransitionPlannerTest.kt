@@ -125,7 +125,6 @@ class TransitionPlannerTest {
         val playingAudibleNow = 500_000L
         val remaining = 11_000_000L
         val mixWindowBars = 8
-        val barFrames = 22_500L * 4
 
         val plan = TransitionPlanner.planTransition(
             playingGrid = grid,
@@ -136,11 +135,15 @@ class TransitionPlannerTest {
         )
 
         requireNotNull(plan)
-        val minimumLeadAndWindowFrames = (TransitionPlanner.MIN_LEAD_BARS + mixWindowBars) * barFrames
+        // Tightened on review (Story 3.8): the fix must push the boundary past the MIDPOINT of the
+        // remaining runway ("closer to the runway's end than its start", per this story's Task 2
+        // pin) - a boundary merely 3x the lead+window minimum would sit at ~2_930_000 of a runway
+        // ending at 11_500_000 and must fail. (The true latest boundary here is 10_710_000.)
+        val midpoint = playingAudibleNow + remaining / 2
         assertTrue(
-            plan.startBoundaryFrame > playingAudibleNow + minimumLeadAndWindowFrames * 3,
-            "expected a boundary well past the bare lead+window minimum (${playingAudibleNow + minimumLeadAndWindowFrames}), " +
-                "was ${plan.startBoundaryFrame} - the fix must push the transition toward the runway's END, not its start",
+            plan.startBoundaryFrame > midpoint,
+            "expected the transition past the runway's midpoint ($midpoint), was ${plan.startBoundaryFrame} - " +
+                "the fix must push the transition toward the runway's END, not its start",
         )
         // Sanity: still genuinely completes at or before the coda, never overrunning it.
         assertTrue(plan.outgoing.endFrame <= playingAudibleNow + remaining)
@@ -150,6 +153,10 @@ class TransitionPlannerTest {
     fun `an extremely long remaining runway is bounded by MAX_CANDIDATE_BARS without crashing or hanging - Story 3-8 AC-4`() {
         val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
         // Far beyond any realistic track length - a defensive/pathological-input check only.
+        // bar=4000 (interval 1000, tempo 1); remaining 50e9 -> remainingBars = 12_500_000, far
+        // past MAX_CANDIDATE_BARS, so the cap MUST engage: candidateCount clamps to 2000 and the
+        // latest selectable boundary is candidates[1999] = 7_996_000 (NOT ~50e9). This exact
+        // assertion proves the cap genuinely bounds the scan rather than merely not crashing.
         val plan = TransitionPlanner.planTransition(
             playingGrid = grid,
             playingTempo = 1f,
@@ -157,7 +164,11 @@ class TransitionPlannerTest {
             playingRemainingAudibleFrames = 50_000_000_000L,
             mixWindowBars = 8,
         )
-        assertTrue(plan != null, "an extreme (but not degenerate) input must still produce a valid plan, never null/crash")
+        assertEquals(
+            7_996_000L,
+            plan?.startBoundaryFrame,
+            "the latest boundary reachable under the MAX_CANDIDATE_BARS cap must be candidates[1999]",
+        )
     }
 
     @Test

@@ -27,9 +27,20 @@ import kotlin.math.sin
 object CrossfaderCurve {
     /** Always returns an entry for both [DeckId.DECK_1] and [DeckId.DECK_2]. [position] is
      *  clamped to `[0f, 1f]` before evaluation - an out-of-range control-side value can never
-     *  reach a negative or over-unity gain. */
+     *  reach a negative or over-unity gain; a non-finite position (NaN/Inf) fails closed to
+     *  identity for both decks (the same "undefined value = no effect" reading as an absent
+     *  [RenderSnapshot.crossfaderGains] entry). */
     fun gainsFor(position: Float): Map<DeckId, Float> {
+        // `coerceIn` is NaN-transparent (NaN compares false against both bounds), so fail closed
+        // on non-finite input BEFORE clamping - review patch, Story 2.18. Identity (1f/1f) is the
+        // conservative "no crossfader effect" reading, matching the absent-entry convention.
+        if (!position.isFinite()) return mapOf(DeckId.DECK_1 to 1f, DeckId.DECK_2 to 1f)
         val clamped = position.coerceIn(0f, 1f)
+        // Snap the exact endpoints so AC-3's "fully silent" deck is bit-exact `0f` rather than
+        // `cos(PI/2) ~= 6.1e-17` (asymmetric with `sin(0) == 0` at the other endpoint - review
+        // patch, Story 2.18).
+        if (clamped <= 0f) return mapOf(DeckId.DECK_1 to 1f, DeckId.DECK_2 to 0f)
+        if (clamped >= 1f) return mapOf(DeckId.DECK_1 to 0f, DeckId.DECK_2 to 1f)
         val angle = clamped * (PI / 2.0)
         return mapOf(
             DeckId.DECK_1 to cos(angle).toFloat(),

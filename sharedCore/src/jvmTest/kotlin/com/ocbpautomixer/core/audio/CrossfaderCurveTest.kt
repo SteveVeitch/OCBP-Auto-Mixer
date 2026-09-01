@@ -83,4 +83,27 @@ class CrossfaderCurveTest {
 
         assertEquals(setOf(DeckId.DECK_1, DeckId.DECK_2), gains.keys)
     }
+
+    @Test
+    fun `endpoint positions produce a BIT-EXACT silent deck - AC-3 snap, not cos-of-pi-over-2 residue`() {
+        // Review patch (Story 2.18): before the snap, gainsFor(1f) left DECK_1 at cos(PI/2)
+        // ~= 6.1e-17 and only the test's 1e-4 tolerance hid it. AC-3 says "fully silent", so the
+        // silent deck must now be bit-exact 0f.
+        assertEquals(0f, CrossfaderCurve.gainsFor(1f).getValue(DeckId.DECK_1))
+        assertEquals(0f, CrossfaderCurve.gainsFor(0f).getValue(DeckId.DECK_2))
+        assertEquals(1f, CrossfaderCurve.gainsFor(1f).getValue(DeckId.DECK_2))
+        assertEquals(1f, CrossfaderCurve.gainsFor(0f).getValue(DeckId.DECK_1))
+    }
+
+    @Test
+    fun `a NaN position fails closed to identity gains for both decks`() {
+        // Review patch (Story 2.18): coerceIn is NaN-transparent, so an undefined position must be
+        // rejected before clamping - a NaN gain would otherwise multiply NaN into every sample on
+        // both render engines until the next finite publish. Identity (1f/1f) is the conservative
+        // "no crossfader effect" read, same as an absent RenderSnapshot.crossfaderGains entry.
+        val gains = CrossfaderCurve.gainsFor(Float.NaN)
+
+        assertEquals(1f, gains.getValue(DeckId.DECK_1))
+        assertEquals(1f, gains.getValue(DeckId.DECK_2))
+    }
 }

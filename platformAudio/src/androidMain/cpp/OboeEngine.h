@@ -154,6 +154,13 @@ public:
     // the envelope's revoke/absent concept): identity (b0=1,rest=0) is always a safe default, so
     // there is nothing to "revoke" - plain relaxed atomic stores, same accepted one-callback
     // torn-read window this codebase already tolerates elsewhere (schedule targets, envelope).
+    // Review patch (Story 2.19, BH-4/ECH-2): note that the 15 floats are loaded INDIVIDUALLY, so
+    // the torn window can span ACROSS BANDS within the same deck - one callback may read, e.g.,
+    // new bass-b0 with old bass-b1, an instantaneously non-biquad denominator. Desktop avoids this
+    // because its RenderSnapshot is swapped as one atomic reference. Self-corrects on the next
+    // publish (sub-10ms) and every coefficient is fail-closed finite (ECH-1); re-evaluated at the
+    // 4.4 parity gate if EQ + concurrent dragging ever shows artifacts, which is the known,
+    // accepted cost of the single-header copy below.
     void setDeckEqCoefficients(int32_t deckIndex, const float *coefficients15);
 
     int32_t sampleRate() const;

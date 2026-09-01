@@ -10,10 +10,13 @@ data class DeckEqCoefficients(
     val treble: BiquadCoefficients,
 ) {
     companion object {
-        /** Flat EQ (every band at [BiquadCoefficients.IDENTITY]) - the render side's default for
-         *  a deck absent from [RenderSnapshot.eqCoefficients], matching the same "absent =
-         *  identity" convention as [RenderSnapshot.tempos]/[RenderSnapshot.envelopes]/
-         *  [RenderSnapshot.crossfaderGains]. */
+        /** Flat EQ - the canonical pass-through constant, every band at [BiquadCoefficients.IDENTITY].
+         *  This is the render side's default for a deck absent from [RenderSnapshot.eqCoefficients],
+         *  matching the same "absent = identity" convention as [RenderSnapshot.tempos]/
+         *  [RenderSnapshot.envelopes]/[RenderSnapshot.crossfaderGains]. A COMPUTED 0 dB flat EQ
+         *  ([EqCurve.coefficientsFor] at `0.5f`) stores a DIFFERENT pole/zero-cancel form of the
+         *  same pass-through — equal as a transfer function, never equal by `==` (review patch,
+         *  Story 2.19, BH-5). */
         val IDENTITY = DeckEqCoefficients(BiquadCoefficients.IDENTITY, BiquadCoefficients.IDENTITY, BiquadCoefficients.IDENTITY)
     }
 }

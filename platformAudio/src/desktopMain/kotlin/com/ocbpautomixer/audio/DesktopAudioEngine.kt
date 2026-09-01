@@ -532,7 +532,12 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             // case. The crossfader must apply regardless of whether an envelope is active, so the
             // guard is now `outFrames > 0` alone; each factor independently defaults to identity.
             val ramp = envelopesByDeck[deckId]
-            val crossfaderGain = crossfaderGainsByDeck[deckId] ?: 1f
+            // Clamp at the point of consumption AND fail closed on NaN/Inf — mirrors OboeEngine's
+            // native setter clamp, so both targets treat a rogue direct-engine publish the same
+            // (review patch, Story 2.18; NaN would otherwise multiply NaN into every sample).
+            val crossfaderGain = crossfaderGainsByDeck[deckId]
+                ?.let { gain -> if (gain.isFinite()) gain.coerceIn(0f, 1f) else 1f }
+                ?: 1f
             if (outFrames > 0) {
                 var position = chunkStartAudible
                 var i = 0
@@ -624,11 +629,20 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
      * matching the cascaded topology `2-19-real-eq-dsp.md` pins.
      */
     private fun applyEqBand(coefficients: BiquadCoefficients, left: BiquadState, right: BiquadState, target: FloatArray, outFrames: Int) {
+        // Review patch (Story 2.19, ECH-1): fail this band closed to identity when any coefficient
+        // is non-finite. coerceIn-style clamps are NaN-transparent and the sink clamp passes NaN
+        // through, so one rogue NaN would poison both channels' y1/y2 IIR history until the next
+        // track load. Same "guard at the crossing into the audio path" discipline Story 2.18's
+        // review applied to master/crossfader. Checked once per band per chunk, not per sample.
+        val safeCoefficients =
+            if (coefficients.b0.isFinite() && coefficients.b1.isFinite() && coefficients.b2.isFinite() &&
+                coefficients.a1.isFinite() && coefficients.a2.isFinite()
+            ) coefficients else BiquadCoefficients.IDENTITY
         var i = 0
         val end = outFrames * CHANNELS
         while (i < end) {
-            target[i] = left.process(coefficients, target[i])
-            target[i + 1] = right.process(coefficients, target[i + 1])
+            target[i] = left.process(safeCoefficients, target[i])
+            target[i + 1] = right.process(safeCoefficients, target[i + 1])
             i += CHANNELS
         }
     }
@@ -762,7 +776,9 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
      * rationale: `desktopTest` drives this deterministically without an audio device.
      */
     internal fun applyMasterVolume(stereo: FloatArray, numFrames: Int, masterVolume: Float) {
-        val gain = masterVolume.coerceIn(0f, 1f)
+        // coerceIn is NaN-transparent; fail closed to unity on non-finite input (review patch,
+        // Story 2.18 — a corrupt value must never multiply NaN into the samples below).
+        val gain = if (masterVolume.isFinite()) masterVolume.coerceIn(0f, 1f) else 1f
         if (gain == 1f) return
         val end = numFrames * CHANNELS
         for (i in 0 until end) {

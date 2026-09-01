@@ -72,9 +72,11 @@ class BiquadState {
  * the canonical, widely-reproduced reference for exactly this filter family. `A = 10^(dBgain/40)`
  * is the standard peaking/shelving gain term; `w0 = 2*pi*f0/fs`. All three factories normalize by
  * `a0` before returning (so [BiquadCoefficients] never needs to carry `a0` - it is implicitly
- * `1`). At `gainDb = 0f` (`A = 1`), all three collapse to an EXACT identity ([BiquadCoefficients.IDENTITY])
- * by algebra, not approximation - the invariant [BiquadTest][com.ocbpautomixer.core.audio.BiquadTest]
- * checks directly.
+ * `1`). At `gainDb = 0f` (`A = 1`), all three collapse to an EXACT pass-through — the canonical
+ * constant [BiquadCoefficients.IDENTITY] or the pole/zero-cancel form (`b0 = 1, b1 == a1, b2 == a2`,
+ * the values the formulas actually store). Equal as a transfer function, NOT as stored values —
+ * never compare the two forms with `==` (review patch, Story 2.19, BH-5).
+ * [BiquadTest][com.ocbpautomixer.core.audio.BiquadTest] checks the invariant directly.
  *
  * Coefficient computation happens ONCE per publish, on the control thread (never per-sample,
  * never in the render-side C++). Only the resulting 5 floats per band cross to the audio thread -

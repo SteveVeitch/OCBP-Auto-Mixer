@@ -25,7 +25,13 @@ class BiquadTest {
     // - NOT `b1 == 0f && b2 == 0f` (a much more restrictive, generally-false special case). Do
     // not "simplify" this assertion back to the wrong, stricter form - see BiquadState.process's
     // own KDoc-adjacent proof-by-induction for why b1==a1/b2==a2 is exactly as valid a pass-through
-    // as the canonical (1,0,0,0,0) form, just expressed with nonzero pole/zero cancellation. ---
+    // as the canonical (1,0,0,0,0) form, just expressed with nonzero pole/zero cancellation.
+    //
+    // WHY EQ == is safe here (review patch, Story 2.19, BH-6): b1/b2 and a1/a2 are each computed
+    // by DIVIDING THE SAME DOUBLE expression by the same a0 then rounding to Float, so the two
+    // sides round identically and the exact-equality assert is deterministic on the pinned
+    // JVM/ART. If a future retune (Q/shelfSlope) breaks this, the test fails loudly BY DESIGN -
+    // do not loosen it to a tolerance, fix the formula identity instead. ---
 
     @Test
     fun `low shelf at 0dB gain is an EXACT identity transfer function - b0 is 1, b1 equals a1, b2 equals a2`() {
@@ -134,7 +140,9 @@ class BiquadTest {
         val onBand = measureGainDb(boost, frequencyHz = 60.0)
         val offBand = measureGainDb(boost, frequencyHz = 5000.0)
 
-        assertTrue(onBand > 6.0, "60Hz through a +12dB bass shelf should show substantial boost, was ${onBand}dB")
+        // Review patch (Story 2.19, AG-2): tighten from ">6dB" toward the +12dB nominal - the
+        // story claims audible boost "within a few dB" of nominal, so pin both sides (+-3dB).
+        assertTrue(onBand in 9.0..15.0, "60Hz through a +12dB bass shelf should sit near +12dB, was ${onBand}dB")
         assertTrue(abs(offBand) < 2.0, "5000Hz through a bass shelf should be near 0dB, was ${offBand}dB")
     }
 
@@ -143,7 +151,8 @@ class BiquadTest {
         val cut = Biquad.lowShelf(sampleRate, freqHz = 200f, gainDb = -26f, shelfSlope = 1f)
         val onBand = measureGainDb(cut, frequencyHz = 60.0)
 
-        assertTrue(onBand < -6.0, "60Hz through a -26dB bass shelf should show substantial cut, was ${onBand}dB")
+        // AG-2: -26dB nominal, assert +-3dB.
+        assertTrue(onBand in -29.0..-23.0, "60Hz through a -26dB bass shelf should sit near -26dB, was ${onBand}dB")
     }
 
     @Test
@@ -152,7 +161,8 @@ class BiquadTest {
         val onBand = measureGainDb(boost, frequencyHz = 1000.0)
         val offBand = measureGainDb(boost, frequencyHz = 60.0)
 
-        assertTrue(onBand > 6.0, "1000Hz through a +12dB mid peak should show substantial boost, was ${onBand}dB")
+        // AG-2: +12dB nominal, assert +-3dB.
+        assertTrue(onBand in 9.0..15.0, "1000Hz through a +12dB mid peak should sit near +12dB, was ${onBand}dB")
         assertTrue(abs(offBand) < 2.0, "60Hz through a mid peak should be near 0dB, was ${offBand}dB")
     }
 
@@ -162,7 +172,27 @@ class BiquadTest {
         val onBand = measureGainDb(boost, frequencyHz = 10_000.0)
         val offBand = measureGainDb(boost, frequencyHz = 200.0)
 
-        assertTrue(onBand > 6.0, "10000Hz through a +12dB treble shelf should show substantial boost, was ${onBand}dB")
+        // AG-2: +12dB nominal, assert +-3dB.
+        assertTrue(onBand in 9.0..15.0, "10000Hz through a +12dB treble shelf should sit near +12dB, was ${onBand}dB")
         assertTrue(abs(offBand) < 2.0, "200Hz through a treble shelf should be near 0dB, was ${offBand}dB")
+    }
+
+    // --- Review patch (Story 2.19, AG-1): the cut direction must be proven on all three bands,
+    // not just bass - mirror the bass-cut shape for mid and treble. ---
+
+    @Test
+    fun `mid peaking cuts at its center frequency`() {
+        val cut = Biquad.peaking(sampleRate, freqHz = 1000f, gainDb = -26f, q = 0.7f)
+        val onBand = measureGainDb(cut, frequencyHz = 1000.0)
+
+        assertTrue(onBand in -29.0..-23.0, "1000Hz through a -26dB mid peak should sit near -26dB, was ${onBand}dB")
+    }
+
+    @Test
+    fun `treble high shelf cuts well above its corner frequency`() {
+        val cut = Biquad.highShelf(sampleRate, freqHz = 5000f, gainDb = -26f, shelfSlope = 1f)
+        val onBand = measureGainDb(cut, frequencyHz = 10_000.0)
+
+        assertTrue(onBand in -29.0..-23.0, "10000Hz through a -26dB treble shelf should sit near -26dB, was ${onBand}dB")
     }
 }

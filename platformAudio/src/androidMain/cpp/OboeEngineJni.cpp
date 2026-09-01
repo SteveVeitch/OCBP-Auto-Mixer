@@ -1,6 +1,10 @@
 #include <jni.h>
+#include <android/log.h>
 
 #include "OboeEngine.h"
+
+#define TAG "OboeEngineJni"
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 namespace {
 
@@ -105,6 +109,15 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetDeckCrossfaderGain(JNIEnv 
 // Kotlin-side array. Mirrors nativeSetDeckSchedule's existing array-passing pattern.
 JNIEXPORT void JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetDeckEqCoefficients(JNIEnv *env, jobject, jint deckIndex, jfloatArray coefficients) {
+    // Review patch (Story 2.19, ECH-3): the native reader assumes exactly 15 floats (3 bands x 5);
+    // a short array would be an OOB read of adjacent engine state on the control thread. Enforce
+    // the contract at the boundary - log and bail, never read past the real length.
+    const jsize expected = 15;
+    const jsize actual = coefficients == nullptr ? 0 : env->GetArrayLength(coefficients);
+    if (actual < expected) {
+        LOGE("nativeSetDeckEqCoefficients: expected %d floats, got %d - ignoring EQ publish", expected, actual);
+        return;
+    }
     jfloat *elements = env->GetFloatArrayElements(coefficients, nullptr);
     if (elements == nullptr) return;
     engineInstance()->setDeckEqCoefficients(deckIndex, reinterpret_cast<const float *>(elements));

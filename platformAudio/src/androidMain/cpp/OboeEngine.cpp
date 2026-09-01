@@ -7,6 +7,7 @@
 
 #define TAG "OboeEngine"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 namespace ocbp {
@@ -36,7 +37,9 @@ constexpr int32_t kDecodeRingCapacityFrames = 48000 * 3;
 // decks are summed, right before the sink - regardless of source (decoded-track mix or the
 // Story 2.1 test-tone fallback). Mirrors DesktopAudioEngine.applyMasterVolume's exact semantics.
 void applyMasterVolume(float *stereo, int32_t numFrames, float masterVolume) {
-    const float gain = std::clamp(masterVolume, 0.0f, 1.0f);
+    // std::clamp is NaN-transparent (NaN compares false against both bounds); fail closed to
+    // unity on non-finite input (review patch, Story 2.18).
+    const float gain = std::isfinite(masterVolume) ? std::clamp(masterVolume, 0.0f, 1.0f) : 1.0f;
     if (gain == 1.0f) return;
     const size_t end = static_cast<size_t>(numFrames) * kChannels;
     for (size_t i = 0; i < end; ++i) {
@@ -163,6 +166,16 @@ oboe::Result OboeEngine::start() {
     }
 
     mSampleRate.store(mStream->getSampleRate(), std::memory_order_relaxed);
+    // Review patch (Story 2.19, BH-3): the EQ coefficients are computed against the pinned
+    // Kotlin-side 48000 (AUDIO_SAMPLE_RATE_HZ, sharedCore). AD-15 anchors output at 48k, but Oboe
+    // can fall back to the device's real rate when 48k is unavailable - which shifts every EQ
+    // corner/center by the rate ratio. Warn loudly so the 4.4 parity-gate listening pass can spot
+    // it, then keep running (the fixed-buffer path below adapts to whatever opened).
+    if (mStream->getSampleRate() != 48000) {
+        LOGW("Stream opened at %d Hz - EQ coefficients assume 48000 Hz; corners/centers shifted by %.3f",
+             mStream->getSampleRate(),
+             static_cast<double>(48000) / static_cast<double>(mStream->getSampleRate()));
+    }
     // AAudio + LowLatency performance mode together is the API 27+ MMAP path;
     // below that (or if the device denies it), Oboe transparently falls back
     // to OpenSL ES - query what we actually got, never assume the request was
@@ -324,11 +337,18 @@ void OboeEngine::clearDeckEnvelope(int32_t deckIndex) {
 // --- Story 2.18: master volume + per-deck crossfader gain ---
 
 void OboeEngine::setMasterVolume(float volume) {
-    mMasterVolume.store(std::clamp(volume, 0.0f, 1.0f), std::memory_order_relaxed);
+    // std::clamp is NaN-transparent; fail closed to unity on non-finite input (review patch,
+    // Story 2.18). The render side's applyMasterVolume has the same guard, so a rogue value is
+    // clamped twice — the setter guards the store, the render side guards the multiply.
+    const float clamped = std::isfinite(volume) ? std::clamp(volume, 0.0f, 1.0f) : 1.0f;
+    mMasterVolume.store(clamped, std::memory_order_relaxed);
 }
 
 void OboeEngine::setDeckCrossfaderGain(int32_t deckIndex, float gain) {
-    mCrossfaderGain[static_cast<size_t>(clampedDeckIndex(deckIndex))].store(std::clamp(gain, 0.0f, 1.0f), std::memory_order_relaxed);
+    // Same NaN fail-closed discipline: an undefined crossfader gain must not multiply NaN into
+    // that deck's samples (review patch, Story 2.18).
+    const float clamped = std::isfinite(gain) ? std::clamp(gain, 0.0f, 1.0f) : 1.0f;
+    mCrossfaderGain[static_cast<size_t>(clampedDeckIndex(deckIndex))].store(clamped, std::memory_order_relaxed);
 }
 
 // --- Story 2.19: per-deck 3-band EQ ---
@@ -338,21 +358,31 @@ void OboeEngine::setDeckEqCoefficients(int32_t deckIndex, const float *coefficie
     // Fixed order (mirrors OboeEngineJni.cpp's nativeSetDeckEqCoefficients contract exactly):
     // [0..4] = bass b0,b1,b2,a1,a2; [5..9] = mid; [10..14] = treble. Relaxed stores - no gate
     // needed, identity is always a safe default (see this class's own KDoc on the member fields).
-    mEqBassB0[deck].store(coefficients15[0], std::memory_order_relaxed);
-    mEqBassB1[deck].store(coefficients15[1], std::memory_order_relaxed);
-    mEqBassB2[deck].store(coefficients15[2], std::memory_order_relaxed);
-    mEqBassA1[deck].store(coefficients15[3], std::memory_order_relaxed);
-    mEqBassA2[deck].store(coefficients15[4], std::memory_order_relaxed);
-    mEqMidB0[deck].store(coefficients15[5], std::memory_order_relaxed);
-    mEqMidB1[deck].store(coefficients15[6], std::memory_order_relaxed);
-    mEqMidB2[deck].store(coefficients15[7], std::memory_order_relaxed);
-    mEqMidA1[deck].store(coefficients15[8], std::memory_order_relaxed);
-    mEqMidA2[deck].store(coefficients15[9], std::memory_order_relaxed);
-    mEqTrebleB0[deck].store(coefficients15[10], std::memory_order_relaxed);
-    mEqTrebleB1[deck].store(coefficients15[11], std::memory_order_relaxed);
-    mEqTrebleB2[deck].store(coefficients15[12], std::memory_order_relaxed);
-    mEqTrebleA1[deck].store(coefficients15[13], std::memory_order_relaxed);
-    mEqTrebleA2[deck].store(coefficients15[14], std::memory_order_relaxed);
+    // Review patch (Story 2.19, ECH-1): every coefficient is sanitized at THIS crossing - a
+    // non-finite value (NaN/Inf from a rogue publish) would poison that band's y1/y2 IIR history
+    // permanently (only a track load clears it) AND slip through both sink clamps, which are
+    // NaN-transparent. Per-slot identity fallback keeps b0 = 1, everything else 0 (the exact
+    // pass-through constant), same fail-closed discipline Story 2.18's review applied to
+    // master/crossfader at their setters.
+    float sanitized[15];
+    for (int32_t i = 0; i < 15; ++i) {
+        sanitized[i] = std::isfinite(coefficients15[i]) ? coefficients15[i] : (i % 5 == 0 ? 1.0f : 0.0f);
+    }
+    mEqBassB0[deck].store(sanitized[0], std::memory_order_relaxed);
+    mEqBassB1[deck].store(sanitized[1], std::memory_order_relaxed);
+    mEqBassB2[deck].store(sanitized[2], std::memory_order_relaxed);
+    mEqBassA1[deck].store(sanitized[3], std::memory_order_relaxed);
+    mEqBassA2[deck].store(sanitized[4], std::memory_order_relaxed);
+    mEqMidB0[deck].store(sanitized[5], std::memory_order_relaxed);
+    mEqMidB1[deck].store(sanitized[6], std::memory_order_relaxed);
+    mEqMidB2[deck].store(sanitized[7], std::memory_order_relaxed);
+    mEqMidA1[deck].store(sanitized[8], std::memory_order_relaxed);
+    mEqMidA2[deck].store(sanitized[9], std::memory_order_relaxed);
+    mEqTrebleB0[deck].store(sanitized[10], std::memory_order_relaxed);
+    mEqTrebleB1[deck].store(sanitized[11], std::memory_order_relaxed);
+    mEqTrebleB2[deck].store(sanitized[12], std::memory_order_relaxed);
+    mEqTrebleA1[deck].store(sanitized[13], std::memory_order_relaxed);
+    mEqTrebleA2[deck].store(sanitized[14], std::memory_order_relaxed);
 }
 
 float OboeEngine::applyBiquad(BiquadState &state, float b0, float b1, float b2, float a1, float a2, float input) {
@@ -368,6 +398,13 @@ float OboeEngine::applyBiquad(BiquadState &state, float b0, float b1, float b2, 
 
 void OboeEngine::resetDeckEq(int32_t deckIndex) {
     const size_t deck = static_cast<size_t>(clampedDeckIndex(deckIndex));
+    // Review patch (Story 2.19, BH-1): these are PLAIN (non-atomic) struct zero-writes from the
+    // control thread, so this is NOT covered by the "filter history is render-thread-only" rule -
+    // it shares the same accepted one-callback TOCTOU as resetDeckStretcher() below (the ECH-1
+    // render guard additionally re-zeroes any poison mid-callback). The writes are word-sized and
+    // the callback reads at most one callback behind the current publish; documented here so no
+    // future reader mistakes this file's "never touched by the control thread" comment for a
+    // promise these fields make.
     mEqBassState[deck] = {};
     mEqMidState[deck] = {};
     mEqTrebleState[deck] = {};
@@ -467,7 +504,11 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
         // paused deck feeds silence WITHOUT draining (resume continues exactly where it left
         // off, Task 3 review semantics). The first sounding deck reads into the pre-zeroed
         // `stereo`; any subsequent sounding deck reads into `scratch` and sums. Two decks can
-        // legitimately sum past +/-1.0, so the mix is clamped to the valid range at the sum.
+        // legitimately sum past +/-1.0; the mix is clamped to the valid range AFTER the master
+        // stage (Review patch, Story 2.18 - the pinned chain is "summed across decks, x
+        // masterVolume, then clamp"; clamping the raw sum BEFORE the master multiply would
+        // double-clip hot two-deck material at the default equal-power center and make Android
+        // audibly quieter than desktop).
         bool anySounding = false;
         bool anyPartialRead = false;
         std::fill(stereo, stereo + static_cast<size_t>(framesThisCallback) * kChannels, 0.0f);
@@ -518,13 +559,37 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
                 const float trebleB2 = mEqTrebleB2[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
                 const float trebleA1 = mEqTrebleA1[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
                 const float trebleA2 = mEqTrebleA2[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                // Review patch (Story 2.19, ECH-1): render-side re-guard, defense-in-depth on the
+                // setter's sanitization above (mirrors Story 2.18's setter AND render guards for
+                // master/crossfader). One bool, once per deck per callback - NOT per sample. If any
+                // loaded coefficient were somehow non-finite, fail the whole cascade closed to
+                // identity for this callback AND reset each band's filter memory, so no NaN can
+                // ever multiply into y1/y2 and outlive a track load.
+                const bool eqCoefficientsFinite =
+                        std::isfinite(bassB0) && std::isfinite(bassB1) && std::isfinite(bassB2) &&
+                        std::isfinite(bassA1) && std::isfinite(bassA2) &&
+                        std::isfinite(midB0) && std::isfinite(midB1) && std::isfinite(midB2) &&
+                        std::isfinite(midA1) && std::isfinite(midA2) &&
+                        std::isfinite(trebleB0) && std::isfinite(trebleB1) && std::isfinite(trebleB2) &&
+                        std::isfinite(trebleA1) && std::isfinite(trebleA2);
                 for (int32_t i = 0; i < outFrames; ++i) {
                     for (int32_t ch = 0; ch < kChannels; ++ch) {
                         float &sample = target[static_cast<size_t>(i) * kChannels + static_cast<size_t>(ch)];
-                        sample = applyBiquad(bassState[static_cast<size_t>(ch)], bassB0, bassB1, bassB2, bassA1, bassA2, sample);
-                        sample = applyBiquad(midState[static_cast<size_t>(ch)], midB0, midB1, midB2, midA1, midA2, sample);
-                        sample = applyBiquad(trebleState[static_cast<size_t>(ch)], trebleB0, trebleB1, trebleB2, trebleA1, trebleA2, sample);
+                        if (eqCoefficientsFinite) {
+                            sample = applyBiquad(bassState[static_cast<size_t>(ch)], bassB0, bassB1, bassB2, bassA1, bassA2, sample);
+                            sample = applyBiquad(midState[static_cast<size_t>(ch)], midB0, midB1, midB2, midA1, midA2, sample);
+                            sample = applyBiquad(trebleState[static_cast<size_t>(ch)], trebleB0, trebleB1, trebleB2, trebleA1, trebleA2, sample);
+                        }
+                        // else: identity pass-through for this callback (b0=1, b1/b2/a1/a2=0) -
+                        // sample is left untouched.
                     }
+                }
+                if (!eqCoefficientsFinite) {
+                    // Ditch any poison that might already sit in the filter memory before the next
+                    // finite publish restores real filtering.
+                    mEqBassState[static_cast<size_t>(deck)] = {};
+                    mEqMidState[static_cast<size_t>(deck)] = {};
+                    mEqTrebleState[static_cast<size_t>(deck)] = {};
                 }
             }
 
@@ -595,9 +660,11 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
                 anyPartialRead = true;
             }
             if (target == scratch) {
+                // No clamp here (review patch, Story 2.18): the sum may legitimately exceed
+                // +/-1.0 and is clamped once, AFTER applyMasterVolume, so both engines follow the
+                // same "sum -> x master -> clamp" chain (§4.3 pinned order).
                 for (size_t i = 0; i < static_cast<size_t>(framesThisCallback) * kChannels; ++i) {
-                    const float summed = stereo[i] + scratch[i];
-                    stereo[i] = summed > 1.0f ? 1.0f : (summed < -1.0f ? -1.0f : summed);
+                    stereo[i] += scratch[i];
                 }
             }
         }
@@ -626,6 +693,14 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
     // Story 2.18: master volume is the last stage before the sink, applied uniformly to BOTH the
     // decoded-track mix and the test-tone fallback path above.
     applyMasterVolume(stereo, framesThisCallback, mMasterVolume.load(std::memory_order_relaxed));
+    // Review patch (Story 2.18): the +/-1.0 clamp moved here, AFTER the master multiply — the
+    // pinned §4.3 order ("summed across decks, x masterVolume, then clamp") and the exact chain
+    // DesktopAudioEngine.kt uses (multiply then .coerceIn(-1f,1f)). Clamping before master made
+    // Android double-clip hot two-deck material at the default equal-power center, audibly quieter
+    // than desktop on the app's default state (NFR-1 parity).
+    for (size_t i = 0; i < static_cast<size_t>(framesThisCallback) * kChannels; ++i) {
+        stereo[i] = stereo[i] > 1.0f ? 1.0f : (stereo[i] < -1.0f ? -1.0f : stereo[i]);
+    }
     writeToSink(out, stereo, framesThisCallback, channels, hasData);
     if (framesThisCallback < numFrames) {
         // Defensive tail-fill if Oboe ever requests more than our fixed

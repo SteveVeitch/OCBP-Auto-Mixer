@@ -20,11 +20,10 @@ data class RenderSnapshot(
     /** Story 3.2: the committed bar-boundary schedule; defaults to [MixSchedule.NONE] (no deck scheduled). */
     val schedule: MixSchedule = MixSchedule.NONE,
     /**
-     * Story 3.4, Task 3: each deck's committed gain envelope ([GainRamp], evaluated against that
-     * deck's own audible position — AD-21's per-deck transition-envelope node). Absent entry =
-     * identity (`1f`). This is the FIRST mixer parameter beyond schedules/test-tone to cross this
-     * channel because the real-time path genuinely consumes it; master volume, the crossfader
-     * (Story 2.18), and EQ (Story 2.19, see [eqCoefficients]) all followed the same pattern.
+     * Story 3.4 (AD-16): each deck's committed playback tempo — a time-stretch factor the render
+     * side feeds to its SoundTouch stretch path (`1f` = no stretch, the identity; values below 1
+     * slow the deck down, above 1 speed it up). Absent entry = identity (`1f`), the same "absent
+     * = identity" convention as every other per-deck map here. Consumed per-deck (not a global).
      */
     val tempos: Map<DeckId, Float> = emptyMap(),
     /**

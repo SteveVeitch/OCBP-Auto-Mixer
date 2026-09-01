@@ -82,8 +82,11 @@ object TransitionPlanner {
         // Story 3.8: generate enough candidates to reach the coda (not just MIN_LEAD_BARS +
         // mixWindowBars + 1 as before) so the LATEST viable boundary can actually be found, capped
         // defensively at MAX_CANDIDATE_BARS.
-        val remainingBars = (playingRemainingAudibleFrames / barFrames).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        val candidateCount = (remainingBars + mixWindowBars + 4).coerceIn(MIN_LEAD_BARS + 1, MAX_CANDIDATE_BARS)
+        // Long arithmetic throughout: remainingBars can legally reach Int.MAX_VALUE-scale, where
+        // `+ mixWindowBars` in Int would wrap negative and coerceIn collapse the range to 2 - the
+        // exact opposite of this cap's fail-closed intent (review patch, Story 3.8).
+        val remainingBars = (playingRemainingAudibleFrames / barFrames).coerceAtMost(Int.MAX_VALUE.toLong())
+        val candidateCount = (remainingBars + mixWindowBars + 4L).coerceIn(MIN_LEAD_BARS + 1L, MAX_CANDIDATE_BARS.toLong()).toInt()
 
         val candidates = BarPhaseMath.nextBarBoundaries(
             playingGrid, playingTempo, fromFrameInclusive = playingAudibleNow,

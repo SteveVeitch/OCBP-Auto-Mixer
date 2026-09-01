@@ -1,5 +1,6 @@
 package com.ocbpautomixer.audio
 
+import com.ocbpautomixer.core.audio.BiquadCoefficients
 import com.ocbpautomixer.core.audio.BiquadState
 import com.ocbpautomixer.core.audio.DeckEqCoefficients
 import com.ocbpautomixer.core.audio.DeckSchedule
@@ -745,21 +746,63 @@ class DesktopAudioEngineTest {
         val out = FloatArray(2)
         assertTrue(engine.mixDeckChunk(out, 1))
 
-        // Deck 2 contributed no EQ entry - isolate it by re-running with ONLY deck 2 engaged and
-        // identical input, and confirm its own contribution alone is untouched (0.3f).
-        val engineDeck2Only = DesktopAudioEngine()
-        engineDeck2Only.useDecodedTrackSource(DeckId.DECK_2)
-        pushStereo(engineDeck2Only, DeckId.DECK_2, 0.3f, 0.3f)
-        val outDeck2Only = FloatArray(2)
-        assertTrue(engineDeck2Only.mixDeckChunk(outDeck2Only, 1))
-        assertEquals(listOf(0.3f, 0.3f), outDeck2Only.toList(), "deck 2 alone, no EQ published for it, is unfiltered")
+        // Review patch (Story 2.19, BH-2): measure deck 1's EQ'd contribution ALONE in an
+        // isolation engine (same 0.5f input, same boosted coefficients, fresh filter memory),
+        // then assert the combined mix is that contribution + deck 2's CONSTANT 0.3f,
+        // component-wise. The old `out[0] != 0.5f + 0.3f` assert passed whenever deck 1 changed
+        // at all, and could NOT distinguish a deck 2 leak from a deck 1 change.
+        val engineDeck1Only = DesktopAudioEngine()
+        engineDeck1Only.useDecodedTrackSource(DeckId.DECK_1)
+        pushStereo(engineDeck1Only, DeckId.DECK_1, 0.5f, 0.5f)
+        engineDeck1Only.publish(RenderSnapshot(eqCoefficients = mapOf(DeckId.DECK_1 to boostedBass)))
+        val deck1Eqd = FloatArray(2)
+        assertTrue(engineDeck1Only.mixDeckChunk(deck1Eqd, 1))
 
-        // The combined mix must equal deck 1's (EQ'd, unknown exact value) contribution plus
-        // deck 2's ALWAYS-unfiltered 0.3f - i.e. deck 1's filtering never leaked onto deck 2.
-        // A boosted bass shelf pushes a mid-amplitude sample away from its input value; assert the
-        // combined output differs from the "both flat" case by something attributable to deck 1
-        // only (deck 2's own component, backed out, is exactly 0.3f either way).
-        assertTrue(out[0] != 0.5f + 0.3f, "deck 1's boosted bass EQ must have changed deck 1's contribution")
+        assertTrue(deck1Eqd[0] != 0.5f && deck1Eqd[1] != 0.5f, "sanity: the +12dB bass shelf must actually move deck 1's 0.5f input")
+        assertEquals(
+            listOf(deck1Eqd[0] + 0.3f, deck1Eqd[1] + 0.3f),
+            out.toList(),
+            "deck 2's in-mix contribution must be BIT-EXACTLY 0.3f - any EQ leak or boost into deck 2 would break this component sum",
+        )
+    }
+
+    @Test
+    fun `a non-finite band coefficient fails closed to identity EQ - never poisons the filter - Story 2-19 ECH-1`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushStereo(engine, DeckId.DECK_1, 0.5f, -0.5f)
+        // A rogue publish with a NaN'd bass band (the RenderSnapshot path the Android instrumented
+        // test exercises, mirrored here device-free). coerceIn-style clamps are NaN-transparent and
+        // the sink clamp passes NaN through, so without the applyEqBand guard this NaN b0 would
+        // multiply into y1/y2 and poison the whole deck until the next track load.
+        val poisonedBass = BiquadCoefficients(Float.NaN, Float.NaN, Float.NaN, Float.NaN, Float.NaN)
+        engine.publish(
+            RenderSnapshot(
+                eqCoefficients = mapOf(
+                    DeckId.DECK_1 to DeckEqCoefficients(
+                        bass = poisonedBass,
+                        mid = BiquadCoefficients.IDENTITY,
+                        treble = BiquadCoefficients.IDENTITY,
+                    ),
+                ),
+            ),
+        )
+
+        val out = FloatArray(2)
+        assertTrue(engine.mixDeckChunk(out, 1))
+
+        assertEquals(
+            listOf(0.5f, -0.5f),
+            out.toList(),
+            "a non-finite band must fail closed to that band's identity - output must equal input, not NaN",
+        )
+
+        // And the filter memory must survive the poisoned chunk cleanly (identity never writes
+        // NaN), so the deck stays usable on the next chunk.
+        pushStereo(engine, DeckId.DECK_1, 0.5f, -0.5f)
+        val out2 = FloatArray(2)
+        assertTrue(engine.mixDeckChunk(out2, 1))
+        assertEquals(listOf(0.5f, -0.5f), out2.toList())
     }
 
     @Test
