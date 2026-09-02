@@ -3,6 +3,7 @@ package com.ocbpautomixer.app
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
@@ -32,10 +33,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 fun main() = application {
+    // Story 2.22 (AC-1/AC-2/AC-3/AC-6): window opens at the ocbp_fold AVD's unfolded inner-screen
+    // proportions (852dp × 883dp, derived from hw.lcd 2076×2152 @ 390dpi); hoisted into a named
+    // val so onViewStateChanged (below) can resize the window imperatively per view state.
+    val windowState = rememberWindowState(width = 852.dp, height = 883.dp)
     Window(
         onCloseRequest = ::exitApplication,
         title = "OCBP Auto Mixer",
-        state = rememberWindowState(width = 900.dp, height = 600.dp),
+        state = windowState,
     ) {
         val database = remember { AppDatabase(DesktopDatabaseDriverFactory().createDriver()) }
         val repository = remember {
@@ -144,6 +149,14 @@ fun main() = application {
             grantVerifier = remember { DesktopLibraryGrantVerifier() },
             libraryScanner = scanner,
             mixerController = mixerController,
+            // Story 2.22 (AC-2/AC-3/AC-4/AC-6): imperative, instant resize to the AVD's per-state
+            // proportions — unfolded 852×883dp, folded (cover screen, landscape per FR-2.1) 970×443dp.
+            onViewStateChanged = { viewState ->
+                windowState.size = when (viewState) {
+                    MixerViewState.UNFOLDED -> DpSize(852.dp, 883.dp)
+                    MixerViewState.FOLDED -> DpSize(970.dp, 443.dp)
+                }
+            },
         )
     }
 }

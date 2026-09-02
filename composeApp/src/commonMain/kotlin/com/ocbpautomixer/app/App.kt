@@ -89,6 +89,7 @@ fun App(
     grantVerifier: LibraryGrantVerifier,
     libraryScanner: LibraryScanner,
     mixerController: MixerController,
+    onViewStateChanged: ((MixerViewState) -> Unit)? = null,
 ) {
     // The rendered list is kept paired with the filter it was queried for, so a chip tap can never
     // show rows for the previous filter (review P1/P2). `reloadTick` forces a fresh query after an
@@ -137,6 +138,11 @@ fun App(
     var screen by remember { mutableStateOf(AppScreen.MIXER) }
     var userSelectedViewState by remember { mutableStateOf(MixerViewState.UNFOLDED) }
     val viewState = rememberMixerViewState(userSelectedViewState)
+    // Story 2.22 (AC-5): surface the resolved view state to the composition root so the desktop
+    // main.kt can resize the OS window to match the Fold7 AVD per state (Android passes null).
+    LaunchedEffect(viewState) {
+        onViewStateChanged?.invoke(viewState)
+    }
     LaunchedEffect(Unit) {
         // review, code review 2026-08-15: restores the pre-Story-2.5 user-visible feedback for an
         // audio-engine start failure (previously `message = "Could not start the audio engine."`
