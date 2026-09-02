@@ -106,6 +106,14 @@ development_status:
   # Fresh cache-free :sharedCore:jvmTest + :platformAudio:desktopTest + :platformAudio:assembleDebug
   # (native CMake recompiled, both ABIs green). Closed to done.
   2-19-real-eq-dsp: done
+  # Sprint Change Proposal 2026-09-01 (sprint-change-proposal-2026-09-01.md): project-owner
+  # review against the originally agreed mockups found layout drift, a missing SYNC BPM
+  # readout, duplicated per-deck transport, an unbuilt Load/Jog concentric-circle control, a
+  # desktop/Android window-size mismatch, and no user-facing half-tempo BPM correction.
+  2-20-deck-layout-mockup-fidelity-sync-bpm-unified-transport: review
+  2-21-tap-to-move-master-volume-eq-crossfader: review
+  2-22-desktop-window-sizing-parity: ready-for-dev
+  2-23-bpm-analysis-range-selector: ready-for-dev
 
   epic-3: in-progress
   3-1-harmonic-bpm-picker: done
@@ -128,6 +136,11 @@ development_status:
   # test, exact cap-boundary assert, midpoint-stronger runway test, indentation fix), 1 decision
   # deferred (accepted for MVP), 1 defer filed. Fresh cache-free jvmTest green. Closed to done.
   3-8-transition-pacing-and-track-runtime: done
+  # Sprint Change Proposal 2026-09-01 (sprint-change-proposal-2026-09-01.md): mix-window bar
+  # options widened per project-owner review against the mockups (16/32/64, default 16,
+  # replacing 4/8/16 default 8) - resolves the PRD's own flagged-open "mix-window fine-tuning"
+  # item now that a real session has run.
+  3-9-mix-window-bar-range-widened: ready-for-dev
   epic-3-retrospective: optional
 
   epic-4: in-progress
@@ -217,3 +230,13 @@ action_items:
     owner: "Amelia (Dev) / Winston (Arch)"
     status: open
     note: "Discovered 2026-08-28 during genuine on-device verification (uiautomator-driven on the ocbp_fold AVD; Win32-automation-driven on Windows desktop) of Story 3.5's corrected scope. Filed as new backlog story 3-8-transition-pacing-and-track-runtime rather than fixed inline — needs a design decision (e.g. only re-arming the next mix cycle once the currently-playing track's own remaining runway drops below some threshold, vs. TransitionPlanner picking a later boundary by default) that should go through Winston (Architect) before implementation, since it touches AD-20's frame-scheduling contract and Story 3.2/3.4's already-shipped, tested TransitionPlanner. User confirmed (2026-08-28): proceed by filing this separately rather than expanding Story 3.5's scope to fix it now."
+  - epic: 2
+    action: "Progress-bar tap-to-move (seek) was requested alongside Master Volume/EQ/Crossfader tap-to-move but explicitly descoped by the project owner after investigation found no seek infrastructure exists in either audio engine today (MixerController.kt:412: \"decode-seek infrastructure does not exist\") — a materially larger lift than the other three (real Android MediaExtractor/desktop decode-ring repositioning, not just a UI gesture)."
+    owner: "Winston (Arch) / Amelia (Dev)"
+    status: open
+    note: "Discovered 2026-09-01 during sprint-change-proposal-2026-09-01.md's investigation. File as its own future story when prioritized; the progress line stays read-only in Stories 2-20/2-21."
+  - epic: 4
+    action: "Story 4.4 (cross-target parity gate) is done and signed off against the pre-2026-09-01 transport/window-size/mix-window/gesture behavior. Stories 2-20/2-21/2-22/3-9 all change user-visible, cross-target-relevant surfaces 4.4 already tested (unified transport active-deck resolution, tap-to-move, window dimensions, mix-window bar options)."
+    owner: "Murat (Test) / Amelia (Dev)"
+    status: open
+    note: "Filed 2026-09-01 via sprint-change-proposal-2026-09-01.md. Partially re-verify parity on these specific surfaces on both targets once 2-20/2-21/2-22/3-9 ship — a follow-up spot-check, not a full re-run of 4.4 itself."

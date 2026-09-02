@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -57,6 +58,14 @@ import kotlinx.coroutines.launch
 private const val JOG_TAP_DELTA = 0.01f
 private const val JOG_HOLD_INITIAL_DELAY_MS = 300L
 private const val JOG_HOLD_REPEAT_INTERVAL_MS = 120L
+
+/**
+ * Movement threshold below which a press-and-release counts as tap-to-set rather than a drag.
+ * A fixed, project-owned value (not the platform's own ViewConfiguration.touchSlop) so the
+ * tap/drag boundary is identical on Android and Windows (NFR-1) rather than drifting with
+ * platform/density defaults.
+ */
+private val TAP_TO_SET_TOUCH_SLOP = 8.dp
 
 /**
  * Story 2.8: DESIGN.md's speed-bump token names a literal "−0.1/+0.1" delta, which cannot be a raw
@@ -331,9 +340,18 @@ private fun EqFaderRow(deckLabel: String, state: DeckState, onEqChanged: (EqBand
 
 /**
  * A single vertical EQ band fader (UX-DR7). Bottom = 0f, top = 1f (matches Story 2.6's
- * placeholder fill direction — not inverted). A continuous drag control, not tap-to-set, matching
- * a real DJ EQ fader's feel. Wears the automation glow (UX-DR17/AC-3, `accent-active` halo) only
- * while [automationEngaged] is true — never decorative, always reflects the live flag.
+ * placeholder fill direction — not inverted). Wears the automation glow
+ * (UX-DR17/AC-3, `accent-active` halo) only while [automationEngaged] is true — never decorative,
+ * always reflects the live flag.
+ *
+ * **Story 2.21: dual-gesture contract.** Tap-to-set and relative-delta drag are both now the
+ * deliberate, intentional contract (see `sprint-change-proposal-2026-09-01.md` §4.2) — a tap
+ * under [TAP_TO_SET_TOUCH_SLOP] jumps the value to the tapped absolute position
+ * (`1f - offset.y / heightPx`, bottom-anchored), and a press that passes the slop falls into the
+ * existing relative-delta drag unchanged. This **supersedes** the "continuous drag, not
+ * tap-to-set" language and the Story 2.7 tap-to-jump-bug-fix history documented below as a
+ * conscious product-direction change; the drag path here only engages after the slop is exceeded,
+ * so it never re-snaps to the raw touch-down point (the bug Story 2.7's review found and fixed).
  */
 @Composable
 private fun EqFader(
@@ -365,14 +383,46 @@ private fun EqFader(
             )
             .background(UiColors.ControlTrack, UiShapes.Full)
             .pointerInput(Unit) {
-                var dragBaseValue = currentValue.value
-                detectDragGestures(
-                    onDragStart = { dragBaseValue = currentValue.value },
-                ) { change, dragAmount ->
-                    change.consume()
-                    if (heightPx > 0) {
-                        dragBaseValue = (dragBaseValue - dragAmount.y / heightPx).coerceIn(0f, 1f)
-                        onValueChange(dragBaseValue)
+                val touchSlopPx = TAP_TO_SET_TOUCH_SLOP.toPx()
+                while (true) {
+                    awaitPointerEventScope {
+                        val down = awaitFirstDown()
+                        val pointerId = down.id
+                        var lastPosition = down.position
+                        var totalYDelta = 0f
+                        var dragBaseValue = currentValue.value
+                        var dragging = false
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == pointerId } ?: break
+                            if (change.pressed) {
+                                val deltaY = change.position.y - lastPosition.y
+                                lastPosition = change.position
+                                if (!dragging) {
+                                    totalYDelta += deltaY
+                                    if (kotlin.math.abs(totalYDelta) > touchSlopPx) {
+                                        dragging = true
+                                        dragBaseValue = currentValue.value
+                                    } else {
+                                        continue
+                                    }
+                                }
+                                change.consume()
+                                if (heightPx > 0) {
+                                    dragBaseValue = (dragBaseValue - deltaY / heightPx).coerceIn(0f, 1f)
+                                    onValueChange(dragBaseValue)
+                                }
+                            } else {
+                                // The pointer is up or the gesture was cancelled. A cancelled
+                                // release arrives with its change consumed (same shape
+                                // `detectTapGestures`'s waitForUpOrCancellation checks) — never
+                                // interpret a cancellation as a tap-to-set.
+                                if (!dragging && !change.isConsumed && heightPx > 0) {
+                                    val tapped = (1f - change.position.y / heightPx).coerceIn(0f, 1f)
+                                    onValueChange(tapped)
+                                }
+                                break
+                            }
+                        }
                     }
                 }
             }

@@ -61,6 +61,11 @@ kotlin {
         val desktopTest by getting {
             dependencies {
                 implementation(kotlin("test"))
+                // Story 2.21 (AC-9): gesture tests for tap-to-set on the master volume fader, EQ
+                // faders and crossfader need a Compose UI-test harness — real pointer events, not
+                // pure-menu math. runComposeUiTest drives down/up/perfInput against the desktop
+                // Skiko renderer. Test-only; production code adds no new dependency (AC-3).
+                implementation(compose.desktop.uiTestJUnit4)
             }
         }
         // Story 4.2: instrumented tests running on ART via connectedDebugAndroidTest, mirroring
