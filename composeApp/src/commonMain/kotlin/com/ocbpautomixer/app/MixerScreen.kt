@@ -2,6 +2,7 @@ package com.ocbpautomixer.app
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.Surface
 import androidx.compose.material.Text
@@ -24,13 +26,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.ocbpautomixer.app.ui.UiColors
 import com.ocbpautomixer.app.ui.UiShapes
 import com.ocbpautomixer.app.ui.UiSpacing
 import com.ocbpautomixer.app.ui.UiType
+import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.core.Command
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.DeckState
@@ -62,11 +67,20 @@ private const val SwipeUpRevealThresholdPx = -120f
 private const val SwipeUpOriginBottomFraction = 0.85f
 
 /**
- * The unfolded two-deck / folded single-deck screen (Story 2.6/2.7/2.9/2.10, AC-1..AC-5, AD-19).
- * Both decks are fully live (Story 2.10, AC-1): Deck 1 and Deck 2 each have real callbacks —
- * [onLoadDeck1]/[onPlayPauseDeck1]/[onStopDeck1]/[onEqChangedDeck1]/... and their Deck 2 mirrors
- * — routing to `MixerController` for their own `DeckId`. [onSkipDeck1]/[onSkipDeck2] are
- * honestly-documented no-ops (Story 3.6 owns real skip, same scope decision as Story 2.9 AC-4).
+ * The unfolded two-deck / folded single-deck screen (Story 2.6/2.7/2.9/2.10, AC-1..AC-5, AD-19;
+ * Story 2.20: one shared Play/Pause/Stop/Skip cluster replaces the old per-deck duplicated
+ * transport). Both decks are fully live (Story 2.10, AC-1): Deck 1 and Deck 2 each have real
+ * callbacks — [onLoadDeck1]/[onEqChangedDeck1]/... and their Deck 2 mirrors — routing to
+ * `MixerController` for their own `DeckId`. [onSharedPlayPause]/[onSharedStop] act on whichever
+ * deck [MixerState.resolveSharedTransportDeck] resolves (unfolded only — a `null`
+ * `sharedTransportState` means the shared control is a genuine no-op, AC-6); the folded view's own
+ * transport always targets Deck 1 directly via [onPlayPauseDeck1]/[onStopDeck1] (no ambiguity
+ * there — folded only ever shows one deck). [onSkip] is the single shared Skip callback for BOTH
+ * view states — `MixerController.onSkip()` was already deck-agnostic (Story 3.6), so this is a
+ * pure simplification, not a behavior change. Story 2.20 review (deck-switch affordance):
+ * [sharedTransportTargetDeckId] reflects `MixerState.transportTargetDeckId` (null on desktop/docs
+ * when unresolved — and deliberately NOT passed to the folded view), and
+ * [onSelectTransportDeck1]/[onSelectTransportDeck2] aim the shared transport at the tapped deck.
  *
  * Flat tonal layering only (AC-4, UX-DR5) — no `Modifier.shadow`/Material `elevation` anywhere
  * here.
@@ -78,18 +92,17 @@ fun MixerScreen(
     onViewStateSelect: (MixerViewState) -> Unit,
     deck1: DeckState,
     deck2: DeckState,
+    sharedTransportTargetDeckId: DeckId?,
+    onSelectTransportDeck1: () -> Unit,
+    onSelectTransportDeck2: () -> Unit,
     onLoadDeck1: () -> Unit,
     onPlayPauseDeck1: () -> Unit,
     onStopDeck1: () -> Unit,
-    onSkipDeck1: () -> Unit,
     onEqChangedDeck1: (EqBand, Float) -> Unit,
     onTempoChangedDeck1: (Float) -> Unit,
     onSpeedBumpDeck1: (Float) -> Unit,
     onJogNudgeDeck1: (Float) -> Unit,
     onLoadDeck2: () -> Unit,
-    onPlayPauseDeck2: () -> Unit,
-    onStopDeck2: () -> Unit,
-    onSkipDeck2: () -> Unit,
     onEqChangedDeck2: (EqBand, Float) -> Unit,
     onTempoChangedDeck2: (Float) -> Unit,
     onSpeedBumpDeck2: (Float) -> Unit,
@@ -100,6 +113,10 @@ fun MixerScreen(
     onCrossfaderChanged: (Float) -> Unit,
     mixWindowBars: Int,
     onMixWindowChanged: (Int) -> Unit,
+    sharedTransportState: DeckState?,
+    onSharedPlayPause: () -> Unit,
+    onSharedStop: () -> Unit,
+    onSkip: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // review, code review 2026-08-15 (on-device finding): statusBarsPadding() - MixerScreen is now
@@ -120,10 +137,9 @@ fun MixerScreen(
                         deckId = DeckId.DECK_1,
                         state = deck1,
                         isLive = true,
+                        isTransportTargeted = sharedTransportTargetDeckId == DeckId.DECK_1,
+                        onSelectTransportDeck = onSelectTransportDeck1,
                         onLoad = onLoadDeck1,
-                        onPlayPause = onPlayPauseDeck1,
-                        onStop = onStopDeck1,
-                        onSkip = onSkipDeck1,
                         onEqChanged = onEqChangedDeck1,
                         onTempoChanged = onTempoChangedDeck1,
                         onSpeedBump = onSpeedBumpDeck1,
@@ -134,12 +150,11 @@ fun MixerScreen(
                         deckId = DeckId.DECK_2,
                         state = deck2,
                         // Story 2.10 (AC-1): Deck 2 is now a real live deck — real callbacks, all
-                        // routing to MixerController for DECK_2 (Skip stays a documented no-op).
+                        // routing to MixerController for DECK_2.
                         isLive = true,
+                        isTransportTargeted = sharedTransportTargetDeckId == DeckId.DECK_2,
+                        onSelectTransportDeck = onSelectTransportDeck2,
                         onLoad = onLoadDeck2,
-                        onPlayPause = onPlayPauseDeck2,
-                        onStop = onStopDeck2,
-                        onSkip = onSkipDeck2,
                         onEqChanged = onEqChangedDeck2,
                         onTempoChanged = onTempoChangedDeck2,
                         onSpeedBump = onSpeedBumpDeck2,
@@ -163,6 +178,15 @@ fun MixerScreen(
                     // after the crossfader (DESIGN.md Layout) — they adjust UPCOMING transitions
                     // only (future-only invariant). Folded view deliberately renders none.
                     MixWindowButtons(selectedBars = mixWindowBars, onSelect = onMixWindowChanged)
+                    // Story 2.20 (AC-4): the one shared transport cluster, declared AFTER
+                    // MixWindowButtons so the accessibility focus order literally ends "...->
+                    // crossfader -> transport" (UX-DR23) — do not reorder ahead of it.
+                    SharedTransportRow(
+                        state = sharedTransportState,
+                        onPlayPause = onSharedPlayPause,
+                        onStop = onSharedStop,
+                        onSkip = onSkip,
+                    )
                 }
             }
 
@@ -215,20 +239,32 @@ fun MixerScreen(
                             }
                         },
                 ) {
-                    DeckColumn(
-                        deckId = DeckId.DECK_1,
-                        state = deck1,
-                        isLive = true,
-                        onLoad = {},
-                        onPlayPause = onPlayPauseDeck1,
-                        onStop = onStopDeck1,
-                        onSkip = onSkipDeck1,
-                        onEqChanged = onEqChangedDeck1,
-                        onTempoChanged = onTempoChangedDeck1,
-                        onSpeedBump = onSpeedBumpDeck1,
-                        onJogNudge = onJogNudgeDeck1,
+                    Column(
                         modifier = Modifier.fillMaxSize().padding(UiSpacing.S4),
-                    )
+                        verticalArrangement = Arrangement.spacedBy(UiSpacing.S4),
+                    ) {
+                        DeckColumn(
+                            deckId = DeckId.DECK_1,
+                            state = deck1,
+                            isLive = true,
+                            onLoad = {},
+                            onEqChanged = onEqChangedDeck1,
+                            onTempoChanged = onTempoChangedDeck1,
+                            onSpeedBump = onSpeedBumpDeck1,
+                            onJogNudge = onJogNudgeDeck1,
+                            modifier = Modifier.weight(1f),
+                        )
+                        // Story 2.20 (AC-4): folded's transport ALWAYS targets Deck 1 directly
+                        // (never through the shared active-deck resolution, AC-5) — folded only
+                        // ever shows Deck 1, so there is no ambiguity to resolve.
+                        SharedTransportRow(
+                            state = deck1,
+                            onPlayPause = onPlayPauseDeck1,
+                            onStop = onStopDeck1,
+                            onSkip = onSkip,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     if (crossfaderRevealed) {
                         Crossfader(
                             value = crossfader,
@@ -314,5 +350,78 @@ private fun MixWindowChip(label: String, selected: Boolean, onClick: () -> Unit)
             style = UiType.ControlLabel,
             modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
         )
+    }
+}
+
+/**
+ * Story 2.20 (AC-4): the ONE shared Play/Pause/Stop/Skip cluster — replaces the old per-deck
+ * duplicated `TransportRow`. Mockup left-to-right order is Play/Pause, Skip, Stop (NOT the old
+ * per-deck row's Play/Pause, Stop, Skip order — following the mockup here is this story's whole
+ * point). [state] is the resolved active deck's [DeckState] (unfolded: whatever
+ * `MixerState.resolveSharedTransportDeck()` picks; folded: always Deck 1) — a `null` [state]
+ * (AC-6's genuine cold-boot no-op case) renders the idle "Play" look without crashing.
+ */
+@Composable
+private fun SharedTransportRow(
+    state: DeckState?,
+    onPlayPause: () -> Unit,
+    onStop: () -> Unit,
+    onSkip: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val playing = state?.transportState == DeckTransportState.PLAYING
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(UiSpacing.S3, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TransportButton(
+            label = if (playing) "Pause" else "Play",
+            engaged = playing,
+            contentDescription = if (playing) "Pause" else "Play",
+            onClick = onPlayPause,
+        )
+        TransportButton(label = "Skip", engaged = false, contentDescription = "Skip", onClick = onSkip)
+        TransportButton(label = "Stop", engaged = false, contentDescription = "Stop", onClick = onStop)
+    }
+}
+
+/**
+ * UX-DR16: the real transport button (Story 2.9, AC-4; relocated here from `DeckColumn.kt` in
+ * Story 2.20 since transport is no longer per-deck) — "≥48dp round button; surface-raised idle,
+ * accent-brand engaged." A single 48dp circular `Box` (the visual circle IS the touch target here
+ * — unlike `SpeedBumpButton`'s smaller-visual-inside-larger-target technique, a ≥48dp circle
+ * satisfies AC-4's literal size requirement directly, so no inner/outer split is needed). Uses
+ * `detectTapGestures` (not `Modifier.clickable`) purely to stay consistent with `DeckColumn.kt`'s
+ * other custom-gesture controls; a transport tap has no press-and-hold semantics to handle, so no
+ * `tryAwaitRelease`-based hold-state is needed here. `elevation`/shadow is never applied anywhere
+ * in this codebase's components (AC's flat-tonal-layering rule) — a plain `Modifier.background`
+ * shape needs none.
+ *
+ * `Skip`'s call sites route through `MixerController.onSkip()` (deck-agnostic since Story 3.6) —
+ * this composable itself is agnostic to that; it renders correctly regardless of what `onClick`
+ * does.
+ */
+@Composable
+private fun TransportButton(
+    label: String,
+    engaged: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .background(if (engaged) UiColors.AccentBrand else UiColors.SurfaceRaised, UiShapes.Full)
+            .semantics {
+                role = Role.Button
+                this.contentDescription = contentDescription
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { onClick() })
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = UiColors.InkPrimary, style = UiType.ControlLabel)
     }
 }

@@ -11,8 +11,8 @@ import com.ocbpautomixer.core.audio.DeckTransportState
  * 2.7-2.9 each add their own variants when they add the real controls that emit them.
  */
 sealed interface Command {
-    /** Track finished loading and is about to play — sets the deck's now-playing identity, clears any prior status message. */
-    data class DeckTrackLoaded(val deckId: DeckId, val trackId: Long, val title: String) : Command
+    /** Track finished loading and is about to play — sets the deck's now-playing identity, clears any prior status message. [artist] (Story 2.20, AC-1) feeds the deck's NowPlaying block; trailing default-valued so no existing call site needs updating unless it has a real artist to pass. */
+    data class DeckTrackLoaded(val deckId: DeckId, val trackId: Long, val title: String, val artist: String? = null) : Command
 
     /** The deck is (now) playing — transport-state-only transition. */
     data class DeckPlaying(val deckId: DeckId) : Command
@@ -156,6 +156,16 @@ sealed interface Command {
 
     /** Mirrors [TempoAutomationResumed]/[EqAutomationResumed] for `ControlId.PHASE` — sets the flag back to `true` without touching `jogPhaseOffset`. */
     data class PhaseAutomationResumed(val deckId: DeckId) : Command
+
+    /**
+     * Story 2.20 review (deck-switch affordance): aims the shared Play/Pause/Stop transport
+     * control at [deckId] — dispatched when the user taps a deck's header/now-playing card in the
+     * unfolded view. Sets [MixerState.transportTargetDeckId], a user-explicit override of the
+     * automatic [MixerState.resolveSharedTransportDeck] resolution, so a loaded-but-idle deck
+     * becomes reachable from the shared transport even while the other deck is PLAYING. Cleared by
+     * [MixerReducer] when that deck is stopped or hits natural end-of-stream.
+     */
+    data class SelectTransportDeck(val deckId: DeckId) : Command
 
     /**
      * Sets [MixerState.crossfader] (Story 2.9, AD-21/AC-1/AC-2). The second global (deck-less)

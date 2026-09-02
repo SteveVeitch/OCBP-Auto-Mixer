@@ -19,6 +19,8 @@ data class DeckState(
     val transportState: DeckTransportState = DeckTransportState.STOPPED,
     val nowPlayingTrackId: Long? = null,
     val nowPlayingTitle: String? = null,
+    /** Story 2.20 (AC-1): the loaded track's artist, for the deck's NowPlaying block. Same three-writer lifecycle as [nowPlayingTitle] (write on [Command.DeckTrackLoaded], clear on [Command.DeckStopped] and end-of-stream [Command.DeckTransportSynced]). */
+    val nowPlayingArtist: String? = null,
     val statusMessage: String = "",
     val eq: EqState = EqState(),
     val volume: Float = 1.0f,

@@ -38,6 +38,7 @@ import com.ocbpautomixer.app.ui.UiType
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.EqBand
 import com.ocbpautomixer.core.core.MixerController
+import com.ocbpautomixer.core.core.resolveSharedTransportDeck
 import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.IngestResult
 import com.ocbpautomixer.core.metadata.LibraryConfigStore
@@ -159,7 +160,7 @@ fun App(
         // (MixerController.onTrackTap's own first check) and must not yank the user out of the
         // Library screen while they're just toggling playback mid-browse.
         val isNewLoad = targetState.nowPlayingTrackId != track.id
-        mixerController.onTrackTap(loadTargetDeck, track.id, track.title, source)
+        mixerController.onTrackTap(loadTargetDeck, track.id, track.title, source, track.artist)
         if (isNewLoad) {
             // Story 2.6 (EXPERIENCE.md IA: "Library browser reached from Mixer -> load Deck 1/2"):
             // return to the deck the user just loaded.
@@ -352,16 +353,25 @@ fun App(
                     // Story 2.6 (AD-19): Mixer is the default/root screen — checked first so every
                     // other branch below (unchanged from Story 1.x/2.x) only ever evaluates while
                     // screen == AppScreen.LIBRARY.
-                    screen == AppScreen.MIXER -> MixerScreen(
+                    screen == AppScreen.MIXER -> {
+                        // Story 2.20 (AC-5): resolves which deck the shared Play/Pause/Stop
+                        // control acts on (unfolded only - the folded branch inside MixerScreen
+                        // itself always targets Deck 1 directly, never this resolution).
+                        val sharedTransportDeckId = mixerState.resolveSharedTransportDeck()
+                        MixerScreen(
                         viewState = viewState,
                         viewStateSelectable = MixerViewStateSelectable,
                         onViewStateSelect = { userSelectedViewState = it },
                         deck1 = deck1State,
                         deck2 = deck2State,
-                        // Story 2.10 (AC-1): the Load button records WHICH deck asked for the load,
-                        // then navigates to the Library screen; onTrackTap dispatches the picked
-                        // track to that deck. Guarded on tracksLoaded as before (code review
-                        // 2026-08-15: never navigate to a blank, unreachable Library screen).
+                        // Story 2.20 review (deck-switch affordance): the tapped deck's header aims
+                        // the shared transport at that deck via MixerState.transportTargetDeckId
+                        // (memoized per deck id; DeckId is a stable enum so equality is fine). The
+                        // same deck's header shows the target state through its own true-state flag
+                        // (isTransportTargeted), keeping the target selection a pure projection.
+                        sharedTransportTargetDeckId = mixerState.transportTargetDeckId,
+                        onSelectTransportDeck1 = { mixerController.onSelectTransportDeck(DeckId.DECK_1) },
+                        onSelectTransportDeck2 = { mixerController.onSelectTransportDeck(DeckId.DECK_2) },
                         onLoadDeck1 = {
                             if (tracksLoaded) {
                                 loadTargetDeck = DeckId.DECK_1
@@ -374,27 +384,14 @@ fun App(
                                 screen = AppScreen.LIBRARY
                             }
                         },
-                        // Story 2.10 (per-deck routing decision): each column's transport targets
-                        // its OWN deck — never loadTargetDeck (that would make Deck 1's Play/Stop
-                        // toggle Deck 2 after a Deck-2 load). The shared onPlayPause/onStopDeck
-                        // helpers were removed in favor of these explicit per-deck lambdas.
+                        // Story 2.20: Deck 1's own direct Play/Stop wiring survives — still needed
+                        // by MixerScreen's folded branch, which always targets Deck 1 directly.
                         onPlayPauseDeck1 = { mixerController.onPlayPause(DeckId.DECK_1) },
                         onStopDeck1 = { mixerController.onStop(DeckId.DECK_1) },
-                        // Story 3.5 Task 6 correction (2026-08-28): Story 3.6 landed onSkip()
-                        // (skip the engine's current pick, re-pick at the next bar boundary) as
-                        // the real, tested "advance-now" behavior the 2026-08-09 no-op note below
-                        // was waiting on. onSkip() itself determines which deck is playing — it
-                        // takes no deckId — so both deck columns' Skip buttons wire to the exact
-                        // same call (EXPERIENCE.md:62 scopes Skip to "Mixer + AA", both surfaces).
-                        onSkipDeck1 = mixerController::onSkip,
                         onEqChangedDeck1 = { band, value -> mixerController.onEqChanged(DeckId.DECK_1, band, value) },
                         onTempoChangedDeck1 = { value -> mixerController.onTempoChanged(DeckId.DECK_1, value) },
                         onSpeedBumpDeck1 = { delta -> mixerController.onSpeedBump(DeckId.DECK_1, delta) },
                         onJogNudgeDeck1 = { delta -> mixerController.onJogNudge(DeckId.DECK_1, delta) },
-                        onPlayPauseDeck2 = { mixerController.onPlayPause(DeckId.DECK_2) },
-                        onStopDeck2 = { mixerController.onStop(DeckId.DECK_2) },
-                        // Same real onSkip() wiring as Deck 1 — see the note above.
-                        onSkipDeck2 = mixerController::onSkip,
                         onEqChangedDeck2 = { band, value -> mixerController.onEqChanged(DeckId.DECK_2, band, value) },
                         onTempoChangedDeck2 = { value -> mixerController.onTempoChanged(DeckId.DECK_2, value) },
                         onSpeedBumpDeck2 = { delta -> mixerController.onSpeedBump(DeckId.DECK_2, delta) },
@@ -406,7 +403,16 @@ fun App(
                         // Story 3.4 Task 7: fade-length chips — pure projection + command dispatch.
                         mixWindowBars = mixerState.mixWindowBars,
                         onMixWindowChanged = mixerController::onMixWindowChanged,
-                    )
+                        // Story 2.20 (AC-4/AC-5): the one shared transport cluster (unfolded) — a
+                        // null sharedTransportDeckId is a genuine no-op (AC-6), never an undefined
+                        // dispatch. Skip is the single shared callback for BOTH view states -
+                        // onSkip() was already deck-agnostic since Story 3.6.
+                        sharedTransportState = sharedTransportDeckId?.let { mixerState.decks[it] },
+                        onSharedPlayPause = { sharedTransportDeckId?.let { mixerController.onPlayPause(it) } },
+                        onSharedStop = { sharedTransportDeckId?.let { mixerController.onStop(it) } },
+                        onSkip = mixerController::onSkip,
+                        )
+                    }
 
                     !tracksLoaded -> Unit
 

@@ -229,6 +229,91 @@ class MixerReducerTest {
     }
 
     @Test
+    fun `DeckTrackLoaded's artist argument populates nowPlayingArtist, cleared by DeckStopped and end-of-stream`() {
+        // Story 2.20 (AC-1): nowPlayingArtist follows the exact same three-writer lifecycle as
+        // nowPlayingTitle (write on load, clear on stop, clear on end-of-stream).
+        val loaded = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, 1L, "Track A", artist = "Artist A"))
+        assertEquals("Artist A", loaded.decks.getValue(DeckId.DECK_1).nowPlayingArtist)
+
+        val stopped = MixerReducer.reduce(loaded, Command.DeckStopped(DeckId.DECK_1))
+        assertEquals(null, stopped.decks.getValue(DeckId.DECK_1).nowPlayingArtist, "DeckStopped must clear nowPlayingArtist")
+
+        val playingAgain = MixerReducer.reduce(loaded, Command.DeckPlaying(DeckId.DECK_1))
+        val eos = MixerReducer.reduce(
+            playingAgain,
+            Command.DeckTransportSynced(DeckId.DECK_1, DeckTransportState.STOPPED, lastError = null, isAtEndOfStream = true),
+        )
+        assertEquals(null, eos.decks.getValue(DeckId.DECK_1).nowPlayingArtist, "end-of-stream must clear nowPlayingArtist")
+    }
+
+    @Test
+    fun `DeckTrackLoaded with no artist argument leaves nowPlayingArtist null`() {
+        val loaded = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, 1L, "Track A"))
+        assertEquals(null, loaded.decks.getValue(DeckId.DECK_1).nowPlayingArtist)
+    }
+
+    @Test
+    fun `DeckPlaying and DeckTrackLoaded set lastActiveDeckId to that command's own deckId`() {
+        // Story 2.20 (AC-5): the two commands the shared-transport fallback resolution depends on.
+        val loaded = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_2, 1L, "T"))
+        assertEquals(DeckId.DECK_2, loaded.lastActiveDeckId, "DeckTrackLoaded sets lastActiveDeckId")
+
+        val playing = MixerReducer.reduce(loaded, Command.DeckPlaying(DeckId.DECK_1))
+        assertEquals(DeckId.DECK_1, playing.lastActiveDeckId, "DeckPlaying overwrites lastActiveDeckId to its own deckId")
+    }
+
+    @Test
+    fun `a deck command other than DeckPlaying or DeckTrackLoaded leaves lastActiveDeckId untouched`() {
+        val loaded = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, 1L, "T"))
+        assertEquals(DeckId.DECK_1, loaded.lastActiveDeckId, "precondition")
+
+        val eqChanged = MixerReducer.reduce(loaded, Command.DeckEqChanged(DeckId.DECK_2, EqBand.BASS, 0.9f, isUserInitiated = true))
+        assertEquals(DeckId.DECK_1, eqChanged.lastActiveDeckId, "an unrelated deck command must not touch lastActiveDeckId")
+    }
+
+    @Test
+    fun `SelectTransportDeck sets transportTargetDeckId without touching any deck`() {
+        val state = MixerState()
+        val selected = MixerReducer.reduce(state, Command.SelectTransportDeck(DeckId.DECK_2))
+        assertEquals(DeckId.DECK_2, selected.transportTargetDeckId)
+        assertEquals(DeckState(id = DeckId.DECK_1), selected.decks.getValue(DeckId.DECK_1), "SelectTransportDeck is state-level only")
+        assertEquals(DeckState(id = DeckId.DECK_2), selected.decks.getValue(DeckId.DECK_2), "SelectTransportDeck is state-level only")
+    }
+
+    @Test
+    fun `SelectTransportDeck retargets an existing override`() {
+        val selected = MixerReducer.reduce(MixerState(), Command.SelectTransportDeck(DeckId.DECK_2))
+        val retargeted = MixerReducer.reduce(selected, Command.SelectTransportDeck(DeckId.DECK_1))
+        assertEquals(DeckId.DECK_1, retargeted.transportTargetDeckId, "the second selection overwrites the first")
+    }
+
+    @Test
+    fun `DeckStopped clears a transportTargetDeckId pointing at that deck`() {
+        val state = MixerReducer.reduce(MixerState(), Command.SelectTransportDeck(DeckId.DECK_1))
+        val stopped = MixerReducer.reduce(state, Command.DeckStopped(DeckId.DECK_1))
+        assertEquals(null, stopped.transportTargetDeckId, "a stopped deck must not keep a stale override")
+
+        val otherStopped = MixerReducer.reduce(state, Command.DeckStopped(DeckId.DECK_2))
+        assertEquals(DeckId.DECK_1, otherStopped.transportTargetDeckId, "stopping the OTHER deck must not clear the target")
+    }
+
+    @Test
+    fun `DeckTransportSynced at end-of-stream clears a transportTargetDeckId pointing at that deck`() {
+        val state = MixerReducer.reduce(MixerState(), Command.SelectTransportDeck(DeckId.DECK_1))
+        val eos = MixerReducer.reduce(
+            state,
+            Command.DeckTransportSynced(DeckId.DECK_1, DeckTransportState.STOPPED, lastError = null, isAtEndOfStream = true),
+        )
+        assertEquals(null, eos.transportTargetDeckId, "natural end-of-stream must clear the override like DeckStopped")
+
+        val midPlay = MixerReducer.reduce(
+            state,
+            Command.DeckTransportSynced(DeckId.DECK_1, DeckTransportState.PLAYING, lastError = null, isAtEndOfStream = false),
+        )
+        assertEquals(DeckId.DECK_1, midPlay.transportTargetDeckId, "a non-EOS sync must leave the override in place")
+    }
+
+    @Test
     fun `commands for one deck never affect the other deck`() {
         val state = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, 1L, "Deck 1 track"))
         assertEquals(DeckState(id = DeckId.DECK_2), state.decks.getValue(DeckId.DECK_2))

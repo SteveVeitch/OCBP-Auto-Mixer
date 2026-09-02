@@ -481,7 +481,7 @@ class MixerController(
                     return@launch
                 }
                 audioEnginePort.useDecodedTrackSource(deckId)
-                store.dispatch(Command.DeckTrackLoaded(deckId, track.id, track.title))
+                store.dispatch(Command.DeckTrackLoaded(deckId, track.id, track.title, track.artist))
                 // Re-apply the persisted ratio (values are already TEMPO_MIN/MAX-coerced on
                 // save; re-coercion is a no-op). DeckTempoChanged with a lock-engaged deck
                 // restores both the value and the automation flag the load just cleared.
@@ -565,9 +565,12 @@ class MixerController(
     /**
      * Ports `App.kt#onTrackTap`'s exact pre-Story-2.5 logic (Story 2.3/2.4's already-hardened
      * ANR-safety, clear-before-load, and analysis-cancellation-on-switch fixes, faithfully
-     * preserved) onto the command pipeline.
+     * preserved) onto the command pipeline. [artist] (Story 2.20, AC-1) is a new, trailing,
+     * default-valued parameter — deliberately placed AFTER [source] (not between [title] and
+     * [source]) so every existing 4-positional-arg call site in this codebase's test suite keeps
+     * compiling unchanged.
      */
-    fun onTrackTap(deckId: DeckId, trackId: Long, title: String, source: AudioSource) {
+    fun onTrackTap(deckId: DeckId, trackId: Long, title: String, source: AudioSource, artist: String? = null) {
         val deck = decks[deckId] ?: return
         val current = store.state.value.decks[deckId]
         if (current?.nowPlayingTrackId == trackId) {
@@ -617,7 +620,7 @@ class MixerController(
                 return@launch
             }
             audioEnginePort.useDecodedTrackSource(deckId)
-            store.dispatch(Command.DeckTrackLoaded(deckId, trackId, title))
+            store.dispatch(Command.DeckTrackLoaded(deckId, trackId, title, artist))
             store.dispatch(Command.DeckPlaying(deckId))
             // Story 3.2: the new track's identity is now live - publish immediately so a
             // previously-committed schedule for this deck is revoked while analysis is still
@@ -716,7 +719,16 @@ class MixerController(
         } else {
             audioEnginePort.setDecodedSourcePaused(deckId, false)
             deck.play()
-            store.dispatch(Command.DeckPlaying(deckId))
+            // Story 2.20 (AC-6): deck.play() is a safe no-op when nothing is loaded (decoder ==
+            // null) — only project PLAYING onto MixerState when it actually happened, so the new,
+            // unconditionally-visible shared transport row can never show a deck as "playing"
+            // while nothing plays. Every current onPlayPause-exercising test calls onTrackTap
+            // (loading a real track) first, so deck.play() always succeeds there — zero behavior
+            // change on any tested path; this guard only changes the previously-unreachable
+            // "nothing loaded" case.
+            if (deck.transportState == DeckTransportState.PLAYING) {
+                store.dispatch(Command.DeckPlaying(deckId))
+            }
         }
         // Story 3.5 (FR-4.1/AC-3): if both decks are now not-playing and auto-DJ is engaged,
         // disengage it. The dispatch above is synchronous, so the state is already updated.
@@ -854,6 +866,18 @@ class MixerController(
     }
 
     /**
+     * Story 2.20 review (deck-switch affordance): aim the shared Play/Pause/Stop transport at
+     * [deckId] — dispatched when the user taps that deck's header/now-playing card in the
+     * unfolded view. Pure state projection through the store; overrides the automatic
+     * [MixerState.resolveSharedTransportDeck] resolution until the deck is stopped/emptied or the
+     * user selects the other deck. No audio engine interaction — the target affects only which
+     * deck the transport command acts on next time the user touches Play/Stop.
+     */
+    fun onSelectTransportDeck(deckId: DeckId) {
+        store.dispatch(Command.SelectTransportDeck(deckId))
+    }
+
+    /**
      * Story 3.5 (FR-4.1, AD-2/AD-4): sets or clears [MixerState.autoDjEngaged]. The UI dispatches
      * `engaged = true` when the user starts a set (the initial mix cycle), and `engaged = false`
      * when the user explicitly stops/pauses both decks. NOT toggled by individual play/pause,
@@ -914,7 +938,7 @@ class MixerController(
             val libraryRepository = libraryRepository ?: return
             val track = libraryRepository.getById(forceTrackId) ?: return
             val source = audioSourceFor(track.uri)
-            onTrackTap(deckId, track.id, track.title, source)
+            onTrackTap(deckId, track.id, track.title, source, track.artist)
         }
     }
 
@@ -1069,7 +1093,7 @@ class MixerController(
         cancelTempoResumeJobs(freedDeckId)
         cancelPhaseResumeJobs(freedDeckId)
         store.dispatch(Command.DeckMessage(freedDeckId, ""))
-        store.dispatch(Command.DeckTrackLoaded(freedDeckId, outcome.track.id, outcome.track.title))
+        store.dispatch(Command.DeckTrackLoaded(freedDeckId, outcome.track.id, outcome.track.title, outcome.track.artist))
         val analysis = runCatching { analysisRepository.loadAnalysis(outcome.track.id) }.getOrNull()
         store.dispatch(
             Command.DeckAnalysisResolved(

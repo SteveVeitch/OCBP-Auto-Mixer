@@ -353,7 +353,15 @@ class MixerControllerTest {
 
     @Test
     fun `play-pause toggling round-trips through MixerState`() {
-        val (controller, _, _) = newController()
+        // Story 2.20 review fix: the default accept-everything sink lets the whole fake track
+        // play out at CPU speed to end-of-stream in milliseconds - by the time this test's SECOND
+        // onPlayPause (resume) call runs, the deck's decoder could already be null (natural EOF),
+        // making deck.play() a no-op and (correctly, per the new AC-6 guard) not dispatch
+        // DeckPlaying - a pre-existing test fragility the old unconditional-dispatch bug had been
+        // masking. Same backpressure fix already established elsewhere in this file (see the
+        // detection-lane test's identical comment): a small totalFrames + a sink backpressured at
+        // half of it keeps the deck genuinely, deterministically PLAYING for this test's duration.
+        val (controller, _, _) = newController(totalFrames = 200_000, sinkCapacityFrames = 100_000)
         controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
         waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
 
@@ -362,6 +370,20 @@ class MixerControllerTest {
 
         controller.onPlayPause(DeckId.DECK_1)
         assertEquals(DeckTransportState.PLAYING, controller.state.value.decks.getValue(DeckId.DECK_1).transportState)
+    }
+
+    @Test
+    fun `onPlayPause on a deck with nothing loaded is a safe no-op (Story 2_20 AC-6)`() {
+        // The new shared transport row is unconditionally visible (unlike the old per-deck
+        // TransportRow, which only rendered once a track was loaded), so "Play tapped with
+        // nothing loaded" becomes reachable for the first time. deck.play() is already a safe
+        // no-op when nothing is loaded (decoder == null) - this proves MixerController.onPlayPause
+        // never projects a misleading PLAYING transportState onto MixerState in that case.
+        val (controller, _, _) = newController()
+
+        controller.onPlayPause(DeckId.DECK_1)
+
+        assertEquals(DeckTransportState.STOPPED, controller.state.value.decks.getValue(DeckId.DECK_1).transportState)
     }
 
     @Test
@@ -807,6 +829,19 @@ class MixerControllerTest {
         controller.onMixWindowChanged(16)
 
         assertEquals(16, controller.state.value.mixWindowBars)
+        assertEquals(DeckState(id = DeckId.DECK_1), controller.state.value.decks.getValue(DeckId.DECK_1))
+        assertEquals(DeckState(id = DeckId.DECK_2), controller.state.value.decks.getValue(DeckId.DECK_2))
+    }
+
+    @Test
+    fun `onSelectTransportDeck sets MixerState-transportTargetDeckId through the store with no deck side effect`() {
+        // Story 2.20 review (deck-switch affordance): pure state projection - the override field
+        // is set, and no deck's own state changes.
+        val (controller, _, _) = newController()
+
+        controller.onSelectTransportDeck(DeckId.DECK_2)
+
+        assertEquals(DeckId.DECK_2, controller.state.value.transportTargetDeckId)
         assertEquals(DeckState(id = DeckId.DECK_1), controller.state.value.decks.getValue(DeckId.DECK_1))
         assertEquals(DeckState(id = DeckId.DECK_2), controller.state.value.decks.getValue(DeckId.DECK_2))
     }

@@ -43,12 +43,20 @@ object MixerReducer {
         if (command is Command.SessionRestored) {
             return command.mixerState
         }
+        // Story 2.20 review (deck-switch affordance): aims the shared transport at [deckId] —
+        // touches only the state-level override field, never any individual deck, so it is handled
+        // before the deckId guard like the other global commands.
+        if (command is Command.SelectTransportDeck) {
+            return state.copy(transportTargetDeckId = command.deckId)
+        }
         val deckId = command.deckIdOrNull() ?: return state
         val deck = state.decks[deckId] ?: return state
         val updatedDeck = when (command) {
             is Command.DeckTrackLoaded -> deck.copy(
                 nowPlayingTrackId = command.trackId,
                 nowPlayingTitle = command.title,
+                // Story 2.20 (AC-1): same write-on-load lifecycle as nowPlayingTitle.
+                nowPlayingArtist = command.artist,
                 statusMessage = "",
                 // Story 2.11 (Prep B): a fresh track starts analysis-less — a previous track's
                 // resolved BPM/grid must never leak onto the newly-loaded one.
@@ -80,6 +88,8 @@ object MixerReducer {
                 transportState = DeckTransportState.STOPPED,
                 nowPlayingTrackId = null,
                 nowPlayingTitle = null,
+                // Story 2.20 (AC-1): same clear-on-stop lifecycle as nowPlayingTitle.
+                nowPlayingArtist = null,
                 statusMessage = "",
                 bpm = null,
                 beatGrid = null,
@@ -103,6 +113,8 @@ object MixerReducer {
                     next = next.copy(
                         nowPlayingTrackId = null,
                         nowPlayingTitle = null,
+                        // Story 2.20 (AC-1): same clear-on-EOS lifecycle as nowPlayingTitle.
+                        nowPlayingArtist = null,
                         // Story 2.11 (Prep B): natural end-of-stream also clears the resolved
                         // BPM/grid — the deck no longer carries any track.
                         bpm = null,
@@ -184,7 +196,30 @@ object MixerReducer {
 
             is Command.SessionRestored -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
         }
-        return state.copy(decks = state.decks + (deckId to updatedDeck))
+        // Story 2.20 (AC-5): lastActiveDeckId carries forward unchanged for every command except
+        // DeckPlaying/DeckTrackLoaded, which set it to that command's own deckId - the two events
+        // that make a deck "the one most recently made active" for the shared transport's
+        // fallback resolution branch. Story 2.20 review (deck-switch affordance): the
+        // transportTargetDeckId override is cleared when its deck is stopped or hits natural
+        // end-of-stream, so a stale override can never re-assert itself on a later reload.
+        val updatedState = state.copy(decks = state.decks + (deckId to updatedDeck))
+        return when (command) {
+            is Command.DeckPlaying, is Command.DeckTrackLoaded -> updatedState.copy(lastActiveDeckId = deckId)
+            is Command.DeckStopped -> {
+                if (state.transportTargetDeckId == deckId) updatedState.copy(transportTargetDeckId = null) else updatedState
+            }
+            is Command.DeckTransportSynced -> {
+                // Natural end-of-stream empties the deck too, and on the Deck side it surfaces
+                // through THIS command (transportState STOPPED) rather than always via
+                // DeckStopped - so EOS must clear the override as well.
+                if (command.isAtEndOfStream && state.transportTargetDeckId == deckId) {
+                    updatedState.copy(transportTargetDeckId = null)
+                } else {
+                    updatedState
+                }
+            }
+            else -> updatedState
+        }
     }
 
     private fun Command.deckIdOrNull(): DeckId? = when (this) {
@@ -203,6 +238,7 @@ object MixerReducer {
         is Command.TempoAutomationResumed -> deckId
         is Command.DeckJogNudged -> deckId
         is Command.PhaseAutomationResumed -> deckId
+        is Command.SelectTransportDeck -> deckId
         is Command.CrossfaderChanged -> null
         is Command.MixWindowChanged -> null
         is Command.AutoDjEngagedChanged -> null
