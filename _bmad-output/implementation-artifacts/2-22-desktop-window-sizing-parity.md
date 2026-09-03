@@ -4,7 +4,7 @@ baseline_commit: 48ea50e35995686001f11f51a9544038bb354cff
 
 # Story 2.22: Desktop window sizing matches the ocbp_fold AVD per view-state
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -138,12 +138,192 @@ expose the view-state toggle to `main.kt`... a small, additive, back-compatible 
     window is noticeably taller than the old 600dp-tall window (approximating 852×883dp at the OS's
     current display scaling). Click the "Folded" chip and visually confirm the window snaps to a
     wide/short landscape shape (approximating 970×443dp); click "Unfolded" and confirm it returns to
-    the tall shape.
+    the tall shape. **Second-pass review clarification (2026-09-03):** what was actually performed
+    was an OS-level dimensional proof (`GetWindowRect` measurement, exact px match at each state,
+    both directions) — the human "visually confirm... looks right" eyeball check this subtask's own
+    text describes was NOT performed (no image input this session); see Subtask 3.4's own honest
+    disclosure and the Debug Log for the full distinction.
   - [x] Subtask 3.4: Record in the Dev Agent Record, explicitly, that this is a genuine human
     visual/manual check — no JVM unit test can assert "the on-screen window looks right." If the
     implementing session has no way to visually observe the rendered window (e.g. headless), disclose
     that plainly rather than fabricating a visual-confirmation result — mirrors Story 2.18's and Story
     2.19's honest AC-7 (human-ear listening pass) disclosure discipline.
+
+### Review Findings
+
+Code review run 2026-09-03 against `git diff ce8f2c6~1 ce8f2c6` (commit `ce8f2c6`, "Story 2.22
+close-out," diffed against its immediate parent `9433381` — a clean, isolated diff of exactly
+what this story changed). Three parallel layers (Blind Hunter, Edge Case Hunter, Acceptance
+Auditor). Triaged to 1 decision-needed + 5 patch + 3 defer + 9 dismissed.
+
+**`decision`**
+
+- [x] [Review][Decision] **Toggling the view state always force-resizes the window, discarding any
+  manual resize the user made in between — is this the intended behavior?**
+  [composeApp/src/desktopMain/kotlin/com/ocbpautomixer/app/main.kt:35-43,157-162] — confirmed: the
+  `Window(...)` here has no `resizable = false` and no min/max size constraint, so the OS window
+  stays fully user-resizable at all times; nothing tracks whether the current `windowState.size`
+  is still the last value *this story's own callback* applied, so the very next toggle
+  unconditionally overwrites whatever size the user last dragged it to, with no way to opt out.
+  Related, lower-severity edge case (bundled here since a decision here affects it too): only
+  `.size` is reassigned, never `.position` — the window's anchor point does not recenter/reset
+  across a resize, so many repeated Folded↔Unfolded toggles could in principle walk the window
+  toward (or past) a screen edge over a long session. **Options presented to the user:** (1) accept
+  as intentional — this is a testing/parity tool, and "the toggle always snaps back to the exact
+  AVD-matching dimensions" is arguably the whole point, not a bug; a user who manually resizes for
+  an unrelated reason (e.g. to peek at something) should expect the next toggle to restore parity;
+  (2) track the last auto-applied size and skip the forced resize if the user has since manually
+  changed it, preserving their override until they toggle again with intent; (3) make the window
+  non-resizable (`resizable = false`) so it can never drift from the AVD-matching dimensions at
+  all, at the cost of removing the user's ability to freely resize for unrelated reasons.
+  **Resolved: accepted as intentional (user decision 2026-09-03)** — this is a testing/parity tool;
+  always snapping back to the exact AVD-matching dimensions on every toggle is the deliberate,
+  desired behavior, not a bug. A brief code comment was added at the resize callback to make this
+  explicit for future readers, so it reads as a deliberate choice rather than an oversight.
+
+**`patch`**
+
+- [x] [Review][Patch] **The target dimensions (852×883dp / 970×443dp) are each written out as
+  literal `.dp` pairs in two separate places, with no single source of truth**
+  [composeApp/src/desktopMain/kotlin/com/ocbpautomixer/app/main.kt:39
+  (`rememberWindowState(width = 852.dp, height = 883.dp)`), :159-160 (the `when` block's own
+  `DpSize(852.dp, 883.dp)` / `DpSize(970.dp, 443.dp)`)] — found by the Blind Hunter. The Dev Notes
+  explicitly anticipate the `ocbp_fold` AVD profile being recomputed later; nothing stops that
+  recompute from being applied to one copy and forgotten in the other (the initial-size copy and
+  the resize-map copy would then silently disagree on cold launch's own "already at the right
+  size" invariant). **Fix:** hoist both `DpSize` values into two named top-level constants (e.g.
+  `UNFOLDED_WINDOW_SIZE`/`FOLDED_WINDOW_SIZE`) and reference them from both the initial
+  `rememberWindowState(...)` call and the resize `when` block. **Resolved: applied** — added
+  `UNFOLDED_WINDOW_SIZE`/`FOLDED_WINDOW_SIZE` top-level `DpSize` constants in `main.kt`; both the
+  initial `rememberWindowState(...)` call and the (now-extracted) `windowSizeFor` mapping reference
+  them exclusively — zero remaining inline `852.dp`/`883.dp`/`970.dp`/`443.dp` literals.
+
+- [x] [Review][Patch] **The deterministic `MixerViewState -> DpSize` mapping has zero automated
+  regression coverage despite being trivially, fully testable with no Compose harness at all**
+  [composeApp/src/desktopMain/kotlin/com/ocbpautomixer/app/main.kt:157-162] — found by the Blind
+  Hunter. The Dev Notes' "no test is possible" argument is only half true: it's correct that
+  `WindowState.size`'s *actual rendered OS effect* can't be asserted from a JVM test, but the pure
+  `viewState -> target DpSize` mapping itself has no such limitation — it's a plain function of an
+  enum input, exactly the kind of logic this project already unit-tests elsewhere with zero
+  Compose harness (e.g. `DeckColumnSyncReadoutTest.kt`'s `syncBpmText`). As shipped, this diff's
+  only non-trivial logic (the `when` block itself, including the Folded case's portrait→landscape
+  dimension swap) has 0% test coverage. **Fix:** extract the mapping into a small, named, pure
+  function (e.g. `internal fun windowSizeFor(viewState: MixerViewState): DpSize`) in `main.kt`, use
+  it from the `onViewStateChanged` callback, and add a plain unit test asserting both branches
+  (`UNFOLDED -> DpSize(852.dp, 883.dp)`, `FOLDED -> DpSize(970.dp, 443.dp)`) — no `createComposeRule`
+  needed, matching the "pure function, plain test" pattern already established in this codebase.
+  **Resolved: applied** — extracted `internal fun windowSizeFor(viewState: MixerViewState): DpSize`
+  in `main.kt`; new `MainWindowSizeTest.kt` covers both branches, including the Folded
+  portrait→landscape swap — `:composeApp:desktopTest` green (2/2).
+
+- [x] [Review][Patch] **A view-state toggle while the window is maximized or fullscreen silently
+  fails to resize, contradicting AC-4's "instant resize" claim, with no guard anywhere**
+  [composeApp/src/desktopMain/kotlin/com/ocbpautomixer/app/main.kt:157-162] — found independently
+  by both the Blind Hunter and the Edge Case Hunter. `windowState.size = ...` has no visible effect
+  while `windowState.placement` is `Maximized`/`Fullscreen`; the resize only becomes visible once
+  the user manually restores the window to `Floating`, at which point it "pops" to whatever the
+  *last* toggle set, not necessarily the current one — a confusing, silent AC-4 violation in that
+  state with zero test/caveat anywhere. **Fix:** guard the assignment —
+  `if (windowState.placement == WindowPlacement.Floating) windowState.size = target` — so a
+  maximized/fullscreen window is left alone rather than silently no-op'd (or optionally restored to
+  `Floating` first, if that's the preferred UX, but the simple guard is the minimal, unambiguous
+  fix). **Resolved: applied** — `onViewStateChanged` now guards on
+  `windowState.placement == WindowPlacement.Floating` before assigning `.size` (new
+  `androidx.compose.ui.window.WindowPlacement` import).
+
+- [x] [Review][Patch] **Every `LaunchedEffect(viewState)` firing — including the very first,
+  cold-launch invocation — unconditionally reassigns `windowState.size`, even when the target is
+  already identical to the current size** [composeApp/src/desktopMain/kotlin/com/ocbpautomixer/app/main.kt:157-162] —
+  found independently by both the Blind Hunter and the Edge Case Hunter. On cold launch,
+  `viewState == UNFOLDED` fires immediately and reassigns `windowState.size` to
+  `DpSize(852.dp, 883.dp)` — the exact value the window was already constructed with one line
+  earlier — a harmless but unguarded no-op mutation on every single app start, and potentially not
+  fully harmless on every platform (the Edge Case Hunter notes some window managers force a resize
+  event/redraw even when the assigned size is unchanged). **Fix:** compare against the current
+  `windowState.size` before assigning — `val target = windowSizeFor(viewState); if (target !=
+  windowState.size) windowState.size = target` (pairs naturally with the previous patch's extracted
+  `windowSizeFor` function). **Resolved: applied** — combined with the previous patch's guard:
+  `onViewStateChanged` now only assigns when both `placement == Floating` AND
+  `windowState.size != target`, eliminating the cold-launch no-op reassignment.
+
+- [x] [Review][Patch] **Task 3 Subtask 3.3's checkbox literally claims a "visually confirm" action
+  that the Dev Agent Record's own Debug Log discloses was never performed**
+  [_bmad-output/implementation-artifacts/2-22-desktop-window-sizing-parity.md, Subtask 3.3] — found
+  independently by both the Blind Hunter and the Acceptance Auditor. Subtask 3.3's own text reads
+  "...**visually confirm** the window is noticeably taller... visually confirm the window snaps to
+  a wide/short landscape shape..." and is checked `[x]`, but the Debug Log states plainly a few
+  lines later: *"this session's model has no image input, so the 'eyeball' layer of Task 3... was
+  NOT visually confirmed."* The narrative disclosure itself is honest and already clearly
+  distinguishes "OS-measured via `GetWindowRect`" (genuinely done) from "human visual confirmation"
+  (not done) — this patch is about the checkbox/task-list surface, which a reader skimming just the
+  Tasks section (not the full Debug Log prose) would read as a clean, fully-visual pass. **Fix:**
+  append a short parenthetical to Subtask 3.3 itself clarifying that only the OS-level dimensional
+  measurement was performed, not a human visual/eyeball check (task checkboxes are an explicitly
+  allowed edit surface per this project's own story-editing conventions).
+
+**`defer`**
+
+- [x] [Review][Defer] **Off-screen/multi-monitor risk when a target `DpSize` exceeds the current
+  display's usable bounds** [composeApp/src/desktopMain/kotlin/com/ocbpautomixer/app/main.kt:157-162] —
+  deferred: AC-7 already discloses this exact class of risk for the Unfolded (883dp-tall) case on
+  a smaller laptop display as a known, accepted, non-blocking caveat — the Edge Case Hunter's
+  finding extends the same underlying risk to the Folded case (970dp-wide) against a narrow or
+  secondary display, which AC-7's own text doesn't explicitly mention. Verifying/fixing this
+  properly needs real multi-monitor or small-display hardware to test against, not available in
+  this review session; the decision above (if "respect the user's manual resize" is chosen) would
+  also partially mitigate this by no longer force-overwriting a size the user has already adjusted
+  to fit their display.
+- [x] [Review][Defer] **Parity was verified at exactly one OS display-scaling factor (100%); most
+  real Windows laptops default to 125-200%** [Dev Agent Record's Debug Log, "measured via Win32
+  GetWindowRect at 100% scaling"] — deferred: found by the Blind Hunter. Compose Desktop's dp→px
+  handling has known rough edges at non-100% scaling factors this session cannot reproduce or
+  verify without a real, differently-scaled display. Related, folded into the same defer: whether
+  `GetWindowRect`'s measurement (used as the "852×883 px exact" proof) represents the whole OS
+  window including title-bar/border chrome, or just the Compose content area, was never
+  independently established — if the former, the actual rendered content area is smaller than the
+  claimed dimensions by the chrome thickness, which would need re-measurement against a
+  chrome-excluding API (e.g. `DwmGetWindowAttribute` with `DWMWA_EXTENDED_FRAME_BOUNDS`) to resolve
+  either way.
+- [x] [Review][Defer] **The Folded target (970×443dp) may not fit its own documented content — a
+  full stacked vertical deck strip (progress line, 3-band EQ, tempo slider, jog cluster, sync
+  indicator) inside only 443dp of height** [composeApp/src/desktopMain/kotlin/com/ocbpautomixer/app/main.kt:160] —
+  deferred: found by the Blind Hunter, and Task 3.4 (the one check capable of catching a bad fit)
+  was itself explicitly not performed this session (no image input). Directly connects to this same
+  story's own Dev Agent Record for the *Unfolded* case, and to Story 2.20's own prior finding of the
+  jog cluster clipping under the old, undersized 600dp-tall window — the Folded case at 443dp tall
+  deserves the same kind of genuine visual verification pass once available, not assumed fine by
+  the dp-derivation math alone (which only proves the OS window's outer size, never the fit of the
+  content rendered inside it).
+
+**Dismissed as noise:** a desktop-only concern (`LaunchedEffect(viewState)`) living in shared
+`commonMain` `App.kt` rather than behind the existing `expect`/`actual` `MixerViewState` seam
+(the nullable-optional-callback pattern is a standard, idiomatic Compose Multiplatform way to
+bridge shared state to a platform-specific composition root — not an architecture smell, and the
+`expect`/`actual` seam is for a fundamentally different concern, live device-posture resolution,
+not one-shot resize notification); the window-size derivation math being restated in a `main.kt`
+comment independently of the story's own Dev Notes (a completed story file is a historical record,
+not a living doc code comments must stay in permanent sync with); AC-6 critiquing its own wording
+as specifying "implementation mechanics, not behavior" (a spec-prose observation, not a code
+defect, and Acceptance Criteria is not an editable section for a review pass); a nullable
+`onViewStateChanged: (...)? = null` parameter instead of a no-op `{}` default (zero functional
+difference, arguably clearer about optionality either way); a claimed "duplicated enum-
+exhaustiveness knowledge" risk between `main.kt`'s and `MixerScreen.kt`'s independent `when`
+blocks over `MixerViewState` (a false positive — `MixerViewState` is a plain `enum class` and
+Kotlin's own compiler already enforces exhaustiveness on both `when` blocks with no `else` arm;
+adding a third view state would force a compile error at both sites independently, exactly the
+coupling the finding worried was missing); AC-7's display-size caveat having no footprint in the
+shipped code itself, only in planning/story prose (confirmed to match this project's own
+established, repeated precedent — Stories 2.18/2.19's identical AC-7 human-ear caveat pattern —
+not an isolated slip); Dev Notes' own stale/miscounted line-number and file-length citations (a
+real but purely cosmetic documentation-drift artifact from Story 2.20 landing in between this
+story's drafting and implementation; Dev Notes is not an editable section for a review pass per
+this project's own story-editing conventions, and the diff itself applies correctly regardless);
+AC-8's own text saying "five" while its own parenthetical lists six arguments (a wording-only spec
+defect; the code itself correctly leaves all six unchanged; Acceptance Criteria is not editable);
+an uncaught-exception risk if `onViewStateChanged` throws inside `LaunchedEffect` (the callback
+body is a single deterministic assignment with no I/O; defensively wrapping just this one
+`LaunchedEffect` in `runCatching` would be inconsistent with every other `LaunchedEffect` in this
+exact file, none of which defensively wrap their bodies either).
 
 ## Dev Notes
 
@@ -370,6 +550,12 @@ expose the view-state toggle to `main.kt`... a small, additive, back-compatible 
   and validated purely by the resulting OS-window measurement — a no-op click on the already-selected
   chip has no effect, so a false positive is impossible. A human w/ eyes is still invited to do a
   30-second visual pass when convenient; the dimensional claim itself is proven.
+- **Second-pass code review regression** (2026-09-03, JAVA_HOME pinned to
+  `C:\Users\steve\AppData\Local\ocbp-tools\jdk-21.0.12+8`, Temurin 21): ran
+  `.\gradlew.bat --rerun-tasks :sharedCore:jvmTest :platformAudio:desktopTest :composeApp:desktopTest`
+  (genuinely fresh, not incremental) — `BUILD SUCCESSFUL`. Exact counts from the JUnit XML reports:
+  `sharedCore:jvmTest` 436/436, `platformAudio:desktopTest` 78/78, `composeApp:desktopTest` 33/33
+  (up from 31 — the new `MainWindowSizeTest`), zero failures anywhere.
 
 ### Completion Notes List
 
@@ -396,11 +582,24 @@ expose the view-state toggle to `main.kt`... a small, additive, back-compatible 
   property and a unit test could only assert the lambda fired, not that the OS rendered the window.
   Runtime proof was instead obtained directly against the OS window manager (see Debug Log
   References).
+- **Second-pass code review complete** (2026-09-03): resolved 1 decision (accepted the always-
+  force-resize behavior as intentional, now documented in-code) and applied all 5 patches — target
+  dimensions hoisted into named constants (no more duplicate literals); the deterministic mapping
+  extracted into `windowSizeFor` with new unit coverage (closing a real 0%-coverage gap); the
+  resize now guards on `WindowPlacement.Floating` and skips redundant no-op reassignments; Task
+  3.3's checkbox clarified to distinguish OS-measured proof from human visual confirmation. 2 new
+  tests. Full regression green (see Debug Log References above). 3 findings deferred to
+  `deferred-work.md`, none blocking.
 
 ### File List
 
 - `composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/App.kt` (MODIFIED)
-- `composeApp/src/desktopMain/kotlin/com/ocbpautomixer/app/main.kt` (MODIFIED)
+- `composeApp/src/desktopMain/kotlin/com/ocbpautomixer/app/main.kt` (MODIFIED — **second-pass
+  review:** added `UNFOLDED_WINDOW_SIZE`/`FOLDED_WINDOW_SIZE` constants + extracted `windowSizeFor`
+  pure function; resize callback now guards on `WindowPlacement.Floating` + a value-equality check;
+  new `WindowPlacement` import)
+- `composeApp/src/desktopTest/kotlin/com/ocbpautomixer/app/MainWindowSizeTest.kt` (NEW — **second-
+  pass review:** 2 tests covering `windowSizeFor`'s both branches)
 
 ## Change Log
 
@@ -411,3 +610,24 @@ expose the view-state toggle to `main.kt`... a small, additive, back-compatible 
   Verified at the OS level on Windows (GetWindowRect): 852×883 → 970×443 → 852×883, plus
   `:composeApp:compileKotlinDesktop` and `:composeApp:desktopTest` green. composeApp-only, zero
   sharedCore/platformAudio changes.
+
+- **2026-09-03** — Code review (Blind Hunter + Edge Case Hunter + Acceptance Auditor, run against
+  `git diff ce8f2c6~1 ce8f2c6` — this story's own isolated close-out commit). Triaged to 1 decision
+  + 5 patch + 3 defer + 9 dismissed. Decision (user chose "accept as intentional"): a view-state
+  toggle always force-resizes the window, discarding any manual resize since — confirmed correct,
+  deliberate behavior for a testing/parity tool, now documented with an explicit code comment. All
+  5 patches applied: the two independent inline `852×883`/`970×443` literal pairs hoisted into
+  named `UNFOLDED_WINDOW_SIZE`/`FOLDED_WINDOW_SIZE` constants; the deterministic
+  `MixerViewState -> DpSize` mapping extracted into a pure `windowSizeFor` function with new
+  `MainWindowSizeTest.kt` coverage (closing a real 0%-test-coverage gap on this diff's only
+  non-trivial logic); the resize now guards on `windowState.placement == WindowPlacement.Floating`
+  (a maximized/fullscreen window is left alone rather than silently AC-4-violating) and skips a
+  redundant no-op reassignment when the target already matches the current size (including on
+  cold launch); Task 3 Subtask 3.3's checkbox clarified to distinguish the OS-measured dimensional
+  proof that was genuinely performed from the human visual/eyeball check that was not. 3 findings
+  deferred to `deferred-work.md` (off-screen/multi-monitor risk extending AC-7's own disclosed
+  caveat to the Folded case; parity verified at only one display-scaling factor plus a
+  chrome-vs-content-area measurement ambiguity; the Folded target's own content fit unverified,
+  connecting to Story 2.20's prior jog-cluster-clipping finding). Full regression green throughout
+  (`:sharedCore:jvmTest` 436/436, `:platformAudio:desktopTest` 78/78, `:composeApp:desktopTest`
+  33/33, fresh via `--rerun-tasks`). Status → done.

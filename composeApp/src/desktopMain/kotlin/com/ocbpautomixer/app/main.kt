@@ -6,6 +6,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.ocbpautomixer.audio.DesktopAudioEngine
@@ -32,11 +33,32 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+// Story 2.22 (AC-1/AC-6): window-size targets per view state, derived from the ocbp_fold AVD's
+// hardware profile (hw.lcd 2076×2152 @ 390dpi for Unfolded; hw.displayRegion.0.1 1080×2364 @
+// 390dpi, landscape-swapped per FR-2.1, for Folded). Named constants (not inline literals) so the
+// initial WindowState size and the resize map below can never silently disagree if this profile is
+// ever recomputed. Story 2.22 second-pass review (patch): previously two independent inline
+// literal pairs.
+private val UNFOLDED_WINDOW_SIZE = DpSize(852.dp, 883.dp)
+private val FOLDED_WINDOW_SIZE = DpSize(970.dp, 443.dp)
+
+/**
+ * Story 2.22 second-pass review (patch): the deterministic view-state → target-size mapping,
+ * extracted into its own pure function so it's unit-testable with zero Compose harness — a
+ * `WindowState`'s actual rendered OS effect can't be asserted from a JVM test, but this mapping
+ * itself has no such limitation (matches this project's own "pure function, plain test" pattern,
+ * e.g. `DeckColumn.kt`'s `syncBpmText`).
+ */
+internal fun windowSizeFor(viewState: MixerViewState): DpSize = when (viewState) {
+    MixerViewState.UNFOLDED -> UNFOLDED_WINDOW_SIZE
+    MixerViewState.FOLDED -> FOLDED_WINDOW_SIZE
+}
+
 fun main() = application {
     // Story 2.22 (AC-1/AC-2/AC-3/AC-6): window opens at the ocbp_fold AVD's unfolded inner-screen
     // proportions (852dp × 883dp, derived from hw.lcd 2076×2152 @ 390dpi); hoisted into a named
     // val so onViewStateChanged (below) can resize the window imperatively per view state.
-    val windowState = rememberWindowState(width = 852.dp, height = 883.dp)
+    val windowState = rememberWindowState(width = UNFOLDED_WINDOW_SIZE.width, height = UNFOLDED_WINDOW_SIZE.height)
     Window(
         onCloseRequest = ::exitApplication,
         title = "OCBP Auto Mixer",
@@ -154,10 +176,19 @@ fun main() = application {
             mixerController = mixerController,
             // Story 2.22 (AC-2/AC-3/AC-4/AC-6): imperative, instant resize to the AVD's per-state
             // proportions — unfolded 852×883dp, folded (cover screen, landscape per FR-2.1) 970×443dp.
+            // Story 2.22 second-pass review (patch): only resizes while the window is `Floating` -
+            // a maximized/fullscreen window is left alone rather than silently no-op'd (there is
+            // nothing visible to instantly resize while maximized, so forcing the assignment would
+            // only "pop" to a stale target whenever the user later un-maximizes) - and only when the
+            // target actually differs from the current size, skipping a redundant no-op reassignment
+            // (e.g. on cold launch, where Unfolded's initial size already matches).
+            // Review decision 2026-09-03: this callback ALWAYS overrides any manual resize the user
+            // made since the last toggle, by design - this is a testing/parity tool, and "the toggle
+            // always snaps back to the exact AVD-matching dimensions" is the feature, not a bug.
             onViewStateChanged = { viewState ->
-                windowState.size = when (viewState) {
-                    MixerViewState.UNFOLDED -> DpSize(852.dp, 883.dp)
-                    MixerViewState.FOLDED -> DpSize(970.dp, 443.dp)
+                val target = windowSizeFor(viewState)
+                if (windowState.placement == WindowPlacement.Floating && windowState.size != target) {
+                    windowState.size = target
                 }
             },
         )
