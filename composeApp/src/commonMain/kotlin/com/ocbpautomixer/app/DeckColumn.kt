@@ -281,12 +281,13 @@ private fun SyncIndicator(deckLabel: String, state: DeckState) {
  * [UiType]'s 3 named roles fit a title-weight text, and `DESIGN.md` names no dedicated
  * now-playing token.
  *
- * Story 2.20 review (orphaned-statusMessage patch): the block is also the deck-column surface for
- * `DeckState.statusMessage` — the transient engine/analysis/pool feedback lines (ANALYZING,
- * ANALYSIS_FAILED, CANNOT_PLAY, POOL_EXHAUSTED, "Next track in N bars.", MIX_CYCLE_*) that lost
- * their only renderer when the old per-deck TransportRow was deleted. Rendered as a `meta` line in
- * `InkSecondary` below the title/artist meta, in BOTH the loaded and the cold-open branches. A
- * no-op when the message is empty, so ordinary playback shows nothing extra.
+ * Story 2.24: the deck-column surface for `DeckState.statusMessage` (the transient
+ * engine/analysis/pool feedback lines: ANALYZING, ANALYSIS_FAILED, CANNOT_PLAY, POOL_EXHAUSTED,
+ * MIX_CYCLE_*, lastError). In the LOADED branch the status is relocated onto the "{artist} · {bpm} bpm"
+ * meta line, appended with " - " (the persistent "Next track in N bars." producer was removed in Story
+ * 2.24 — see MixerController, so that line never appears). The reducer clears `statusMessage` to "" on
+ * task success, so the message + prefix disappear automatically. In the COLD-OPEN branch (no track yet,
+ * no BPM meta line to append to) the status keeps rendering on its own line via [StatusMessageLine].
  */
 @Composable
 private fun NowPlaying(state: DeckState) {
@@ -311,24 +312,35 @@ private fun NowPlaying(state: DeckState) {
         )
         val bpmText = state.bpm?.let { "${kotlin.math.round(it).toInt()} bpm" }
         val metaParts = listOfNotNull(state.nowPlayingArtist?.trim()?.takeIf { it.isNotEmpty() }, bpmText)
-        if (metaParts.isNotEmpty()) {
+        val status = state.statusMessage
+        if (metaParts.isNotEmpty() || status.isNotEmpty()) {
+            val base = metaParts.joinToString(" \u00B7 ")
+            // Story 2.24: transient status feedback is relocated onto the BPM meta line, appended
+            // with " - " (e.g. "{artist} · {bpm} bpm - Mix resumed."). The reducer clears
+            // statusMessage to "" on success, so the message + prefix disappear on task completion,
+            // leaving the bare BPM line. A leading dash is avoided when there is no artist/BPM yet.
             Text(
-                text = metaParts.joinToString(" \u00B7 "),
+                text = when {
+                    status.isEmpty() -> base
+                    base.isEmpty() -> status
+                    else -> "$base - $status"
+                },
                 color = UiColors.InkSecondary,
                 style = UiType.Meta,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        StatusMessageLine(state = state)
     }
 }
 
 /**
- * Story 2.20 review (orphaned-statusMessage patch): the single-line status renderer inside
- * [NowPlaying]. Shows `DeckState.statusMessage` verbatim in `InkSecondary` `meta` when non-empty —
- * nothing otherwise. `InkSecondary` (not `InkDisabled`) because UX-DR23's AA contrast floor holds
- * for every rendered text-on-token combo on `surface-base`.
+ * Story 2.24: the single-line status renderer inside the COLD-OPEN branch of [NowPlaying] (no track
+ * loaded — there is no "{artist} · {bpm} bpm" meta line to relocate the status onto). Shows
+ * `DeckState.statusMessage` verbatim in `InkSecondary` `meta` when non-empty — nothing otherwise.
+ * In the loaded branch the status is appended to the meta line, not rendered here.
+ * `InkSecondary` (not `InkDisabled`) because UX-DR23's AA contrast floor holds for every rendered
+ * text-on-token combo on `surface-base`.
  */
 @Composable
 private fun StatusMessageLine(state: DeckState) {

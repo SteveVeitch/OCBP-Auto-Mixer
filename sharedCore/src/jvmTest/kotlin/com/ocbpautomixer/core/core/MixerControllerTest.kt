@@ -1484,7 +1484,7 @@ class MixerControllerTest {
      * (1 -> 0) on DECK_1, incoming spans 0 -> 1_440_000 (0 -> 1) in DECK_2's own space.
      */
     @Test
-    fun `arming commits both envelopes with correct spaces, locks the freed deck's tempo, shows microcopy, and holds it stopped`() {
+    fun `arming commits both envelopes with correct spaces, locks the freed deck's tempo, and holds it stopped`() {
         val fx = newMixCycleController()
         val playingId = insertTrack(fx.database, "file:///p.wav")
         saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
@@ -1500,8 +1500,7 @@ class MixerControllerTest {
         waitUntil(timeoutMs = 8_000) {
             val snapshot = fx.audioEnginePort.lastPublishedSnapshot
             snapshot?.envelopes?.containsKey(DeckId.DECK_1) == true &&
-                snapshot.envelopes.containsKey(DeckId.DECK_2) &&
-                fx.controller.state.value.decks.getValue(DeckId.DECK_2).statusMessage == Command.nextTrackInMessage(16)
+                snapshot.envelopes.containsKey(DeckId.DECK_2)
         }
         val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
         assertEquals(
@@ -1520,7 +1519,6 @@ class MixerControllerTest {
             deck2.automationEngaged.getValue(ControlId.TEMPO),
             "an automation tempo write must engage the TEMPO flag (AD-4 true-state)",
         )
-        assertEquals(Command.nextTrackInMessage(16), deck2.statusMessage)
         val envelopes = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes
         // Story 3.8: TransitionPlanner now prefers the LATEST viable boundary (maximizing how much
         // of the track plays before mixing out), not the earliest. Fixture: bar=90000 (128 BPM @

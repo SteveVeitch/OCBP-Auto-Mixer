@@ -1169,9 +1169,9 @@ class MixerController(
             publishEnvelopeChange(playingDeckId, transitionPlan.outgoing)
             coroutineContext.ensureActive()
             publishEnvelopeChange(freedDeckId, transitionPlan.incoming)
-            store.dispatch(
-                Command.DeckMessage(freedDeckId, Command.nextTrackInMessage(store.state.value.mixWindowBars)),
-            )
+            // Story 2.24: the persistent "Next track in N bars." line is intentionally NOT
+            // dispatched — the always-on scheduling message was removed per the project owner's
+            // request (W6). Other transient status messages still flow via DeckMessage below.
 
             // DEFERRED START: hold the committed candidate silent until the playing deck's TRUE
             // render-side position crosses the planned bar boundary (Story 2.13's position -

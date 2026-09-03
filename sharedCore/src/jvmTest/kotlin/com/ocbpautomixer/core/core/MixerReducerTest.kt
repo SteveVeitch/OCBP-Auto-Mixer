@@ -493,13 +493,6 @@ class MixerReducerTest {
     }
 
     @Test
-    fun `nextTrackInMessage renders the UX-DR25 driver-safe microcopy pattern`() {
-        assertEquals("Next track in 8 bars.", Command.nextTrackInMessage(8))
-        assertEquals("Next track in 4 bars.", Command.nextTrackInMessage(4))
-        assertEquals("Next track in 16 bars.", Command.nextTrackInMessage(16))
-    }
-
-    @Test
     fun `DeckTransportSynced always writes positionFrames and totalFrames unconditionally`() {
         val synced = MixerReducer.reduce(
             MixerState(),

@@ -282,11 +282,5 @@ sealed interface Command {
         /** Nearest entry of [ALLOWED_MIX_WINDOW_BARS] to [bars] — the reducer's snap rule, shared with tests/UI. */
         fun nearestAllowedMixWindow(bars: Int): Int =
             ALLOWED_MIX_WINDOW_BARS.minByOrNull { kotlin.math.abs(it - bars) } ?: DEFAULT_MIX_WINDOW_BARS
-
-        /**
-         * Story 3.4 (UX-DR25): the "next track" microcopy ahead of a transition — driver-safe DJ
-         * language, period-terminated, no exclamation.
-         */
-        fun nextTrackInMessage(bars: Int): String = "Next track in $bars bars."
     }
 }
