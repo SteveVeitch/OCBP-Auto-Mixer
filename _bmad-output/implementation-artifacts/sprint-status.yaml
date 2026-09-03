@@ -48,7 +48,7 @@ tracking_system: file-system
 story_location: _bmad-output/implementation-artifacts
 
 development_status:
-  epic-1: done
+  epic-1: in-progress
   1-1-app-skeleton-boots-on-both-targets: done
   1-2-grant-a-folder-and-ingest-the-library: done
   1-3-browse-the-library: done
@@ -56,6 +56,16 @@ development_status:
   1-5-unlinked-folders-removed-files-and-malformed-tags: done
   1-6-configure-the-library-folder: done
   epic-1-retrospective: done
+  # Sprint Change Proposal 2026-09-03 (sprint-change-proposal-2026-09-03.md): library scan
+  # indexed the app's own managed folder (duplicate tracks); exclude it + heal existing rows.
+  # Closed to done 2026-09-04: interface gained an additive managedFolderName: String? = null
+  # (default preserves the legacy full-tree walk); both target scanners prune a directory matching
+  # the CONFIGURED name (never a hardcoded string, so a Settings rename stays excluded) as a whole
+  # subtree; existing duplicate rows heal automatically via tombstoneSweep (kept, never deleted).
+  # New DesktopLibraryScannerTest. One combined code-review pass over the 1-7/2-24/2-25 batch:
+  # Acceptance Auditor confirmed all ACs; findings triaged to accepted-by-design / deferred
+  # (recorded in deferred-work.md - e.g. grant-time startIngest does not heal until next open sweep).
+  1-7-library-scan-excludes-managed-folder: done
 
   epic-2: in-progress
   2-1-master-frame-clock-lock-free-audio-discipline: done
@@ -114,6 +124,18 @@ development_status:
   2-21-tap-to-move-master-volume-eq-crossfader: done
   2-22-desktop-window-sizing-parity: done
   2-23-bpm-analysis-range-selector: done
+  # Sprint Change Proposal 2026-09-03 (sprint-change-proposal-2026-09-03.md): status-message
+  # relocation + drop 'Next track in N bars' line. Closed to done 2026-09-04: the persistent
+  # 'Next track in N bars.' dispatch removed (Command.nextTrackInMessage + its tests deleted as
+  # dead); other transient status messages render on the '{artist} · {bpm} bpm' meta line appended
+  # with ' - ' and disappear with the prefix on task completion (reducer already clears to '');
+  # cold-open keeps its standalone status line. Human visual pass deferred to the batch parity spot-check.
+  2-24-status-message-relocation: done
+  # Sprint Change Proposal 2026-09-03 (sprint-change-proposal-2026-09-03.md): SYNC BPM numeral
+  # size parity with the deck label. Closed to done 2026-09-04: SyncIndicator's 'SYNC nnn' now uses
+  # UiType.ControlLabel, matching the adjacent deck-id label (style-only; semantics/accessibility
+  # untouched). Human visual pass deferred to the batch parity spot-check.
+  2-25-sync-bpm-numeral-size-parity: done
 
   epic-3: in-progress
   3-1-harmonic-bpm-picker: done
@@ -240,3 +262,14 @@ action_items:
     owner: "Murat (Test) / Amelia (Dev)"
     status: open
     note: "Filed 2026-09-01 via sprint-change-proposal-2026-09-01.md. Partially re-verify parity on these specific surfaces on both targets once 2-20/2-21/2-22/3-9 ship — a follow-up spot-check, not a full re-run of 4.4 itself."
+
+  - epic: 4
+    action: "Android APK was stale (lastUpdateTime 2026-09-02 03:25) and predates Stories 2.20/2.21/2.22/3-9, so the ocbp_fold emulator showed pre-3-9 UI (4/8/16 bars, left-aligned EQ) while Windows showed current source - a process/parity gap, not a code bug."
+    owner: "Amelia (Dev)"
+    status: open
+    note: "Filed 2026-09-03 via sprint-change-proposal-2026-09-03.md. Rebuild + :composeApp:installDebug from current source and re-verify the deck/EQ/bars surfaces on both targets; fold a 'reinstall from current source before manual parity pass' step into the standing parity method notes."
+  - epic: 4
+    action: "Android plays no audio (A4). Native Oboe engine is proven functional; default gains are identity; gap is unconfirmed between the app MediaCodec-Decode->ring->callback path or the emulator/host audio routing."
+    owner: "Amelia (Dev) / Murat (Test)"
+    status: open
+    note: "Filed 2026-09-03 via sprint-change-proposal-2026-09-03.md. Diagnostic-first, no code until root-caused: rebuild + install current debug APK, run AudioEngineSoakActivity (440 Hz tone; adb logcat -s OboeEngine OboeAudioEngine ocbp-android-underrun-watcher), then isolate engine vs. app-path vs. host routing; file a story with the confirmed root cause."
