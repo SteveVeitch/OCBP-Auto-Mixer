@@ -4,7 +4,7 @@ baseline_commit: 48ea50e35995686001f11f51a9544038bb354cff
 
 # Story 2.20: Deck layout mockup-fidelity, SYNC BPM, unified transport, Jog/load redesign
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -331,6 +331,205 @@ describe this design correctly — none need editing for this story.
 - [x] [Review][Defer] **MediaSessionProjection comment "No artist tag is exposed via DeckState in MVP" now stale** [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/MediaSessionProjection.kt] — deferred, pre-existing: `nowPlayingArtist` landed this story but the Epic 4 projection (out of scope) still claims no artist exists and leaves the AA now-playing artist slot empty. Follow-up for an Epic 4 story.
 - [x] [Review][Defer] **Folded view announces a dead "Load a track, Deck 1" action (`onLoad = {}`)** [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/MixerScreen.kt] — deferred: UX-DR20 forbids a library browser in the folded view, so the action is spec-mandated dead weight; TalkBack users in the car-facing folded posture get a no-op Load. Polish for a future pass (e.g. suppress the inner-load node in folded state).
 
+### Review Findings — Second Pass (2026-09-03, RESOLVED)
+
+Code review run 2026-09-03 against `git show cb18fa4` (a clean, isolated commit — this story's status/
+`sprint-status.yaml` were never bumped past `review` after the first round above landed). Three
+parallel layers (Blind Hunter, Edge Case Hunter, Acceptance Auditor), PLUS specific investigation of
+2 real, first-hand user-reported issues (deck controls not centered; controls too thin for touch).
+Triaged to 1 `decision-needed` + 7 `patch` + 3 `defer` + 5 dismissed (noise: `deferred-work.md`
+mojibake em-dashes — pre-existing tool/encoding artifact pattern, not this diff; new test file missing
+trailing newline — trivial, zero impact; `selected` semantics inconsistency vs `ViewStateChip`/
+`MixWindowChip` — cross-cutting, touches components outside this diff; Jog firing `onLoad`/nudge on
+`onPress` not release — verified this matches EVERY tap-button in this file, `SpeedBumpButton`/
+`JogNudgeButton` included, not a new deviation; deleted `TransportRow`'s raw transport-state-word
+display — the reviewer's own confidence was "medium," and the first round's own "orphaned
+statusMessage" patch deliberately scoped itself to `statusMessage` only).
+
+**STATUS: all 8 findings below resolved and applied 2026-09-03 (session 3). User chose Option 2 for
+the decision (reorder priority). Full regression sweep (`:sharedCore:jvmTest
+:platformAudio:desktopTest :composeApp:desktopTest`, fresh/`--rerun-tasks`) green: 436/78/30 = 544/544,
+zero failures.**
+
+- [x] [Review][Decision] **`resolveSharedTransportDeck()`'s priority order can strand the shared
+  Play/Pause/Stop on a silent, paused deck while the other deck plays audibly.** [sharedCore/src/
+  commonMain/kotlin/com/ocbpautomixer/core/core/MixerState.kt:78-89, MixerReducer.kt:211-224] —
+  confirmed by reading the actual resolution: step 0 checks only "is the explicit
+  `transportTargetDeckId` still *loaded*" (`decks[explicitTarget]?.nowPlayingTrackId != null`) —
+  NOT "playing" — before returning it, ahead of step (a)'s "exactly one deck PLAYING" check.
+  `transportTargetDeckId` is only cleared on `DeckStopped`/end-of-stream (`MixerReducer.kt:217,
+  223-224`), never on `DeckPaused`. Concrete scenario: tap Deck A's header (targets A) → Deck A
+  plays then gets paused (still loaded, so step 0 still matches) → Deck B independently starts
+  playing → the shared transport still controls paused/silent Deck A, not the audibly-playing Deck
+  B. **User chose Option 2 (reorder priority): "exactly one deck PLAYING" now wins over a
+  merely-loaded (paused) explicit target — the override only wins when ambiguous (zero or two
+  decks PLAYING).** **Resolved: applied** — `MixerState.kt`'s `resolveSharedTransportDeck()`
+  reordered so the PLAYING check runs FIRST and returns immediately whenever exactly one deck
+  qualifies, before the `transportTargetDeckId` override is even consulted; the override (now
+  reached only when zero or two decks are PLAYING) is otherwise unchanged — still requires the
+  targeted deck to be loaded, still cleared by the reducer on stop/EOS (no `MixerReducer.kt` change
+  needed — the fix is entirely within `resolveSharedTransportDeck()`'s own branch order). KDoc for
+  both the function and the `transportTargetDeckId` field updated to describe the new priority and
+  why (an explicit target must never outrank a deck that's actually, audibly playing). Tests:
+  rewrote `` `resolveSharedTransportDeck honors transportTargetDeckId over a PLAYING deck on the
+  other side` `` (which pinned the buggy behavior) into `` `resolveSharedTransportDeck lets an
+  unambiguously PLAYING deck win over a transportTargetDeckId pointing elsewhere` `` (asserts the
+  fix); added a new `` `resolveSharedTransportDeck honors transportTargetDeckId to disambiguate two
+  loaded-but-idle decks` `` test preserving the override's actual designed purpose (both decks
+  loaded, neither playing, target picks between them over a stale `lastActiveDeckId`) — the one
+  scenario this exact bug-fix session confirmed was never previously covered in isolation. All
+  other existing `resolveSharedTransportDeck` tests (PLAYING-wins, loaded-not-playing, three-way
+  fallback, cold-boot, stale-unloaded-target) re-verified unaffected by the reorder — `MixerStateTest`
+  10/10 green.
+
+- [x] [Review][Patch] **User-reported issue #1 — EQ fader row and speed-bump row render left-aligned,
+  not centered, contradicting the mockup.** [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/
+  DeckColumn.kt:132-138 (outer `Column`, no `horizontalAlignment`), :318-319 (`EqFaderRow`, plain
+  `Row`, no `fillMaxWidth`/centering), :512-513 (`SpeedBumpRow`, same gap)] — confirmed independently
+  by all 3 review layers AND by the user's own first-hand report. `mixer-unfolded.html:50`:
+  `.deck-body{align-items:center}` is the shared wrapper for `.eq`/`.tempo`/`.jog-cluster` alike;
+  `mixer-folded.html:37` has the identical rule. Only `JogCluster` (`DeckColumn.kt:771-776`, new in
+  this exact commit) actually applies `Modifier.fillMaxWidth()` +
+  `Arrangement.spacedBy(UiSpacing.S4, Alignment.CenterHorizontally)` — proving the correct pattern
+  was known and used for the one brand-new cluster, but not carried to the two pre-existing ones
+  sharing the same parent. **Fix:** apply the identical `fillMaxWidth()` +
+  `Arrangement.spacedBy(gap, Alignment.CenterHorizontally)` pattern to `EqFaderRow`'s and
+  `SpeedBumpRow`'s own `Row` modifiers. **Resolved: applied** — both `Row`s now carry
+  `Modifier.fillMaxWidth()` + `Arrangement.spacedBy(<their own gap>, Alignment.CenterHorizontally)`,
+  matching `JogCluster`'s existing pattern exactly; both functions' KDoc updated to note the fix.
+
+- [x] [Review][Patch] **User-reported issue #2 — EQ fader (12dp wide) and tempo slider (8dp tall)
+  touch targets are far below this project's own ≥48dp floor, and narrower than the mockup itself.**
+  [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/DeckColumn.kt:372-376 (`EqFader`'s
+  pointerInput Box, `.width(12.dp).height(120.dp)`), :469-472 (`TempoSlider`'s pointerInput Box,
+  `.fillMaxWidth().height(8.dp)`)] — confirmed independently by all 3 review layers AND the user's
+  own first-hand report. `DESIGN.md:137,172`: "Folded... controls stay ≥48dp... always
+  finger-pressable (FR-2.1)" / Do: "≥48dp touch targets on the folded view" — this codebase has NO
+  fold-aware sizing (Dev Notes' own "one size for both view states" precedent), so this floor
+  unavoidably applies to both. Mockup ground truth: `mixer-unfolded.html:54`:
+  `.fader-track-wrap{width:22px}` — the unfolded mockup's own fader is 22px, not the shipped 12dp
+  (`mixer-folded.html:50`'s `width:12px` is the FOLDED spec — the shipped constant matches folded,
+  not unfolded, purely because there's no fold-aware sizing). **Fix (verified against this file's own
+  established `SpeedBumpButton` "48dp invisible touch zone around a smaller visual" pattern):** wrap
+  `EqFader`'s pointerInput/gesture Box in an outer `Modifier.width(48.dp).height(120.dp)` touch zone
+  (height already exceeds 48dp; only width is the problem) containing a narrower, WIDENED-to-22.dp
+  (matching the unfolded mockup exactly, directly addressing "too slim") visual track box, centered
+  within it — the drag-value math already keys off this Box's `heightPx` (unchanged) so only the
+  width changes. Wrap `TempoSlider`'s pointerInput Box similarly: outer
+  `Modifier.fillMaxWidth().height(48.dp)` touch zone containing the existing thin 8dp visual track
+  Box centered within it — the drag-value math keys off `widthPx` (unchanged) so only the height
+  changes. One shared value, not fold-aware, per this file's established precedent. **Resolved:
+  applied** — `EqFader` restructured: outer 48dp×120dp `Box` now owns `pointerInput`/`onSizeChanged`/
+  `semantics` (identical gesture logic, untouched), containing an inner 22dp×120dp visual track
+  `Box` (background/automation-glow border), containing the unchanged fill-indicator `Box`.
+  `TempoSlider` restructured identically: outer `fillMaxWidth().height(48.dp)` `Box` owns
+  `pointerInput`/`onSizeChanged`/`semantics`, containing the original unchanged 8dp-tall visual
+  track/thumb `Row`. Both KDocs updated. Verified against `FaderTapToSetTest.kt`'s existing 7 gesture
+  tests (all Y/X-position-based, none width/height-of-outer-box-dependent) — all green, confirming
+  no regression: `eqFader_tapUnderSlop_setsAbsolutePosition`, `eqFader_dragPastSlop_...`,
+  `tempoSlider_tapUnderSlop_deliversNoValue` all pass unchanged.
+
+- [x] [Review][Patch] **The Jog's new "Load" inner-circle hit-zone (30dp) undoes a PREVIOUSLY
+  review-hardened 48dp floor — a genuine regression, independently git-history-verified.**
+  [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/DeckColumn.kt:86 (`JOG_INNER_DIAMETER =
+  30.dp`), :648-651 (hit-test against that same 30dp radius)] — `git log -S "heightIn(min = 48.dp)"
+  -- DeckColumn.kt` shows exactly 2 commits ever touched that string: the original introduction, and
+  `cb18fa4` itself (this story). `git show cb18fa4` confirms `cb18fa4` DELETED it: the old
+  `TransportRow`'s "Load" `TextButton` carried `Modifier.heightIn(min = 48.dp)` with an explicit,
+  named prior-review comment — *"review, code review 2026-08-15: explicit heightIn(min = 48.dp) -
+  Material 2's default Button/TextButton min height is 36dp, not the ≥48dp UX-DR20/FR-2.1 folded-view
+  floor this row must satisfy (the Jog placeholder already did this correctly; these did not)."* —
+  and this story's redesign replaced that entire button with the Jog's new 30dp inner-circle zone,
+  losing the floor entirely. Directly the same class of problem as the user's touch-target complaint
+  above, just for a different control. **Fix:** decouple the hit-test radius from the visual
+  inner-circle radius — keep `JOG_INNER_DIAMETER` (30dp) for the drawn circle, but hit-test against a
+  separate ≥48dp-diameter (24dp radius) zone, matching the same "bigger invisible touch zone around a
+  smaller visual" pattern used for `SpeedBumpButton` and (per the patch above) `EqFader`/
+  `TempoSlider`. **Resolved: applied** — new named constant `JOG_LOAD_HIT_DIAMETER = 48.dp` (KDoc
+  cites the exact deleted 48dp floor this restores), computed via the same density-free-ratio
+  technique the existing density patch already established (`loadHitRatio =
+  JOG_LOAD_HIT_DIAMETER.value / JOG_OUTER_DIAMETER.value`); the `onPress` hit-test now compares
+  against `loadHitRadiusPx` (24dp-equivalent) instead of the old 30dp-derived radius. The DRAWN
+  circle (`JOG_INNER_DIAMETER`, its `Modifier.border`/semantics Box) is completely untouched — only
+  the raw-touch routing threshold in the outer `Jog`'s `pointerInput` moved. `Jog`'s own class KDoc
+  updated to reference `JOG_LOAD_HIT_DIAMETER` instead of the now-imprecise `JOG_INNER_DIAMETER`.
+
+- [x] [Review][Patch] **`DeckHeader`'s clickable row likely swallows `SyncIndicator`'s own
+  independent accessibility stop — the same bug class this exact commit explicitly diagnosed and
+  fixed for the Jog a few dozen lines away.** [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/
+  DeckColumn.kt:169-198] — `DeckHeader`'s `Row` becomes `.clickable { onSelect() }` whenever
+  `onSelect != null` (true for both decks in the only real/unfolded usage); Compose's `clickable()`
+  causes automatic semantics-merging of descendants by default, so `SyncIndicator`'s own
+  independently-set `contentDescription` (documented in ITS OWN KDoc as "machine-verifiable via
+  uiautomator dump" — `DeckColumn.kt:218-219`) is at risk of being absorbed into `DeckHeader`'s single
+  combined announcement instead of remaining its own reachable stop. This is the EXACT failure mode
+  this same commit's own comment on the Jog fix names: *"mergeDescendants removed here so the inner
+  'Load a track' button is NOT swallowed... TalkBack could only ever discover ONE control in the
+  cluster"* (`DeckColumn.kt:683-686`). Not empirically confirmed on-device (no accessibility scanner
+  run this session), but strongly evidenced by direct pattern-match to a bug this same commit already
+  named and fixed once. **Fix:** apply the same un-merging technique already used for the Jog/inner-
+  load-circle pair to `DeckHeader`/`SyncIndicator`. **Resolved: applied** — `Modifier.clickable`
+  removed entirely from `DeckHeader` (it always merges descendants internally with no opt-out, unlike
+  a manual `semantics{}` block) and replaced with the same technique `Jog`'s outer ring/`TempoSlider`/
+  `SpeedBumpButton` already use: a manual `pointerInput { detectTapGestures(onTap = { select() }) }`
+  for the raw tap, plus a plain (non-merging) `semantics { role; selected; contentDescription;
+  onClick(...) { select(); true } }` block for TalkBack activation — `SyncIndicator`'s own nested
+  `contentDescription` now stays a separate, independently-reachable node. KDoc updated to explain
+  why `clickable` is deliberately avoided here.
+
+- [x] [Review][Patch] **`DeckHeader`'s clickable row has no ≥48dp height floor**, unlike this file's
+  own established convention (`SpeedBumpButton`/`JogNudgeButton`/`Jog` inner circle all explicitly
+  size to ≥48dp touch targets). [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/
+  DeckColumn.kt:170-183] — the deck-switch tap target could be as short as one line of text
+  (~24-34dp). **Fix:** add `Modifier.heightIn(min = 48.dp)` to the clickable `Row`'s modifier.
+  **Resolved: applied** — `Modifier.heightIn(min = 48.dp)` added to `DeckHeader`'s selectable
+  modifier chain (new `androidx.compose.foundation.layout.heightIn` import added); the non-selectable
+  (`onSelect == null`, folded/inert) branch is intentionally left unchanged since there's nothing
+  tappable there to size.
+
+- [x] [Review][Patch] **`App.kt`'s `MixerScreen(...)` call has regressed indentation** — the entire
+  argument list sits at the same column (24 spaces) as the `MixerScreen(` call token itself, rather
+  than one level deeper, from wrapping the branch in `{ }` and inserting a new `val
+  sharedTransportDeckId = ...` line ahead of the pre-existing call without re-indenting it.
+  [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/App.kt:366-424] Trivial formatting fix.
+  **Resolved: applied** — every argument line (and the nested `onLoadDeck1`/`onLoadDeck2` lambda
+  bodies) re-indented one level deeper than the `MixerScreen(` call token, verified precisely via a
+  leading-whitespace-count script (not eyeballed) before and after; the closing `)` correctly stays
+  aligned with `MixerScreen(`'s own column, matching this file's own `ReGrantBanner(...)` convention.
+
+- [x] [Review][Patch] **`MixerReducer.deckIdOrNull()`'s new `is Command.SelectTransportDeck ->
+  deckId` arm is permanently unreachable dead code** (the earlier explicit `if (command is
+  Command.SelectTransportDeck) return state.copy(...)` guard in `reduce()` already intercepts every
+  instance before `deckIdOrNull()` is ever called for it), and — unlike the pre-existing analogous
+  `is Command.SessionRestored -> deck` arm elsewhere in the same file, which carries an explicit `//
+  unreachable — intercepted by the early return above; kept for exhaustiveness.` comment — this new
+  arm has no such comment, misleading a future reader auditing "which commands are deck-scoped" via
+  this function. [sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/MixerReducer.kt] Fix:
+  add the same "unreachable, kept for exhaustiveness" comment for consistency. **Resolved: applied**
+  — `is Command.SelectTransportDeck -> deckId` in `deckIdOrNull()` now carries the identical
+  `// unreachable — intercepted by the early return above; kept for exhaustiveness.` comment used
+  elsewhere in this file.
+
+- [x] [Review][Defer] **EQ fader inter-band gap (`UiSpacing.S1` = 4dp) undershoots the mockup's own
+  spacing** (`mixer-unfolded.html:52`: `.eq{gap:20px}`; `mixer-folded.html:48`: `gap:28px`) — deferred:
+  fixing this properly requires the broader fold-aware-sizing architectural decision this codebase's
+  Dev Notes explicitly scope out ("one size for both view states"); the primary complaint (individual
+  control width) is addressed by the touch-target patch above, gap spacing is a smaller, lower-
+  priority follow-up. [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/DeckColumn.kt]
+- [x] [Review][Defer] **`SharedTransportRow`'s centering `Arrangement` has no visible effect at the
+  unfolded call site** (`MixerScreen.kt:184-189` passes no `modifier`, so the row is wrap-content-
+  sized there with nothing to center within — only the folded call site at `MixerScreen.kt:265`
+  passes `Modifier.fillMaxWidth()`, where the centering actually does something) — dead/ineffective
+  code, no visible defect, cosmetic-only. [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/
+  MixerScreen.kt]
+- [x] [Review][Defer] **Two documentation-clarity nits**: `resolveSharedTransportDeck()`'s KDoc
+  contains a garbled sentence ("`[Command.DeckPlaying]`/`[Command.DeckTrackLoaded]` never sees the
+  *keys* of `[MixerState.decks]`..." — commands don't "see" keys; unclear as written), and
+  `SyncIndicator`'s reworded KDoc example states both the new "173" and old "174" numbers back-to-back
+  with no explanation which is current — low-value prose polish. [sharedCore/src/commonMain/kotlin/
+  com/ocbpautomixer/core/core/MixerState.kt; composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/
+  DeckColumn.kt]
+
 ## Dev Notes
 
 ### Per-file breakdown — current state / what this story changes / what must be preserved
@@ -653,6 +852,42 @@ baseline)**
   defect in this story's own components; left for Story 2-22 exactly per this story's own Dev Notes scope
   boundary. Status → review.
 
+- 2026-09-03 — Dev (github-copilot/claude-sonnet-5): first-round code review (1 decision + 5 patch + 3
+  defer) resolved and applied same-day: deck-switch affordance (`transportTargetDeckId` +
+  `Command.SelectTransportDeck`) added so a loaded-but-idle deck stays reachable from the shared
+  transport; orphaned `statusMessage` regained a renderer inside `NowPlaying`; Jog semantics un-merged
+  so TalkBack can reach both the Load circle and the nudge ring; `syncBpmText` extracted and unit-tested
+  (including a physically-impossible KDoc example fix); the Jog's inner-radius hit-test made
+  density-live. Commit `cb18fa4`. Full regression green. **`Status`/`sprint-status.yaml` were not bumped
+  past `review` at the time** — surfaced and corrected only when the second-pass review below began.
+
+- 2026-09-03 — Dev (github-copilot/claude-sonnet-5): second-pass code review (a fresh, independent pass
+  against `git show cb18fa4`, explicitly incorporating 2 real first-hand user reports — deck controls
+  not centered; controls too thin for touch — plus a git-history-verified regression) resolved and
+  applied across two sessions (findings recorded mid-session-2; decision answered + all patches applied
+  in session 3). Triaged to 1 decision + 7 patch + 3 defer + 5 dismissed-as-noise. **Decision** (user
+  chose Option 2, "reorder priority: PLAYING wins over a paused target"): `resolveSharedTransportDeck()`
+  now checks "exactly one deck PLAYING" BEFORE the `transportTargetDeckId` override, so an earlier
+  deck-switch tap can no longer strand the shared transport on a paused/silent deck while the other
+  plays audibly — the override is reached only when genuinely ambiguous (zero or two decks PLAYING).
+  **All 7 patches applied**: `EqFaderRow`/`SpeedBumpRow` centered (matching the mockup's shared
+  `.deck-body{align-items:center}`, both user-reported #1); `EqFader` widened 12dp→22dp with a new
+  48dp invisible touch zone, `TempoSlider` wrapped in a 48dp-tall touch zone around its unchanged 8dp
+  visual track (both user-reported #2, verified against `FaderTapToSetTest`'s 7 existing gesture tests —
+  all green, confirming the drag/tap value math was untouched); the Jog's Load hit-zone decoupled from
+  its 30dp drawn circle onto a new, separate 48dp `JOG_LOAD_HIT_DIAMETER` (restoring a floor a prior
+  review had explicitly hardened and this story's redesign had silently dropped, per `git log -S`);
+  `DeckHeader` stopped using `Modifier.clickable` (which merges descendants with no opt-out) in favor of
+  the same manual `pointerInput` + non-merging `semantics{onClick{}}` technique already used elsewhere
+  in this file, so `SyncIndicator`'s own accessibility node is no longer at risk of being swallowed;
+  `DeckHeader` gained a `heightIn(min = 48.dp)` floor; `App.kt`'s `MixerScreen(...)` call reindented
+  (verified via a leading-whitespace script, not eyeballed); `MixerReducer.deckIdOrNull()`'s
+  `SelectTransportDeck` arm gained the same "unreachable, kept for exhaustiveness" comment its sibling
+  arms already carry. 2 sharedCore tests updated/added for the decision fix (one rewritten to assert the
+  fix, one new test preserving the override's original disambiguation purpose). Full regression
+  (`:sharedCore:jvmTest :platformAudio:desktopTest :composeApp:desktopTest`, fresh/`--rerun-tasks`)
+  green: 436/78/30 = 544/544, zero failures. Status → done.
+
 ## Dev Agent Record
 
 ### Agent Model Used
@@ -767,6 +1002,20 @@ github-copilot/claude-sonnet-5
   sizing) — disclosed here plainly, with the concrete evidence, as a genuinely useful forward-reference for
   whoever implements Story 2-22 next, since it now confirms the undersized window concretely clips this
   story's new content, not just abstractly falling short of the AVD's proportions.
+- **Second-pass code review regression** (2026-09-03, JAVA_HOME pinned to
+  `C:\Users\steve\AppData\Local\ocbp-tools\jdk-21.0.12+8`, Temurin 21): ran
+  `.\gradlew.bat --rerun-tasks :sharedCore:jvmTest :platformAudio:desktopTest :composeApp:desktopTest`
+  (genuinely fresh, not incremental) — `BUILD SUCCESSFUL`. Exact counts read from the JUnit XML reports
+  (not just trusted from "BUILD SUCCESSFUL"): `sharedCore:jvmTest` 436/436 across 33 test classes
+  (`MixerStateTest` 10/10, confirmed both the rewritten fix-assertion test and the new
+  disambiguation-preserving test present and green), `platformAudio:desktopTest` 78/78 across 9 classes,
+  `composeApp:desktopTest` 30/30 across 7 classes (including `FaderTapToSetTest` 7/7 and
+  `DeckColumnSyncReadoutTest` 3/3) — zero failures, zero errors anywhere. All compiler warnings observed
+  (`MixerController.kt:274`, `DesktopAudioEngine.kt:704`, `DesktopDecodePortTest.kt:46`,
+  `MixerControllerTest.kt:2404`, 2× `createComposeRule` deprecation) cross-checked against prior sessions'
+  own debug logs — all pre-existing and unrelated to this round's edits (the `MixerControllerTest.kt`
+  line number shifted from a prior session's `2361` purely because 2 new tests were inserted earlier in
+  that file by an unrelated story, not by this round).
 
 ### Completion Notes List
 
@@ -816,32 +1065,68 @@ github-copilot/claude-sonnet-5
   root-caused a pre-existing-scope (Story 2-22) window-height clipping issue in Unfolded view only, confirmed
   via a same-code/more-headroom Folded-view comparison rather than assumed, and left for Story 2-22 exactly
   as this story's own Dev Notes scope it.
+- **Second-pass code review complete** (2026-09-03, spanning two sessions — findings written mid-session,
+  decision answered + all patches applied in the following session). Resolved the 1 decision-needed item
+  (user chose Option 2: reorder `resolveSharedTransportDeck()`'s priority so an unambiguous single PLAYING
+  deck always wins over a `transportTargetDeckId` pointing at a different, merely-paused deck) and applied
+  all 7 patches: centered `EqFaderRow`/`SpeedBumpRow` (user-reported #1); widened `EqFader` to 22dp inside a
+  new 48dp touch zone and wrapped `TempoSlider` in a 48dp-tall touch zone (user-reported #2, both verified
+  safe against `FaderTapToSetTest`'s existing 7 gesture tests — the value math only ever depended on the
+  unchanged dimension, height for EqFader/width for TempoSlider); decoupled the Jog's Load hit-test onto a
+  new, separate `JOG_LOAD_HIT_DIAMETER` (48dp) without touching the smaller 30dp drawn circle (a
+  git-history-verified regression against a prior review's explicit 48dp floor); replaced `DeckHeader`'s
+  `Modifier.clickable` (which always merges descendant semantics, no opt-out) with the same manual
+  `pointerInput` + non-merging `semantics{onClick{}}` technique this file's `Jog`/`TempoSlider`/
+  `SpeedBumpButton` already use, so `SyncIndicator`'s own accessibility node can no longer be swallowed;
+  added a `heightIn(min = 48.dp)` floor to `DeckHeader`; fixed `App.kt`'s regressed indentation (verified via
+  a leading-whitespace-count script rather than eyeballed); added the missing exhaustiveness comment to
+  `MixerReducer.deckIdOrNull()`'s `SelectTransportDeck` arm. 2 `MixerStateTest` changes for the decision fix
+  (1 rewritten, 1 new). Full regression (`:sharedCore:jvmTest :platformAudio:desktopTest
+  :composeApp:desktopTest`, fresh via `--rerun-tasks`) green: 436/78/30 = 544/544, zero failures — exact
+  counts read from the JUnit XML reports, matching this story's own established verification discipline.
 
 ### File List
 
 - `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/MixerState.kt` — UPDATE — added
-  `lastActiveDeckId` field + `resolveSharedTransportDeck()` extension function.
+  `lastActiveDeckId` field + `resolveSharedTransportDeck()` extension function. **Second-pass review
+  (decision fix):** reordered `resolveSharedTransportDeck()` so "exactly one deck PLAYING" wins over
+  a paused `transportTargetDeckId` pointing elsewhere; KDoc updated for both the function and the
+  field.
 - `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/DeckState.kt` — UPDATE — added
   `nowPlayingArtist` field.
 - `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/Command.kt` — UPDATE — added `artist`
   trailing param to `DeckTrackLoaded`.
 - `sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/MixerReducer.kt` — UPDATE —
-  `nowPlayingArtist` write/clear wiring + `lastActiveDeckId` computation.
+  `nowPlayingArtist` write/clear wiring + `lastActiveDeckId` computation. **Second-pass review
+  (patch):** `deckIdOrNull()`'s `SelectTransportDeck` arm gained the "unreachable, kept for
+  exhaustiveness" comment.
 - `sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt` — UPDATE —
   `onTrackTap` gained trailing `artist` param; `reconnectRestoredDecks`/`armCommittedTransition`/
   `onForceTrack`'s internal call pass `artist` through; `onPlayPause` AC-6 guard.
 - `composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/App.kt` — UPDATE — `onTrackTap` passes
   `track.artist` through (Task 1); added the `resolveSharedTransportDeck` import and wired the new shared-
-  transport `MixerScreen` params, removing 4 dead per-deck callback lines (Task 3).
+  transport `MixerScreen` params, removing 4 dead per-deck callback lines (Task 3). **Second-pass
+  review (patch):** the `MixerScreen(...)` call's argument list re-indented one level deeper than
+  the call token.
 - `composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/DeckColumn.kt` — UPDATE — `DeckHeader`/
   `NowPlaying` added; `SyncIndicator` formula changed; `Jog` redesigned (concentric dashed/solid circles,
   distance-based hit-test); `JogNudgeButton`/`JogCluster` added; `TransportRow`/`TransportButton` deleted;
-  `DeckColumn`'s signature and `isLive` gating updated.
+  `DeckColumn`'s signature and `isLive` gating updated. **Second-pass review (patches):**
+  `EqFaderRow`/`SpeedBumpRow` centered; `EqFader` widened 12dp→22dp inside a new 48dp touch zone;
+  `TempoSlider` wrapped in a 48dp-tall touch zone around its unchanged 8dp visual; new
+  `JOG_LOAD_HIT_DIAMETER` (48dp) constant decouples the Jog's Load hit-test from the smaller 30dp
+  drawn circle; `DeckHeader` no longer uses `Modifier.clickable` (replaced with manual
+  `pointerInput`/non-merging `semantics{onClick{}}` so `SyncIndicator`'s own node is never swallowed)
+  and gained a `heightIn(min = 48.dp)` floor (new `heightIn` import added, `clickable` import
+  removed).
 - `composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/MixerScreen.kt` — UPDATE — `SharedTransportRow` +
   relocated `TransportButton` added; signature updated (4 dead params removed, 4 shared-transport params
   added); unfolded bottom bar and folded branch both updated to use the one shared transport row.
 - `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixerStateTest.kt` — UPDATE — 2 default-value
-  assertions + 4 new `resolveSharedTransportDeck()` tests.
+  assertions + 4 new `resolveSharedTransportDeck()` tests. **Second-pass review (decision fix):**
+  rewrote the test that pinned the buggy PLAYING-vs-target precedence into one asserting the fix;
+  added a new test preserving the override's original disambiguation purpose (both decks loaded,
+  neither playing).
 - `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixerReducerTest.kt` — UPDATE — 4 new
   `lastActiveDeckId`/`nowPlayingArtist` lifecycle tests.
 - `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixerControllerTest.kt` — UPDATE — 1 new

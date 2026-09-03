@@ -3,7 +3,6 @@ package com.ocbpautomixer.app
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -88,6 +88,18 @@ private val JOG_OUTER_STROKE_WIDTH = 2.dp
 private val JOG_INNER_STROKE_WIDTH = 1.dp
 private val JOG_DASH_LENGTH = 6.dp
 private val JOG_DASH_GAP = 4.dp
+
+/**
+ * Story 2.20 second-pass review (patch, git-history-verified regression): the Load hit-test zone,
+ * decoupled from [JOG_INNER_DIAMETER] (the smaller, mockup-accurate 30dp DRAWN circle) — the old
+ * per-deck "Load" `TextButton` this cluster replaced carried an explicit
+ * `Modifier.heightIn(min = 48.dp)` (code review 2026-08-15: "Material 2's default Button/
+ * TextButton min height is 36dp, not the >=48dp UX-DR20/FR-2.1 folded-view floor"); the Jog
+ * redesign lost that floor by hit-testing directly against the 30dp visual radius. This restores
+ * it without shrinking the drawn circle, same "bigger invisible touch zone around a smaller
+ * visual" technique [SpeedBumpButton]/[EqFader]/[TempoSlider] use.
+ */
+private val JOG_LOAD_HIT_DIAMETER = 48.dp
 
 
 /**
@@ -165,19 +177,39 @@ fun DeckColumn(
  * row is a button that aims the shared transport at this deck; [isTransportTargeted] visibly marks
  * the currently-aimed deck (label in `accent-active`) and reports selection to TalkBack so the
  * true state is verifiable on-device.
+ *
+ * **Story 2.20 second-pass review (patches #4/#5).** Deliberately does NOT use
+ * `Modifier.clickable` — that modifier always merges descendant semantics into one node
+ * (`mergeDescendants = true` internally, with no way to opt out), which would swallow
+ * [SyncIndicator]'s own independent accessibility stop into this row's single combined
+ * announcement — the exact bug class this same commit already diagnosed and fixed for the Jog's
+ * inner "Load" circle a few dozen lines away (see [Jog]'s own KDoc). Instead: a manual
+ * `pointerInput`/`detectTapGestures` drives the raw tap, and a plain (non-merging) `semantics`
+ * block exposes an `onClick` handler for TalkBack — the same technique [Jog]'s outer ring and
+ * [SpeedBumpButton] already use elsewhere in this file, deliberately without `clickable`. Also
+ * gains a `>=48dp` height floor (`heightIn(min = 48.dp)`, this file's own established touch-target
+ * convention — a one-line label could otherwise be as short as ~24-34dp).
  */
 @Composable
 private fun DeckHeader(deckLabel: String, state: DeckState, isTransportTargeted: Boolean, onSelect: (() -> Unit)?) {
     val modifier = if (onSelect != null) {
+        val select = onSelect
         Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { select() })
+            }
             .semantics {
                 role = Role.Button
                 selected = isTransportTargeted
                 contentDescription = "$deckLabel, " +
                     if (isTransportTargeted) "transport aimed at this deck" else "tap to aim the transport at this deck"
+                onClick(label = "Select deck") {
+                    select()
+                    true
+                }
             }
-            .clickable { onSelect() }
     } else {
         Modifier.fillMaxWidth()
     }
@@ -311,12 +343,21 @@ private fun StatusMessageLine(state: DeckState) {
 
 /**
  * UX-DR7: the real, interactive 3-band EQ (Story 2.7, AC-1/AC-2/AC-3) — upgrades Story 2.6's
- * non-interactive `EqPlaceholder` with the exact same visual shell (120dp tall, 12dp wide per
- * band, `UiSpacing.S1` gaps) plus a drag gesture and the automation glow.
+ * non-interactive `EqPlaceholder` with the exact same visual shell (120dp tall, `UiSpacing.S1`
+ * gaps) plus a drag gesture and the automation glow. Story 2.20 second-pass review (user-reported
+ * patch #2): the visual band widened 12dp -> 22dp (matching `mixer-unfolded.html`'s own
+ * `.fader-track-wrap{width:22px}`), each wrapped in a >=48dp invisible touch zone — see
+ * [EqFader]'s own KDoc.
  */
 @Composable
 private fun EqFaderRow(deckLabel: String, state: DeckState, onEqChanged: (EqBand, Float) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
+    // Story 2.20 second-pass review (user-reported patch #1): centered, matching this file's own
+    // JogCluster precedent (already correct) and mixer-unfolded.html/mixer-folded.html's shared
+    // `.deck-body{align-items:center}` wrapper - previously left-aligned by omission.
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(UiSpacing.S1, Alignment.CenterHorizontally),
+    ) {
         EqFader(
             value = state.eq.bass,
             automationEngaged = state.automationEngaged.getValue(EqBand.BASS.controlId),
@@ -352,6 +393,14 @@ private fun EqFaderRow(deckLabel: String, state: DeckState, onEqChanged: (EqBand
  * tap-to-set" language and the Story 2.7 tap-to-jump-bug-fix history documented below as a
  * conscious product-direction change; the drag path here only engages after the slop is exceeded,
  * so it never re-snaps to the raw touch-down point (the bug Story 2.7's review found and fixed).
+ *
+ * **Story 2.20 second-pass review (user-reported patch #2).** The interactive hit-test zone is a
+ * 48dp-wide outer `Box` (this project's own UX-DR20/FR-2.1 `>=48dp` touch-target floor —
+ * previously only 12dp, well under it), containing a narrower, mockup-accurate 22dp visual track
+ * (`mixer-unfolded.html`'s own `.fader-track-wrap{width:22px}`) centered inside it — the same
+ * "bigger invisible touch zone around a smaller visual" technique [SpeedBumpButton] already uses
+ * in this file. `heightPx`/the drag-value math are UNCHANGED (still keyed off this outer `Box`'s
+ * own height, still 120dp) — only the width moved from the fader itself to this wrapper.
  */
 @Composable
 private fun EqFader(
@@ -371,17 +420,9 @@ private fun EqFader(
     val valuePercent = (value.coerceIn(0f, 1f) * 100).toInt()
     Box(
         modifier = Modifier
-            .width(12.dp)
+            .width(48.dp)
             .height(120.dp)
             .onSizeChanged { heightPx = it.height }
-            .then(
-                if (automationEngaged) {
-                    Modifier.border(BorderStroke(2.dp, UiColors.AccentActive), UiShapes.Full)
-                } else {
-                    Modifier
-                },
-            )
-            .background(UiColors.ControlTrack, UiShapes.Full)
             .pointerInput(Unit) {
                 val touchSlopPx = TAP_TO_SET_TOUCH_SLOP.toPx()
                 while (true) {
@@ -430,14 +471,29 @@ private fun EqFader(
                 contentDescription = "$contentDescriptionLabel, $valuePercent percent" +
                     if (automationEngaged) ", automation engaged" else ""
             },
-        contentAlignment = Alignment.BottomCenter,
+        contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height((120 * value.coerceIn(0f, 1f)).dp)
-                .background(UiColors.ControlCap, UiShapes.Full),
-        )
+                .width(22.dp)
+                .height(120.dp)
+                .then(
+                    if (automationEngaged) {
+                        Modifier.border(BorderStroke(2.dp, UiColors.AccentActive), UiShapes.Full)
+                    } else {
+                        Modifier
+                    },
+                )
+                .background(UiColors.ControlTrack, UiShapes.Full),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height((120 * value.coerceIn(0f, 1f)).dp)
+                    .background(UiColors.ControlCap, UiShapes.Full),
+            )
+        }
     }
 }
 
@@ -451,6 +507,14 @@ private fun EqFader(
  * delta dragging on the horizontal axis) — a plain tap on the track must NEVER relocate the thumb
  * (AC-5/UX-DR22's literal "no drag-to-jump tempo gesture" ban is, concretely, a ban on
  * re-introducing the tap-to-jump bug Story 2.7's code review found and fixed in `EqFader`).
+ *
+ * **Story 2.20 second-pass review (user-reported patch #2).** The interactive hit-test zone is a
+ * 48dp-tall outer `Box` (this project's own UX-DR20/FR-2.1 `>=48dp` touch-target floor —
+ * previously only 8dp, well under it); the original 8dp-tall visual track/thumb is unchanged and
+ * centered inside it (same "bigger invisible touch zone around a smaller visual" technique
+ * [EqFader]/[SpeedBumpButton] use). `widthPx`/the drag-value math are UNCHANGED (still keyed off
+ * this outer `Box`'s own full width) — only the height moved from the track itself to this
+ * wrapper.
  */
 @Composable
 private fun TempoSlider(deckLabel: String, state: DeckState, onTempoChanged: (Float) -> Unit) {
@@ -469,16 +533,8 @@ private fun TempoSlider(deckLabel: String, state: DeckState, onTempoChanged: (Fl
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(8.dp)
+            .height(48.dp)
             .onSizeChanged { widthPx = it.width }
-            .then(
-                if (automationEngaged) {
-                    Modifier.border(BorderStroke(2.dp, UiColors.AccentActive), UiShapes.Full)
-                } else {
-                    Modifier
-                },
-            )
-            .background(UiColors.ControlTrack, UiShapes.Full)
             .pointerInput(Unit) {
                 var dragBaseValue = currentValue.value
                 detectDragGestures(
@@ -498,11 +554,26 @@ private fun TempoSlider(deckLabel: String, state: DeckState, onTempoChanged: (Fl
                 contentDescription = "$deckLabel tempo, $percentDelta percent" +
                     if (automationEngaged) ", automation engaged" else ""
             },
+        contentAlignment = Alignment.Center,
     ) {
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Box(modifier = Modifier.weight(fraction))
-            Box(modifier = Modifier.width(16.dp).height(16.dp).background(UiColors.ControlCap, UiShapes.Full))
-            Box(modifier = Modifier.weight(1f - fraction))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .then(
+                    if (automationEngaged) {
+                        Modifier.border(BorderStroke(2.dp, UiColors.AccentActive), UiShapes.Full)
+                    } else {
+                        Modifier
+                    },
+                )
+                .background(UiColors.ControlTrack, UiShapes.Full),
+        ) {
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.weight(fraction))
+                Box(modifier = Modifier.width(16.dp).height(16.dp).background(UiColors.ControlCap, UiShapes.Full))
+                Box(modifier = Modifier.weight(1f - fraction))
+            }
         }
     }
 }
@@ -510,7 +581,12 @@ private fun TempoSlider(deckLabel: String, state: DeckState, onTempoChanged: (Fl
 /** UX-DR9: the real speed-bump buttons (Story 2.8, AC-2) — both route through the same `onSpeedBump` entry point the slider itself ultimately shares via `MixerController.onTempoChanged`, structurally guaranteeing they never disagree. */
 @Composable
 private fun SpeedBumpRow(onSpeedBump: (Float) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2)) {
+    // Story 2.20 second-pass review (user-reported patch #1): centered - same fix/reasoning as
+    // EqFaderRow above.
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2, Alignment.CenterHorizontally),
+    ) {
         SpeedBumpButton(label = "\u22120.1", onClick = { onSpeedBump(-SPEED_BUMP_DELTA) })
         SpeedBumpButton(label = "+0.1", onClick = { onSpeedBump(SPEED_BUMP_DELTA) })
     }
@@ -601,9 +677,12 @@ private fun framesToMmSs(frames: Long): String {
  * concentric dashed-outer/solid-inner pair matching the mockup, which shows this structure but was
  * never actually built before this story — the pre-2.20 `Jog` was a single non-concentric 64dp
  * circle). A single `pointerInput` on this outer box routes by Euclidean distance from the tap to
- * the box's own center (AC-3): inside [JOG_INNER_DIAMETER]'s radius → [onLoad] (always, regardless
- * of load state — equally usable to replace an already-loaded track); outside it (the annulus,
- * including the square bounding box's corners) → the **existing, unchanged** jog nudge behavior
+ * the box's own center (AC-3): inside [JOG_LOAD_HIT_DIAMETER]'s radius → [onLoad] (always,
+ * regardless of load state — equally usable to replace an already-loaded track) — Story 2.20
+ * second-pass review: this is a wider invisible zone than the [JOG_INNER_DIAMETER] circle actually
+ * drawn, so the Load target meets this file's own `>=48dp` touch-target floor (see
+ * [JOG_LOAD_HIT_DIAMETER]'s own KDoc); outside it (the annulus, including the square bounding
+ * box's corners) → the **existing, unchanged** jog nudge behavior
  * (direction by which half is pressed, one immediate [JOG_TAP_DELTA] nudge on press, then
  * tap-and-hold repeats every [JOG_HOLD_REPEAT_INTERVAL_MS] after [JOG_HOLD_INITIAL_DELAY_MS]) — the
  * two gestures never compete for the same tap. The outer ring is drawn dashed via
@@ -638,17 +717,20 @@ private fun Jog(deckLabel: String, onLoad: () -> Unit, onJogNudge: (Float) -> Un
                 )
             }
             .pointerInput(Unit) {
-                // Story 2.20 review (density patch): the inner "load" circle's radius is derived
-                // from the LIVE minDimension at each press, not (JOG_INNER_DIAMETER / 2).toPx()
-                // computed once against the layout's initial density — under a fold/rotation the
-                // old constant could disagree with the actually-composed inner circle. The ratio
-                // is density-free, so this stays correct no matter how dp land on the screen.
-                val innerRatio = JOG_INNER_DIAMETER.value / JOG_OUTER_DIAMETER.value
+                // Story 2.20 review (density patch): the load hit-test radius is derived from the
+                // LIVE minDimension at each press, not a ratio computed once against the layout's
+                // initial density — under a fold/rotation the old constant could disagree with
+                // the actually-composed circle. The ratio is density-free, so this stays correct
+                // no matter how dp land on the screen.
+                // Story 2.20 second-pass review (patch): hits-test against JOG_LOAD_HIT_DIAMETER
+                // (>=48dp) — NOT JOG_INNER_DIAMETER, the smaller circle actually drawn — see
+                // JOG_LOAD_HIT_DIAMETER's own KDoc for why.
+                val loadHitRatio = JOG_LOAD_HIT_DIAMETER.value / JOG_OUTER_DIAMETER.value
                 detectTapGestures(
                     onPress = { offset ->
                         val center = Offset(size.width / 2f, size.height / 2f)
-                        val innerRadiusPx = kotlin.math.min(size.width, size.height) / 2f * innerRatio
-                        if ((offset - center).getDistance() <= innerRadiusPx) {
+                        val loadHitRadiusPx = kotlin.math.min(size.width, size.height) / 2f * loadHitRatio
+                        if ((offset - center).getDistance() <= loadHitRadiusPx) {
                             onLoad()
                         } else {
                             val slower = offset.x < size.width / 2f

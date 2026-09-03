@@ -246,7 +246,7 @@ object MixerReducer {
         is Command.TempoAutomationResumed -> deckId
         is Command.DeckJogNudged -> deckId
         is Command.PhaseAutomationResumed -> deckId
-        is Command.SelectTransportDeck -> deckId
+        is Command.SelectTransportDeck -> deckId // unreachable — intercepted by the early return above; kept for exhaustiveness.
         is Command.CrossfaderChanged -> null
         is Command.MixWindowChanged -> null
         is Command.AutoDjEngagedChanged -> null

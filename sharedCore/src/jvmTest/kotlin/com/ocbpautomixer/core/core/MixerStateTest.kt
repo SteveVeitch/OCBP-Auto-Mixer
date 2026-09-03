@@ -115,15 +115,33 @@ class MixerStateTest {
     // override resolved AHEAD of the automatic branches.
 
     @Test
-    fun `resolveSharedTransportDeck honors transportTargetDeckId over a PLAYING deck on the other side`() {
-        // The whole point of the deck-switch affordance: a loaded-but-idle deck is reachable
-        // from the shared transport even while the OTHER deck is playing.
+    fun `resolveSharedTransportDeck lets an unambiguously PLAYING deck win over a transportTargetDeckId pointing elsewhere`() {
+        // Story 2.20 second-pass review (decision fix): the exact scenario the decision found -
+        // an earlier deck-switch tap targeted DECK_2, which is now merely loaded-but-PAUSED, while
+        // DECK_1 independently started PLAYING (e.g. the auto-DJ's continuous loop advanced to
+        // it). The shared transport must follow the audibly-playing deck, never the stale target.
         val state = MixerState(
             decks = mapOf(
                 DeckId.DECK_1 to DeckState(id = DeckId.DECK_1, transportState = DeckTransportState.PLAYING),
+                DeckId.DECK_2 to DeckState(id = DeckId.DECK_2, transportState = DeckTransportState.PAUSED, nowPlayingTrackId = 2L),
+            ),
+            transportTargetDeckId = DeckId.DECK_2,
+        )
+        assertEquals(DeckId.DECK_1, state.resolveSharedTransportDeck())
+    }
+
+    @Test
+    fun `resolveSharedTransportDeck honors transportTargetDeckId to disambiguate two loaded-but-idle decks`() {
+        // The deck-switch affordance's actual designed purpose (Story 2.20 review): when NEITHER
+        // deck is PLAYING (the ambiguous case), an explicit target still lets the user pick which
+        // loaded-but-idle deck the shared transport acts on, overriding a stale lastActiveDeckId.
+        val state = MixerState(
+            decks = mapOf(
+                DeckId.DECK_1 to DeckState(id = DeckId.DECK_1, transportState = DeckTransportState.STOPPED, nowPlayingTrackId = 1L),
                 DeckId.DECK_2 to DeckState(id = DeckId.DECK_2, transportState = DeckTransportState.STOPPED, nowPlayingTrackId = 2L),
             ),
             transportTargetDeckId = DeckId.DECK_2,
+            lastActiveDeckId = DeckId.DECK_1, // deliberately the OTHER deck - the target must win
         )
         assertEquals(DeckId.DECK_2, state.resolveSharedTransportDeck())
     }
