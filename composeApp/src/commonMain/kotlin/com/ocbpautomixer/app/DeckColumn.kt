@@ -414,8 +414,11 @@ private fun EqFader(
     // coroutine (pointerInput(Unit) never restarts) always reads the CURRENT authoritative value
     // when a new drag begins - fixes a real tap-to-jump bug: the previous implementation snapped
     // the value to the raw touch-down position on every onDragStart, contradicting this
-    // composable's own "continuous drag, not tap-to-set" contract. Now a drag only ever moves the
-    // value RELATIVE to wherever it already was, exactly like a real fader/knob.
+    // composable's drag-only contract at the time (Story 2.7; superseded by Story 2.21's
+    // dual-gesture contract in the class KDoc above — this fix's RELATIVE-drag guarantee is
+    // exactly what Story 2.21's slop-gated drag path still relies on, unchanged). Now a drag
+    // only ever moves the value RELATIVE to wherever it already was, exactly like a real
+    // fader/knob.
     val currentValue = rememberUpdatedState(value)
     val valuePercent = (value.coerceIn(0f, 1f) * 100).toInt()
     Box(
@@ -430,27 +433,54 @@ private fun EqFader(
                         val down = awaitFirstDown()
                         val pointerId = down.id
                         var lastPosition = down.position
+                        var totalXDelta = 0f
                         var totalYDelta = 0f
                         var dragBaseValue = currentValue.value
                         var dragging = false
                         while (true) {
                             val change = awaitPointerEvent().changes.firstOrNull { it.id == pointerId } ?: break
                             if (change.pressed) {
+                                val deltaX = change.position.x - lastPosition.x
                                 val deltaY = change.position.y - lastPosition.y
                                 lastPosition = change.position
                                 if (!dragging) {
+                                    // Story 2.21 second-pass review (patch): consume pre-slop
+                                    // movement too, matching detectDragGestures' own progressive
+                                    // consumption - previously only post-slop drag events were
+                                    // consumed, leaving every pre-slop move (and the release
+                                    // below) unconsumed and visible to any future sibling/ancestor
+                                    // gesture handler.
+                                    change.consume()
+                                    totalXDelta += deltaX
                                     totalYDelta += deltaY
-                                    if (kotlin.math.abs(totalYDelta) > touchSlopPx) {
+                                    // Story 2.21 second-pass review (patch): the slop-crossing
+                                    // check is now 2D distance (matching Compose's own
+                                    // awaitTouchSlopOrCancellation), not this axis alone - a large
+                                    // swipe purely on the orthogonal axis must not stay classified
+                                    // as "still under slop" all the way to release, where it would
+                                    // wrongly fire as a tap-to-set.
+                                    if (kotlin.math.hypot(totalXDelta, totalYDelta) > touchSlopPx) {
                                         dragging = true
                                         dragBaseValue = currentValue.value
-                                    } else {
-                                        continue
+                                        // Story 2.21 second-pass review (patch): the crossing
+                                        // frame applies the FULL accumulated pre-slop movement
+                                        // (totalYDelta), not just this frame's own deltaY -
+                                        // otherwise up to touchSlopPx of real finger movement is
+                                        // silently dropped right at the start of every drag,
+                                        // diverging from Compose's own reference drag detectors,
+                                        // which apply the accumulated overSlop on the first
+                                        // post-slop callback.
+                                        if (heightPx > 0) {
+                                            dragBaseValue = (dragBaseValue - totalYDelta / heightPx).coerceIn(0f, 1f)
+                                            onValueChange(dragBaseValue)
+                                        }
                                     }
-                                }
-                                change.consume()
-                                if (heightPx > 0) {
-                                    dragBaseValue = (dragBaseValue - deltaY / heightPx).coerceIn(0f, 1f)
-                                    onValueChange(dragBaseValue)
+                                } else {
+                                    change.consume()
+                                    if (heightPx > 0) {
+                                        dragBaseValue = (dragBaseValue - deltaY / heightPx).coerceIn(0f, 1f)
+                                        onValueChange(dragBaseValue)
+                                    }
                                 }
                             } else {
                                 // The pointer is up or the gesture was cancelled. A cancelled
@@ -461,6 +491,10 @@ private fun EqFader(
                                     val tapped = (1f - change.position.y / heightPx).coerceIn(0f, 1f)
                                     onValueChange(tapped)
                                 }
+                                // Story 2.21 second-pass review (patch): consume the release too,
+                                // after the cancellation check above (which needs the ORIGINAL
+                                // isConsumed state to detect a cancelled gesture correctly).
+                                change.consume()
                                 break
                             }
                         }

@@ -50,6 +50,13 @@ private val TAP_TO_SET_TOUCH_SLOP = 8.dp
  * existing relative-delta drag unchanged. This **supersedes** Story 2.7's documented
  * drag-only decision as a conscious product-direction change — not a reintroduction of the
  * tap-to-jump bug that review found and fixed.
+ *
+ * **Story 2.21 second-pass review (patch).** The interactive hit-test zone is a 48dp-tall outer
+ * `Box` (this project's own UX-DR20/FR-2.1 `>=48dp` touch-target floor — previously only 12dp,
+ * well under it, matching the exact gap Story 2.20's review already found and fixed for
+ * `EqFader`/`TempoSlider`), containing the unchanged 12dp visual track centered inside it —
+ * `widthPx`/the drag-value math are UNCHANGED (still keyed off this outer `Box`'s own width,
+ * still 160dp).
  */
 @Composable
 fun Crossfader(
@@ -63,64 +70,102 @@ fun Crossfader(
     Box(
         modifier = modifier
             .width(160.dp)
-            .height(12.dp)
+            .height(48.dp)
             .onSizeChanged { widthPx = it.width }
-            .background(UiColors.ControlTrack, UiShapes.Full)
-.pointerInput(Unit) {
-                    val touchSlopPx = TAP_TO_SET_TOUCH_SLOP.toPx()
-                    while (true) {
-                        awaitPointerEventScope {
-                            val down = awaitFirstDown()
-                            val pointerId = down.id
-                            var lastPosition = down.position
-                            var totalXDelta = 0f
-                            var dragBaseValue = currentValue.value
-                            var dragging = false
-                            while (true) {
-                                val change = awaitPointerEvent().changes.firstOrNull { it.id == pointerId } ?: break
-                                if (change.pressed) {
-                                    val deltaX = change.position.x - lastPosition.x
-                                    lastPosition = change.position
-                                    if (!dragging) {
-                                        totalXDelta += deltaX
-                                        if (kotlin.math.abs(totalXDelta) > touchSlopPx) {
-                                            dragging = true
-                                            dragBaseValue = currentValue.value
-                                        } else {
-                                            continue
+            .pointerInput(Unit) {
+                val touchSlopPx = TAP_TO_SET_TOUCH_SLOP.toPx()
+                while (true) {
+                    awaitPointerEventScope {
+                        val down = awaitFirstDown()
+                        val pointerId = down.id
+                        var lastPosition = down.position
+                        var totalXDelta = 0f
+                        var totalYDelta = 0f
+                        var dragBaseValue = currentValue.value
+                        var dragging = false
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == pointerId } ?: break
+                            if (change.pressed) {
+                                val deltaX = change.position.x - lastPosition.x
+                                val deltaY = change.position.y - lastPosition.y
+                                lastPosition = change.position
+                                if (!dragging) {
+                                    // Story 2.21 second-pass review (patch): consume pre-slop
+                                    // movement too, matching detectDragGestures' own progressive
+                                    // consumption - previously only post-slop drag events were
+                                    // consumed, leaving every pre-slop move (and the release
+                                    // below) unconsumed and visible to any future sibling/ancestor
+                                    // gesture handler.
+                                    change.consume()
+                                    totalXDelta += deltaX
+                                    totalYDelta += deltaY
+                                    // Story 2.21 second-pass review (patch): the slop-crossing
+                                    // check is now 2D distance (matching Compose's own
+                                    // awaitTouchSlopOrCancellation), not this axis alone - a large
+                                    // swipe purely on the orthogonal axis must not stay classified
+                                    // as "still under slop" all the way to release, where it would
+                                    // wrongly fire as a tap-to-set.
+                                    if (kotlin.math.hypot(totalXDelta, totalYDelta) > touchSlopPx) {
+                                        dragging = true
+                                        dragBaseValue = currentValue.value
+                                        // Story 2.21 second-pass review (patch): the crossing
+                                        // frame applies the FULL accumulated pre-slop movement
+                                        // (totalXDelta), not just this frame's own deltaX -
+                                        // otherwise up to touchSlopPx of real finger movement is
+                                        // silently dropped right at the start of every drag,
+                                        // diverging from Compose's own reference drag detectors,
+                                        // which apply the accumulated overSlop on the first
+                                        // post-slop callback.
+                                        if (widthPx > 0) {
+                                            dragBaseValue = (dragBaseValue + totalXDelta / widthPx).coerceIn(0f, 1f)
+                                            onValueChange(dragBaseValue)
                                         }
                                     }
+                                } else {
                                     change.consume()
                                     if (widthPx > 0) {
                                         dragBaseValue = (dragBaseValue + deltaX / widthPx).coerceIn(0f, 1f)
                                         onValueChange(dragBaseValue)
                                     }
-                                } else {
-                                    // The pointer is up or the gesture was cancelled. A cancelled
-                                    // release arrives with its change consumed (same shape
-                                    // `detectTapGestures`'s waitForUpOrCancellation checks) — never
-                                    // interpret a cancellation as a tap-to-set.
-                                    if (!dragging && !change.isConsumed && widthPx > 0) {
-                                        val tapped = (change.position.x / widthPx).coerceIn(0f, 1f)
-                                        onValueChange(tapped)
-                                    }
-                                    break
                                 }
+                            } else {
+                                // The pointer is up or the gesture was cancelled. A cancelled
+                                // release arrives with its change consumed (same shape
+                                // `detectTapGestures`'s waitForUpOrCancellation checks) — never
+                                // interpret a cancellation as a tap-to-set.
+                                if (!dragging && !change.isConsumed && widthPx > 0) {
+                                    val tapped = (change.position.x / widthPx).coerceIn(0f, 1f)
+                                    onValueChange(tapped)
+                                }
+                                // Story 2.21 second-pass review (patch): consume the release too,
+                                // after the cancellation check above (which needs the ORIGINAL
+                                // isConsumed state to detect a cancelled gesture correctly).
+                                change.consume()
+                                break
                             }
                         }
                     }
                 }
+            }
             .semantics {
                 role = Role.Button
                 contentDescription = "Crossfader, $valuePercent percent"
             },
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth(value.coerceIn(0.01f, 0.99f))
+                .width(160.dp)
                 .height(12.dp)
-                .background(UiColors.ControlCap, UiShapes.Full),
-        )
+                .background(UiColors.ControlTrack, UiShapes.Full),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(value.coerceIn(0.01f, 0.99f))
+                    .height(12.dp)
+                    .background(UiColors.ControlCap, UiShapes.Full),
+            )
+        }
     }
 }

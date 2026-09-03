@@ -4,7 +4,7 @@ baseline_commit: 48ea50e35995686001f11f51a9544038bb354cff
 
 # Story 2.21: Tap-to-move: Master Volume, EQ, Crossfader
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -160,6 +160,173 @@ unassigned action item (§4.6).
         immediate jump; drag starting from a tapped position and confirm relative continuation;
         confirm Tempo remains drag/bump-only with no tap-to-jump.
 
+### Review Findings
+
+Code review run 2026-09-03 against `git diff 9433381~1 9433381` (commit `9433381`, "Story 2.21
+close-out," diffed against its immediate parent `cb18fa4` — a clean, isolated diff of exactly
+what this story changed, unaffected by any later commits). Three parallel layers (Blind Hunter,
+Edge Case Hunter, Acceptance Auditor). Triaged to 0 decision-needed + 7 patch + 3 defer + 7
+dismissed.
+
+**`patch`**
+
+- [x] [Review][Patch] **`Crossfader.kt`'s new `pointerInput` block has a real indentation defect**
+  [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/Crossfader.kt:69] — `.pointerInput(Unit)
+  {` sits at column 0 while every sibling line in the same `Modifier` chain (`:64-68`, `:112`) is
+  indented 12 spaces; the matching closing brace is one level shallower than its siblings.
+  Confirmed independently by both the Blind Hunter and the Acceptance Auditor, and by direct
+  inspection of the live file. Trivial formatting fix, no functional impact. **Resolved: applied**
+  — subsumed into the full gesture-block rewrite below (patches 3/4/5), which reindents the whole
+  block correctly throughout.
+
+- [x] [Review][Patch] **Stale inline comments contradict the fresh AC-5 KDoc immediately above
+  them** [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/MasterVolumeFader.kt:63-64,
+  composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/DeckColumn.kt (EqFader's inline comment
+  a few lines below its own class KDoc)] — `MasterVolumeFader.kt:63-64` reads "review, code review
+  2026-08-16: ...same tap-to-jump fix as EqFader" (harmless, still accurate) but `EqFader`'s own
+  equivalent inline comment still asserts, present-tense, "...contradicting this composable's own
+  'continuous drag, not tap-to-set' contract" — a claim the class-level KDoc three lines above it
+  (rewritten by this exact story for AC-5) just said no longer holds. Subtask 4.2 said to
+  "explicitly supersede... rather than deleting it silently" — the class-level KDoc phrase was
+  correctly superseded, but this second, adjacent occurrence of the same stale claim was left
+  untouched and now reads as self-contradictory. **Resolved: applied** — `EqFader`'s inline comment
+  in `DeckColumn.kt` reworded to describe the historical Story 2.7 fix without asserting a present
+  drag-only contract, explicitly cross-referencing Story 2.21's dual-gesture KDoc above it.
+
+- [x] [Review][Patch] **The pre-slop `continue` branch and the tap/cancel release branch never
+  call `change.consume()`, in all three files** [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/MasterVolumeFader.kt:95-97,109-112;
+  Crossfader.kt:89-91,103-106; DeckColumn.kt (EqFader)'s equivalent lines] — confirmed by direct
+  reading: the `if (!dragging) { ...; } else { continue }` branch jumps back to the top of the
+  `while(true)` loop before ever reaching the shared `change.consume()` call below it, and the
+  release/cancel `else` branch computes/dispatches the tapped value (or does nothing) without ever
+  calling `consume()` either. The adjacent comment claims parity with "`detectTapGestures`'s
+  `waitForUpOrCancellation`," but that reference implementation consumes both events; this
+  reimplementation consumes neither. Currently harmless (no sibling/ancestor gesture handler
+  shares these controls' hit-test region today), but a real, unambiguous gap versus the documented
+  reference behavior and this codebase's own established defensive-consumption discipline
+  elsewhere. **Fix:** add `change.consume()` in the pre-slop branch before `continue`, and in the
+  release/cancel branch after computing (or declining) the tapped value. **Resolved: applied** —
+  in all 3 files: the pre-slop branch now calls `change.consume()` immediately (before the
+  slop-crossing check); the release/cancel branch now calls `change.consume()` after the
+  cancellation/tap-to-set check (which still reads the ORIGINAL `isConsumed` first, so cancellation
+  detection is unaffected).
+
+- [x] [Review][Patch] **Slop-crossing math applies only the triggering event's own delta, not the
+  accumulated pre-slop movement, on the frame where dragging begins — in all three files**
+  [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/MasterVolumeFader.kt:90-103;
+  Crossfader.kt:84-97; DeckColumn.kt (EqFader)'s equivalent lines] — independently found by all 3
+  review layers via different methods (adversarial reading, edge-case walking, and direct
+  spec-matching against AC-2's "completely unchanged" framing). Confirmed by hand-tracing: when
+  `totalYDelta`/`totalXDelta` first exceeds `touchSlopPx`, `dragBaseValue` resets to
+  `currentValue.value` and is then adjusted by only *that frame's* `deltaY`/`deltaX` — not the full
+  accumulated pre-slop `totalYDelta`/`totalXDelta`. Compose's own reference drag detectors instead
+  apply the accumulated `overSlop` on the crossing frame. Net effect: a gradual drag spread across
+  several small move events silently "loses" up to `touchSlopPx` (8dp) of the user's actual finger
+  movement right at the start of every drag — a real, if subtle, divergence from "unchanged"
+  behavior, never exercised by the current test suite (all 3 drag-past-slop tests cross the whole
+  slop budget in one single `moveBy` call). **Fix:** on the frame where `dragging` transitions
+  `false` → `true`, apply the accumulated `totalYDelta`/`totalXDelta` (not the frame's own
+  `deltaY`/`deltaX`) to `dragBaseValue`; subsequent frames continue using their own per-frame delta
+  as today. **Resolved: applied** — in all 3 files, the crossing-frame branch now applies
+  `totalYDelta`/`totalXDelta` (not `deltaY`/`deltaX`) exactly once, on the same frame `dragging`
+  flips to `true`; the `else` (already-dragging) branch continues using per-frame deltas unchanged,
+  restructured as an explicit if/else (no `continue`) so the two paths can never double-apply a
+  frame's movement.
+
+- [x] [Review][Patch] **Touch-slop is measured on a single axis only — the orthogonal axis is
+  never checked, in all three files** [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/MasterVolumeFader.kt:88-98
+  (`totalYDelta` only); Crossfader.kt:82-92 (`totalXDelta` only); DeckColumn.kt (EqFader)'s
+  equivalent lines] — found by the Edge Case Hunter. A gesture that moves substantially along the
+  orthogonal axis (e.g. a long horizontal swipe across a vertical EQ fader) while staying under
+  slop on the *tracked* axis is never classified as a drag — `dragging` stays `false` all the way
+  to release, and the release handler then fires tap-to-set based on the release position's
+  in-axis coordinate, even though the user never intended to touch this control at all. Compose's
+  own reference implementations (`detectDragGestures`/`awaitTouchSlopOrCancellation`) check
+  accumulated 2D displacement for the slop decision, not a single axis. **Fix:** accumulate both
+  `totalXDelta` and `totalYDelta` regardless of which axis the control cares about, and gate the
+  slop-crossing check on `kotlin.math.hypot(totalXDelta, totalYDelta) > touchSlopPx`; the actual
+  value-drag math stays single-axis as today once `dragging` is `true`. **Resolved: applied** — all
+  3 files now accumulate both `totalXDelta`/`totalYDelta` regardless of the control's own axis, and
+  gate the slop-crossing decision on `kotlin.math.hypot(totalXDelta, totalYDelta) > touchSlopPx`;
+  the value-drag math itself remains single-axis, unchanged.
+
+- [x] [Review][Patch] **`MasterVolumeFader` (12dp wide) and `Crossfader` (12dp tall) touch targets
+  are below this project's own established ≥48dp floor** [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/MasterVolumeFader.kt:71
+  (`.width(12.dp)`), Crossfader.kt:66 (`.height(12.dp)`)] — confirmed by direct inspection of the
+  live files. `DESIGN.md`: "Folded... controls stay ≥48dp... always finger-pressable (FR-2.1)";
+  this codebase has no fold-aware sizing (established precedent), so the floor applies universally.
+  Story 2.20's own second-pass review already found and fixed this *exact* class of gap for
+  `EqFader`/`TempoSlider` in this same `DeckColumn.kt` file — `EqFader`'s track is consequently
+  already safe (48dp invisible touch zone around a 22dp visual); `MasterVolumeFader`/`Crossfader`
+  never received the equivalent treatment and remain exposed, and tap-to-set (this story) raises
+  the stakes on precise placement in a way pure relative dragging never did (an overshoot no longer
+  just nudges the value, it sets it outright). **Fix:** apply the identical, already-proven pattern
+  from Story 2.20 — wrap each control's interactive `Box` in a `>=48dp` touch zone (48dp wide for
+  `MasterVolumeFader`, 48dp tall for `Crossfader`) containing the existing narrower visual track,
+  centered within it; the drag-value math keys off the unchanged dimension (height for
+  `MasterVolumeFader`, width for `Crossfader`) so only the orthogonal dimension changes.
+  **Resolved: applied** — `MasterVolumeFader`'s outer interactive `Box` widened to 48dp (containing
+  the unchanged 12dp visual track, centered); `Crossfader`'s outer interactive `Box` heightened to
+  48dp (containing the unchanged 12dp visual track, centered) — both use the exact same
+  "bigger invisible touch zone around a smaller visual" technique already proven for `EqFader`.
+  `heightPx`/`widthPx` still key off the outer `Box`'s unchanged dimension, so the drag-value math
+  is untouched.
+
+- [x] [Review][Patch] **EQ tap-to-set/drag-past-slop coverage tests only the bass band; mid/treble
+  are independently wired at their own call sites and never exercised**
+  [composeApp/src/desktopTest/kotlin/com/ocbpautomixer/app/FaderTapToSetTest.kt,
+  composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/DeckColumn.kt:361-378 (`EqFaderRow`'s
+  three independently-parameterized `EqFader` call sites)] — the shared-composable justification
+  ("all three bands share this single composable") is reasonable but unverified: each band's own
+  call site independently wires its own `value`/`automationEngaged`/`onValueChange`/
+  `contentDescriptionLabel`, so a copy-paste slip at the mid/treble call sites would not be caught
+  by testing bass alone. **Fix:** add at least one more test (e.g. for the treble band) covering
+  tap-to-set, closing the "one call site represents all three" assumption gap cheaply.
+  **Resolved: applied** — new `eqFader_treble_tapUnderSlop_setsAbsolutePosition` test added to
+  `FaderTapToSetTest.kt`, mirroring the existing bass test's pattern at a different tap offset —
+  `:composeApp:desktopTest` green (8/8, up from 7/7).
+
+**`defer`**
+
+- [x] [Review][Defer] **Cross-target (Android) parity for this gesture code is unverified — only
+  desktop Compose UI tests exist** [composeApp/src/desktopTest/kotlin/com/ocbpautomixer/app/FaderTapToSetTest.kt] —
+  deferred, already tracked: Task 5 Subtask 5.3 (manual on-device verification) is honestly left
+  unchecked in this story's own Tasks section, and `sprint-status.yaml` already carries an open
+  action item for a future cross-target parity spot-check on this exact surface (filed via
+  `sprint-change-proposal-2026-09-01.md`). Not silently dropped, appropriately out of this review's
+  scope to force right now.
+- [x] [Review][Defer] **No defense against, or test of, a second concurrent pointer touching the
+  same control mid-gesture** [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/MasterVolumeFader.kt:86,
+  Crossfader.kt:80, DeckColumn.kt (EqFader)'s equivalent line — all use `changes.firstOrNull { it.id
+  == pointerId } ?: break`, silently ignoring any other pointer] — deferred: a real gap (the
+  replaced `detectDragGestures` had built-in, battle-tested multi-pointer robustness this hand-rolled
+  state machine doesn't reproduce), but low real-world likelihood for a single-hand-operated DJ
+  control, and properly designing/verifying a fix needs real multi-touch hardware, not just a blind
+  code patch. Desktop's single-cursor test harness structurally cannot exercise or prove this path.
+- [x] [Review][Defer] **The claimed "project owner's approval" for the new test-only Gradle
+  dependency (AC-3 deviation) is not corroborated by any artifact** [composeApp/build.gradle.kts,
+  `_bmad-output/implementation-artifacts/2-21-tap-to-move-master-volume-eq-crossfader.md`'s own
+  Completion Notes] — deferred: `sprint-change-proposal-2026-09-01.md` (the story's own cited
+  scope source) contains zero mention of this dependency or any pre-authorized AC-3 exception, so
+  the "approval" claim rests solely on the dev agent's own self-report. Moot in practice: two
+  subsequent stories (2.20, 2.23) have since built their own Compose UI tests on top of this exact
+  dependency, making retroactive removal impractical regardless of the historical record.
+
+**Dismissed as noise:** tap-to-set aborting EQ automation on any deliberate touch (this is the
+correct, intended consequence of AD-4's own "user input wins over automation per control" — a tap
+is genuine user input, not an accidental system event, not a bug); ~35 lines of gesture code
+triplicated verbatim across 3 files (explicitly sanctioned by this story's own AC-4, a known,
+deliberate, already-accepted tradeoff); self-attested test results having no CI artifact
+(project-wide, already-explicitly-deferred infrastructure gap per the architecture docs, not
+specific to this diff); exact-slop-boundary (`==`) behavior being unspecified/untested (a
+vanishingly narrow edge case; the current strict `>` choice is reasonable and defensible); a
+zero-size tap being silently swallowed when `heightPx`/`widthPx` isn't measured yet (matches this
+exact codebase's own pre-existing convention for the drag path too; unreachable in practice for a
+real human tap since layout measurement completes before any input is possible); a Completion
+Notes wording overclaim ("multiple offsets" for EQ when only one was tested — the EQ coverage
+patch above makes this accurate anyway); `kotlin.math.abs()` fully qualified inline instead of
+imported once (cosmetic style nit, zero functional impact).
+
 ## Dev Notes
 
 - This is a small, `composeApp`-only, UI-gesture-layer story — no `sharedCore`/`platformAudio`
@@ -312,6 +479,29 @@ than introducing a new shared constants file opportunistically.
   Completion Note). Marks Story status `in-progress` → `review`. Subtask 5.3 (manual on-device
   verification) intentionally left unchecked for the human/AVD session.
 
+- **2026-09-03** — Code review (Blind Hunter + Edge Case Hunter + Acceptance Auditor, run against
+  `git diff 9433381~1 9433381` — this story's own isolated close-out commit). Triaged to 0
+  decision + 7 patch + 3 defer + 7 dismissed; all 7 patches applied. `Crossfader.kt`'s regressed
+  indentation fixed (subsumed into the gesture-block rewrite below); `EqFader`'s stale inline
+  comment (still asserting a "continuous drag, not tap-to-set" contract Story 2.21's own KDoc
+  three lines above it had just superseded) reworded to reference the historical fix without the
+  contradiction; all three gesture blocks (`MasterVolumeFader`, `Crossfader`, `EqFader`) rewritten
+  to: consume the pre-slop and release/cancel events (previously unconsumed, a real gap versus the
+  replaced `detectDragGestures`' progressive consumption); apply the accumulated pre-slop movement
+  (not just the crossing frame's own delta) when a drag begins, closing a subtle "silently drops
+  up to 8dp of real finger movement" divergence from "unchanged" drag behavior independently found
+  by all 3 review layers; gate the slop-crossing decision on 2D distance (`hypot`) instead of a
+  single axis, closing a real misfire path where a large orthogonal-axis swipe could wrongly land
+  as a tap-to-set at release. `MasterVolumeFader`/`Crossfader` touch targets widened to the project's
+  own established ≥48dp floor (the exact gap Story 2.20's review already found and fixed for
+  `EqFader`/`TempoSlider` in this same file) via the identical "invisible touch zone around an
+  unchanged narrower visual" technique. New `eqFader_treble_tapUnderSlop_setsAbsolutePosition` test
+  closes the "only bass band tested" coverage gap. 3 findings deferred to `deferred-work.md`
+  (Android on-device parity still pending, already tracked; multi-pointer robustness; the AC-3
+  test-dependency deviation's unconfirmed historical approval). Full regression green throughout
+  (`:sharedCore:jvmTest` 436/436, `:platformAudio:desktopTest` 78/78, `:composeApp:desktopTest`
+  31/31, fresh via `--rerun-tasks`). Status → done.
+
 ## Dev Agent Record
 
 ### Agent Model Used
@@ -330,6 +520,14 @@ than introducing a new shared constants file opportunistically.
   Press/Move/Release); cancellation is instead detected via the release change's `isConsumed`.
   Both were caught and fixed by the desktop UI-test injection, which drove real repeated pointer
   events through the Skiko renderer.
+- **Second-pass code review regression** (2026-09-03, JAVA_HOME pinned to
+  `C:\Users\steve\AppData\Local\ocbp-tools\jdk-21.0.12+8`, Temurin 21): ran
+  `.\gradlew.bat --rerun-tasks :sharedCore:jvmTest :platformAudio:desktopTest :composeApp:desktopTest`
+  (genuinely fresh, not incremental) — `BUILD SUCCESSFUL`. Exact counts from the JUnit XML reports:
+  `sharedCore:jvmTest` 436/436, `platformAudio:desktopTest` 78/78, `composeApp:desktopTest` 31/31
+  (up from 30 — the new treble EQ test), zero failures anywhere. `FaderTapToSetTest` itself: 8/8,
+  confirmed the new gesture-block rewrite (consume-everywhere + accumulated-delta + 2D-slop-check)
+  preserves every existing tap/drag assertion exactly while adding the new treble coverage.
 
 ### Completion Notes List
 
@@ -358,16 +556,30 @@ than introducing a new shared constants file opportunistically.
 - No `sprint-status.yaml` was edited beyond flipping `2-21` to `in-progress` during the session
   and to `review` at close-out (tracking statuses of sibling stories from the 2026-09-01 session
   were already present and are committed untouched).
+- **Second-pass code review complete** (2026-09-03): resolved all 7 patch findings from a fresh,
+  independent 3-layer review of this story's own isolated commit. Consume-everywhere discipline,
+  accumulated-delta-on-crossing-frame, and 2D-distance slop gating are now identical across all
+  three gesture blocks (`MasterVolumeFader`, `Crossfader`, `EqFader`); `MasterVolumeFader`/
+  `Crossfader` touch targets now meet the same ≥48dp floor `EqFader`/`TempoSlider` already met via
+  Story 2.20's own review. 1 new test (treble EQ tap-to-set). Full regression green (see Debug Log
+  References above). 3 findings deferred to `deferred-work.md`, none blocking.
 
 ### File List
 
 - `composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/MasterVolumeFader.kt` (modified — full
-  file)
-- `composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/Crossfader.kt` (modified — full file)
+  file). **Second-pass review:** gesture block rewritten (consume pre-slop/release events,
+  accumulated-delta on the crossing frame, 2D-distance slop gating); interactive touch zone
+  widened 12dp → 48dp around the unchanged 12dp visual track.
+- `composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/Crossfader.kt` (modified — full file).
+  **Second-pass review:** regressed indentation fixed; same gesture-block rewrite as
+  `MasterVolumeFader`; interactive touch zone heightened 12dp → 48dp around the unchanged 12dp
+  visual track.
 - `composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/DeckColumn.kt` (modified — imports,
   `TAP_TO_SET_TOUCH_SLOP` constant, `EqFader` KDoc + pointerInput block only; `TempoSlider` and
-  the progress line untouched per AC-6/AC-7)
+  the progress line untouched per AC-6/AC-7). **Second-pass review:** `EqFader`'s stale inline
+  comment reworded; same gesture-block rewrite as `MasterVolumeFader`/`Crossfader` (touch-zone
+  width already correct since Story 2.20's own review).
 - `composeApp/build.gradle.kts` (modified — `desktopTest` adds
   `implementation(compose.desktop.uiTestJUnit4)`, approved test-only dependency)
 - `composeApp/src/desktopTest/kotlin/com/ocbpautomixer/app/FaderTapToSetTest.kt` (new — 7 AC-9
-  gesture tests)
+  gesture tests; **second-pass review** added 1 more — 8 total, including treble-band coverage)

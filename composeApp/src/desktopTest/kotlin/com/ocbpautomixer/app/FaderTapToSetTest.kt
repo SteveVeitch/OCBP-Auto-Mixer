@@ -143,6 +143,41 @@ class FaderTapToSetTest {
         assertEquals("EQ tap-to-set jumps to the tapped absolute position", expected, values[0], 0.02f)
     }
 
+    // Story 2.21 second-pass review (patch): EqFaderRow's three bands (bass/mid/treble) are each
+    // independently wired at their own call site (own value/automationEngaged/onValueChange/
+    // contentDescriptionLabel) even though they share this one EqFader composable - testing bass
+    // alone would miss a copy-paste slip at another band's call site. Covers treble too.
+    @Test
+    fun eqFader_treble_tapUnderSlop_setsAbsolutePosition() {
+        val values = mutableListOf<Float>()
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = DeckState(id = DeckId.DECK_1, eq = EqState(treble = 0.5f)),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { band, v -> if (band == EqBand.TREBLE) values.add(v) },
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                )
+            }
+        }
+        var expected = -1f
+        rule.onNodeWithContentDescription("Deck 1 treble EQ, 50 percent")
+            .performTouchInput {
+                // Track is 120dp tall. Tap at 30dp down from the top => value = 1 - (30/120).
+                val tapY = 30f * density
+                expected = 1f - tapY / (120f * density)
+                down(Offset(center.x, tapY))
+                up()
+            }
+        rule.waitForIdle()
+        assertEquals("Treble EQ tap must deliver a value exactly once", 1, values.size)
+        assertEquals("Treble EQ tap-to-set jumps to the tapped absolute position", expected, values[0], 0.02f)
+    }
+
     // AC-9c: TempoSlider keeps its drag-only (no tap-to-jump) contract — a plain tap on its track
     // must deliver no tempo value at all.
     @Test

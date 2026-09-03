@@ -52,6 +52,13 @@ private val TAP_TO_SET_TOUCH_SLOP = 8.dp
  * (that bug snapped to the raw touch-down point even when no movement happened; the drag path
  * here only engages after the slop is exceeded, exactly like the corrected pattern's
  * `onDragStart`).
+ *
+ * **Story 2.21 second-pass review (patch).** The interactive hit-test zone is a 48dp-wide outer
+ * `Box` (this project's own UX-DR20/FR-2.1 `>=48dp` touch-target floor — previously only 12dp,
+ * well under it, matching the exact gap Story 2.20's review already found and fixed for
+ * `EqFader`/`TempoSlider`), containing the unchanged 12dp visual track centered inside it —
+ * `heightPx`/the drag-value math are UNCHANGED (still keyed off this outer `Box`'s own height,
+ * still 120dp).
  */
 @Composable
 fun MasterVolumeFader(
@@ -68,10 +75,9 @@ fun MasterVolumeFader(
         Text("Master", color = UiColors.InkSecondary, style = UiType.Meta)
         Box(
             modifier = Modifier
-                .width(12.dp)
+                .width(48.dp)
                 .height(120.dp)
                 .onSizeChanged { heightPx = it.height }
-                .background(UiColors.ControlTrack, UiShapes.Full)
                 .pointerInput(Unit) {
                     val touchSlopPx = TAP_TO_SET_TOUCH_SLOP.toPx()
                     while (true) {
@@ -79,27 +85,54 @@ fun MasterVolumeFader(
                             val down = awaitFirstDown()
                             val pointerId = down.id
                             var lastPosition = down.position
+                            var totalXDelta = 0f
                             var totalYDelta = 0f
                             var dragBaseValue = currentValue.value
                             var dragging = false
                             while (true) {
                                 val change = awaitPointerEvent().changes.firstOrNull { it.id == pointerId } ?: break
                                 if (change.pressed) {
+                                    val deltaX = change.position.x - lastPosition.x
                                     val deltaY = change.position.y - lastPosition.y
                                     lastPosition = change.position
                                     if (!dragging) {
+                                        // Story 2.21 second-pass review (patch): consume pre-slop
+                                        // movement too, matching detectDragGestures' own
+                                        // progressive consumption - previously only post-slop
+                                        // drag events were consumed, leaving every pre-slop move
+                                        // (and the release below) unconsumed and visible to any
+                                        // future sibling/ancestor gesture handler.
+                                        change.consume()
+                                        totalXDelta += deltaX
                                         totalYDelta += deltaY
-                                        if (kotlin.math.abs(totalYDelta) > touchSlopPx) {
+                                        // Story 2.21 second-pass review (patch): the slop-crossing
+                                        // check is now 2D distance (matching Compose's own
+                                        // awaitTouchSlopOrCancellation), not this axis alone - a
+                                        // large swipe purely on the orthogonal axis must not stay
+                                        // classified as "still under slop" all the way to release,
+                                        // where it would wrongly fire as a tap-to-set.
+                                        if (kotlin.math.hypot(totalXDelta, totalYDelta) > touchSlopPx) {
                                             dragging = true
                                             dragBaseValue = currentValue.value
-                                        } else {
-                                            continue
+                                            // Story 2.21 second-pass review (patch): the crossing
+                                            // frame applies the FULL accumulated pre-slop movement
+                                            // (totalYDelta), not just this frame's own deltaY -
+                                            // otherwise up to touchSlopPx of real finger movement
+                                            // is silently dropped right at the start of every
+                                            // drag, diverging from Compose's own reference drag
+                                            // detectors, which apply the accumulated overSlop on
+                                            // the first post-slop callback.
+                                            if (heightPx > 0) {
+                                                dragBaseValue = (dragBaseValue - totalYDelta / heightPx).coerceIn(0f, 1f)
+                                                onValueChange(dragBaseValue)
+                                            }
                                         }
-                                    }
-                                    change.consume()
-                                    if (heightPx > 0) {
-                                        dragBaseValue = (dragBaseValue - deltaY / heightPx).coerceIn(0f, 1f)
-                                        onValueChange(dragBaseValue)
+                                    } else {
+                                        change.consume()
+                                        if (heightPx > 0) {
+                                            dragBaseValue = (dragBaseValue - deltaY / heightPx).coerceIn(0f, 1f)
+                                            onValueChange(dragBaseValue)
+                                        }
                                     }
                                 } else {
                                     // The pointer is up or the gesture was cancelled. A cancelled
@@ -110,6 +143,11 @@ fun MasterVolumeFader(
                                         val tapped = (1f - change.position.y / heightPx).coerceIn(0f, 1f)
                                         onValueChange(tapped)
                                     }
+                                    // Story 2.21 second-pass review (patch): consume the release
+                                    // too, after the cancellation check above (which needs the
+                                    // ORIGINAL isConsumed state to detect a cancelled gesture
+                                    // correctly).
+                                    change.consume()
                                     break
                                 }
                             }
@@ -117,14 +155,22 @@ fun MasterVolumeFader(
                     }
                 }
                 .semantics { contentDescription = "Master volume, $valuePercent percent" },
-            contentAlignment = Alignment.BottomCenter,
+            contentAlignment = Alignment.Center,
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height((120 * value.coerceIn(0f, 1f)).dp)
-                    .background(UiColors.ControlCap, UiShapes.Full),
-            )
+                    .width(12.dp)
+                    .height(120.dp)
+                    .background(UiColors.ControlTrack, UiShapes.Full),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height((120 * value.coerceIn(0f, 1f)).dp)
+                        .background(UiColors.ControlCap, UiShapes.Full),
+                )
+            }
         }
     }
 }
