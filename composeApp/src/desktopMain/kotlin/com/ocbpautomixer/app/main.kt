@@ -78,6 +78,9 @@ fun main() = application {
                 analysisRepository = analysisRepository,
                 tagExtractor = JvmTagExtractor(),
                 tagWriter = tagWriter,
+                // Story 2.23 (AC-8): read the user-selected analysis range live so a Settings
+                // change takes effect on the next resolution/detection without a restart.
+                analysisRangeProvider = { configStore.load().analysisRange },
             )
         }
         // Story 2.5 (AD-3): Deck 1 + MixerController are now constructed here (moved out of

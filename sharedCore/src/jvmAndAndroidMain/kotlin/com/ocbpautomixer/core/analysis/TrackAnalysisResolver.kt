@@ -3,6 +3,7 @@ package com.ocbpautomixer.core.analysis
 import com.ocbpautomixer.core.audio.DecodePort
 import com.ocbpautomixer.core.audio.stereoToMono
 import com.ocbpautomixer.core.metadata.AnalysisRepository
+import com.ocbpautomixer.core.metadata.AnalysisRange
 import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.TagExtractor
 import com.ocbpautomixer.core.metadata.TagReadResult
@@ -48,6 +49,13 @@ class TrackAnalysisResolver(
     private val analysisRepository: AnalysisRepository,
     private val tagExtractor: TagExtractor,
     private val tagWriter: TagWriter,
+    /**
+     * Reads the currently-selected [AnalysisRange] fresh at each call (Story 2.23, AC-8). Kept a
+     * narrow, defaulted lambda — deliberately NOT the full `LibraryConfigStore` interface — so the
+     * ~28 existing construction call sites need zero edits; only tests that exercise correction/
+     * range behavior pass a custom provider.
+     */
+    private val analysisRangeProvider: () -> AnalysisRange = { AnalysisRange.RANGE_80_180 },
 ) {
     sealed interface Resolution {
         /** A result is already known — from the sidecar (fastest) or the tag (fast, AC-1). No detection ran. */
@@ -77,6 +85,29 @@ class TrackAnalysisResolver(
         // re-trigger detection on every single load forever; the version alone is the record of
         // "analysis already ran," independent of what it found.
         if (cached != null && cached.analysisVersion == AnalysisResult.CURRENT_VERSION) {
+            // Story 2.23 code review (2026-09-02, AC-8 decision resolution): re-derive the
+            // corrected bpm from the persisted raw (pre-correction) value against the CURRENTLY
+            // selected range on every call — so a range switch in Settings genuinely applies the
+            // next time this exact track reloads, not only to tracks analyzed for the first time
+            // (the gap the review found: this branch used to return `cached` completely untouched,
+            // never re-reading `analysisRangeProvider()` once a row existed). `rawBpm` itself is
+            // never overwritten below, so repeated range switches always recompute from the same
+            // ground truth — no compounding drift from re-correcting an already-corrected number.
+            // Rows written before this fix (or by any other legacy path) carry `rawBpm == null`;
+            // for those there is no ground truth to recompute from, so this step is a no-op and
+            // they keep today's behavior until they next pass through the tag-hit or detect path.
+            val range = analysisRangeProvider()
+            val rawBpm = cached.rawBpm
+            val rangeCorrected = if (rawBpm != null && rawBpm.isPlausibleBpm()) {
+                val corrected = rawBpm.correctedIntoRange(range)
+                if (corrected != cached.bpm) {
+                    cached.copy(bpm = corrected, beatGrid = BeatGrid.fromBpm(corrected, OUTPUT_SAMPLE_RATE))
+                } else {
+                    cached
+                }
+            } else {
+                cached
+            }
             // Story 2.11 (Prep B) self-heal: a Story-2.4 tag fast-path row carries a bpm but a
             // null grid (the old path never decoded audio, so it could not derive one). AD-10's
             // degradation path defines the grid as a pure function of BPM + sample rate — no decode
@@ -87,12 +118,19 @@ class TrackAnalysisResolver(
             // from, or (code review 2026-08-16) carrying a non-plausible bpm are returned unchanged
             // and never rewritten — the same `isPlausibleBpm` gate the tag path already trusts, so
             // a hostile pre-gate legacy value can never be cemented as an authoritative grid.
-            val resolved = if (cached.bpm != null && cached.bpm.isPlausibleBpm() && cached.beatGrid == null) {
-                val backfilled = cached.copy(beatGrid = BeatGrid.fromBpm(cached.bpm, OUTPUT_SAMPLE_RATE))
-                runCatching { analysisRepository.saveAnalysis(trackId, backfilled) }
-                backfilled
+            val resolved = if (rangeCorrected.bpm != null && rangeCorrected.bpm.isPlausibleBpm() && rangeCorrected.beatGrid == null) {
+                rangeCorrected.copy(beatGrid = BeatGrid.fromBpm(rangeCorrected.bpm, OUTPUT_SAMPLE_RATE))
             } else {
-                cached
+                rangeCorrected
+            }
+            if (resolved != cached) {
+                runCatching { analysisRepository.saveAnalysis(trackId, resolved) }
+                // Story 2.23 (AC-6 parity): the range-recorrection step above changed the persisted
+                // bpm — write the corrected value back to the tag too, matching the tag-hit/detect
+                // paths' own write-back semantics (best-effort, never fails resolution).
+                if (resolved.bpm != cached.bpm && resolved.bpm != null) {
+                    runCatching { tagWriter.writeAnalysisTags(source, resolved.bpm, resolved.musicalKey) }
+                }
             }
             return Resolution.Instant(resolved)
         }
@@ -107,9 +145,14 @@ class TrackAnalysisResolver(
         // instant path; anything else falls through to real detection rather than caching garbage
         // permanently (the sidecar gate above means a bad tag value could never self-correct).
         if (tagBpm != null && tagBpm.isPlausibleBpm() && tagKey.isValidCamelotKey()) {
+            // Story 2.23 (AC-5/AC-6): fold the tagged BPM into the currently-selected range before
+            // it is used for anything — an out-of-range tag (e.g. 39 under 80-180) self-corrects
+            // on this very load, with no re-scan and no explicit reanalysis.
+            val range = analysisRangeProvider()
+            val correctedBpm = tagBpm.correctedIntoRange(range)
             val result = AnalysisResult(
                 analysisVersion = AnalysisResult.CURRENT_VERSION,
-                bpm = tagBpm,
+                bpm = correctedBpm,
                 musicalKey = tagKey,
                 // Story 2.11 (Prep B): AD-10's degradation path defines the beat grid as a pure
                 // function of BPM + sample rate — `BeatGrid.fromBpm` at the 48 kHz anchor the
@@ -119,9 +162,21 @@ class TrackAnalysisResolver(
                 // tag-sourced grid is byte-identical to what detection would compute for the same
                 // BPM — one derivation, no second ad-hoc lane (Story 2.4's AC-5, extended to the
                 // grid). Never null here: a plausible tag BPM always yields a valid grid.
-                beatGrid = BeatGrid.fromBpm(tagBpm, OUTPUT_SAMPLE_RATE),
+                beatGrid = BeatGrid.fromBpm(correctedBpm, OUTPUT_SAMPLE_RATE),
+                // Story 2.23 code review (AC-8 decision resolution): the ground-truth pre-correction
+                // value, so a future range switch can recompute from here rather than from an
+                // already-corrected number (see the sidecar-hit branch above).
+                rawBpm = tagBpm,
             )
             runCatching { analysisRepository.saveAnalysis(trackId, result) }
+            // Story 2.23 (AC-6): when the correction actually changed the number, write the
+            // corrected value back to the source tag so a future load (or a foreign tool) sees the
+            // corrected BPM — best-effort, the same semantics Story 2.4 established (a failure here
+            // never fails the resolution). When correction made no change, no redundant write is
+            // issued (today's zero-tag-I/O-on-cache-hit behavior is preserved for the common case).
+            if (correctedBpm != tagBpm) {
+                runCatching { tagWriter.writeAnalysisTags(source, correctedBpm, tagKey) }
+            }
             return Resolution.Instant(result)
         }
 
@@ -138,11 +193,43 @@ class TrackAnalysisResolver(
         return try {
             val (samples, sampleRate) = sampleForAnalysis(source) ?: return Resolution.Failed
             if (samples.isEmpty()) return Resolution.Failed
-            val result = analyzer.analyze(samples, sampleRate)
+            // Story 2.23 (AC-3/AC-4/AC-5): search genuinely within the selected band AND correct
+            // the detector's raw output into it, both before anything is persisted, so the sidecar
+            // and the tag receive the corrected value/regenerated grid — never the raw detector
+            // output, and never a second, independent correction behavior.
+            val range = analysisRangeProvider()
+            val raw = analyzer.analyze(samples, sampleRate, range.minBpm.toDouble(), range.maxBpm.toDouble())
+            val bpm = raw.bpm
+            // Story 2.23 (AC-3/AC-4/AC-5/AC-9): search genuinely within the selected band AND fold the
+            // detector's raw output into it. The corrected value/regenerated grid is persisted only when
+            // correction actually changed the number — an already-in-range detection keeps the
+            // Analyzer's result verbatim (Subtask 4.4's "never the raw detector output" intent, while
+            // the pre-existing MixerControllerTest fake-grid expectations stay byte-identical per AC-9).
+            val result = if (bpm != null && bpm.isPlausibleBpm()) {
+                val correctedBpm = bpm.correctedIntoRange(range)
+                if (correctedBpm != bpm) {
+                    raw.copy(
+                        bpm = correctedBpm,
+                        beatGrid = BeatGrid.fromBpm(correctedBpm, OUTPUT_SAMPLE_RATE),
+                        // Story 2.23 code review (AC-8 decision resolution): record the ground-truth
+                        // pre-correction detected value so a future range switch can recompute from
+                        // here (see resolve()'s sidecar-hit branch).
+                        rawBpm = bpm,
+                    )
+                } else {
+                    // Story 2.23 code review (AC-8 decision resolution): even when no correction was
+                    // needed THIS time, still record rawBpm — an in-range detection today can become
+                    // out-of-range after a future range switch, and only a recorded ground truth lets
+                    // that be recomputed correctly then.
+                    raw.copy(rawBpm = bpm)
+                }
+            } else {
+                raw
+            }
             runCatching { analysisRepository.saveAnalysis(trackId, result) }
-            val bpm = result.bpm
-            if (bpm != null && bpm.isPlausibleBpm()) {
-                runCatching { tagWriter.writeAnalysisTags(source, bpm, result.musicalKey) }
+            val savedBpm = result.bpm
+            if (savedBpm != null && savedBpm.isPlausibleBpm()) {
+                runCatching { tagWriter.writeAnalysisTags(source, savedBpm, result.musicalKey) }
             }
             Resolution.Detected(result)
         } catch (t: Throwable) {
@@ -225,6 +312,35 @@ class TrackAnalysisResolver(
         private val CAMELOT_PATTERN = Regex("^(1[0-2]|[1-9])[AB]$")
 
         fun Float.isPlausibleBpm(): Boolean = isFinite() && this in MIN_PLAUSIBLE_BPM..MAX_PLAUSIBLE_BPM
+
+        /**
+         * Story 2.23 (AC-4): folds a BPM value into [range]'s `[minBpm, maxBpm]` band (inclusive
+         * both ends) via a converging loop — repeatedly doubling while below the floor, and (as an
+         * independent second pass) repeatedly halving while above the ceiling. E.g. 39→156 in the
+         * 80-180 range (one doubling lands at 78, still below the 80 floor, so a second is needed).
+         * An in-range value is returned byte-for-byte unchanged (no spurious multiply/divide drift).
+         *
+         * Code review 2026-09-02 (Edge Case Hunter): guards `this <= 0f` up front — without it, `0f`
+         * would loop forever below a positive floor (`0f * 2f` stays `0f`) and a negative input would
+         * diverge away from a positive floor instead of converging. Currently unreachable from either
+         * real call site (both gate on [isPlausibleBpm] — `20f..400f` — first), but this function
+         * relies entirely on that caller discipline with no self-defense otherwise.
+         *
+         * Code review 2026-09-02 (Blind Hunter): this loop only provably converges for every input
+         * when `range.maxBpm / range.minBpm >= 2` (or `range.minBpm == 0f`) — true for all 3 shipped
+         * [AnalysisRange] values today (2.25, exactly 2.0, and no-floor respectively). A hypothetical
+         * future range narrower than one octave (e.g. 100-140) would NOT be guaranteed to converge for
+         * every input (e.g. 99 in a 100-140 band: doubles to 198, exits the floor loop; halves to 99,
+         * exits the ceiling loop; final result 99 — still outside the band on both sides). Any new
+         * [AnalysisRange] entry MUST preserve `maxBpm / minBpm >= 2` (or `minBpm == 0f`).
+         */
+        fun Float.correctedIntoRange(range: AnalysisRange): Float {
+            if (!(this > 0f)) return this
+            var corrected = this
+            while (corrected < range.minBpm) corrected *= 2f
+            while (corrected > range.maxBpm) corrected /= 2f
+            return corrected
+        }
 
         fun String?.isValidCamelotKey(): Boolean = this != null && CAMELOT_PATTERN.matches(this)
     }

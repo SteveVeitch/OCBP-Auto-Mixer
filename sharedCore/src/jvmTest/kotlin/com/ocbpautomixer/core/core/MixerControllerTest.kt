@@ -176,7 +176,7 @@ private class FakeTagWriter : TagWriter {
 }
 
 private class FakeDetectionPort(private val bpm: Float, private val key: String?) : DetectionPort {
-    override fun detectBpm(samples: FloatArray, sampleRate: Int): Float = bpm
+    override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float = bpm
     override fun detectKey(samples: FloatArray, sampleRate: Int): String? = key
     override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
         BeatGrid(startFrame = startFrame, intervalFrames = 1000L)

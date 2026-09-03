@@ -7,8 +7,15 @@ package com.ocbpautomixer.core.analysis
  * in this signature.
  */
 interface DetectionPort {
-    /** Estimated BPM, or a non-positive value if no reliable estimate could be made. */
-    fun detectBpm(samples: FloatArray, sampleRate: Int): Float
+    /**
+     * Estimated BPM, or a non-positive value if no reliable estimate could be made.
+     *
+     * [minBpm]/[maxBpm] bound the search band (Story 2.23) — defaulting to the original 60-200
+     * DJ range so callers that don't pass a band keep today's behavior. Implementations must
+     * constrain the returned BPM to `[minBpm, maxBpm]` (the lag search window itself is bounded,
+     * not merely post-filtered).
+     */
+    fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double = 60.0, maxBpm: Double = 200.0): Float
 
     /** Camelot-notation musical key (e.g. `"8A"`), or null if no reliable estimate could be made. */
     fun detectKey(samples: FloatArray, sampleRate: Int): String?

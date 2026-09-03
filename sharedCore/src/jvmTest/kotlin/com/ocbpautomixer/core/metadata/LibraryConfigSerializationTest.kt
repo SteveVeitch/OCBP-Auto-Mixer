@@ -63,6 +63,20 @@ class LibraryConfigSerializationTest {
     }
 
     @Test
+    fun `analysisRange round-trips (Story 2_23)`() {
+        val original = LibraryConfig(analysisRange = AnalysisRange.RANGE_100_200)
+        val decoded = json.decodeFromString<LibraryConfig>(json.encodeToString(LibraryConfig.serializer(), original))
+        assertEquals(original.analysisRange, decoded.analysisRange)
+    }
+
+    @Test
+    fun `config saved before Story 2_23 deserializes with analysisRange defaulting to RANGE_80_180`() {
+        val preStory223Json = """{"managedFolderName":"OCBP Auto Mixer Files","libraryRootUri":null,"libraryGrantBroken":false,"activeFilter":{"genre":null,"artist":null,"album":null,"year":null}}"""
+        val decoded = json.decodeFromString<LibraryConfig>(preStory223Json)
+        assertEquals(AnalysisRange.RANGE_80_180, decoded.analysisRange)
+    }
+
+    @Test
     fun `a managedFolderName-only change preserves libraryRootUri and libraryGrantBroken (Story 1_6, AC-3)`() {
         val original = LibraryConfig(
             managedFolderName = "OCBP Auto Mixer Files",

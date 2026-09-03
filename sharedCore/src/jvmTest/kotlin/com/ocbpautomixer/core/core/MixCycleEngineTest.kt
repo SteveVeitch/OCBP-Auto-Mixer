@@ -118,7 +118,7 @@ private class EngineFakeAudioEnginePort : AudioEnginePort {
 
 /** Detection that always throws — [TrackAnalysisResolver.detectAndPersist] turns this into Failed without writing anything. */
 private class ThrowingDetectionPort : DetectionPort {
-    override fun detectBpm(samples: FloatArray, sampleRate: Int): Float =
+    override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float =
         throw IllegalStateException("detection never lands")
 
     override fun detectKey(samples: FloatArray, sampleRate: Int): String? =
@@ -155,7 +155,7 @@ class MixCycleEngineTest {
     private class Fixture(
         decodable: Boolean = true,
         detectionPort: DetectionPort = object : DetectionPort {
-            override fun detectBpm(samples: FloatArray, sampleRate: Int): Float = 128f
+            override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float = 128f
             override fun detectKey(samples: FloatArray, sampleRate: Int): String? = "8A"
             override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
                 BeatGrid(startFrame = startFrame, intervalFrames = 1000L)

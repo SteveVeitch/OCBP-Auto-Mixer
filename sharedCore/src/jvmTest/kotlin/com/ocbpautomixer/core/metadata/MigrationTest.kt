@@ -118,9 +118,47 @@ class MigrationTest {
     }
 
     /**
+     * Story 2.23 code review (`migrations/4.sqm`, AC-8 decision resolution, 2026-09-02): proves the
+     * v4→v5 migration adds `analysis.raw_bpm` as a nullable column with existing rows surviving
+     * (defaulting to NULL, not dropped or errored on) — the exact "existing pre-2.23 DB" scenario
+     * `TrackAnalysisResolver`'s new range-recorrection step depends on tolerating gracefully.
+     */
+    @Test
+    fun `v4 schema migrates to v5 adding the raw_bpm column and preserving existing analysis rows`() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, Properties())
+        // Build a v4 database by hand — post-Story-2.16 schema, no `raw_bpm` column yet.
+        driver.execute(
+            null,
+            "CREATE TABLE tracks (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, uri TEXT NOT NULL UNIQUE, file_name TEXT NOT NULL, title TEXT NOT NULL, missing INTEGER NOT NULL DEFAULT 0)",
+            0,
+        )
+        driver.execute(
+            null,
+            """CREATE TABLE analysis (
+                track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id),
+                bpm REAL, musical_key TEXT, beat_grid_start_frame INTEGER,
+                beat_grid_interval_frames INTEGER, waveform_overview BLOB, analysis_version INTEGER NOT NULL
+            )""",
+            0,
+        )
+        driver.execute(null, "INSERT INTO tracks(uri, file_name, title) VALUES ('/music/a.mp3', 'a.mp3', 'A')", 0)
+        driver.execute(
+            null,
+            "INSERT INTO analysis(track_id, bpm, musical_key, analysis_version) VALUES (1, 156.0, '8A', 1)",
+            0,
+        )
+
+        AppDatabase.Schema.migrate(driver, oldVersion = 4, newVersion = 5)
+
+        assertEquals(true, hasColumn(driver, "analysis", "raw_bpm"))
+        assertEquals(156.0, scalarDouble(driver, "SELECT bpm FROM analysis WHERE track_id = 1"), "existing bpm row must survive")
+        assertEquals(null, scalarNullableDouble(driver, "SELECT raw_bpm FROM analysis WHERE track_id = 1"), "raw_bpm defaults to NULL for a pre-existing row")
+    }
+
+    /**
      * Story 2-16: proves the full migration chain from v1 → current version in a single call.
      * This is the exact codepath `DesktopDatabaseDriverFactory.migrateToCurrentSchema` takes
-     * for legacy databases — it detects v1, then calls `Schema.migrate(driver, 1, 4)`.
+     * for legacy databases — it detects v1, then calls `Schema.migrate(driver, 1, currentVersion)`.
      */
     @Test
     fun `v1 schema migrates all the way to current version preserving existing rows`() {
@@ -138,7 +176,7 @@ class MigrationTest {
         )
         driver.execute(null, "INSERT INTO tracks(uri, file_name, title) VALUES ('/music/a.mp3', 'a.mp3', 'A')", 0)
 
-        AppDatabase.Schema.migrate(driver, oldVersion = 1, newVersion = 4)
+        AppDatabase.Schema.migrate(driver, oldVersion = 1, newVersion = AppDatabase.Schema.version)
 
         // All tables from all migrations exist.
         assertEquals(true, hasMissingColumn(driver))
@@ -147,6 +185,8 @@ class MigrationTest {
         assertEquals(true, tableExists(driver, "no_repeat_pool"))
         assertEquals(true, tableExists(driver, "pool_state"))
         assertEquals(true, tableExists(driver, "mix_plans"))
+        // Story 2.23 code review: raw_bpm is also present at the current version.
+        assertEquals(true, hasColumn(driver, "analysis", "raw_bpm"))
         // Original row survived with correct default.
         assertEquals(1L, scalarLong(driver, "SELECT COUNT(*) FROM tracks"))
         assertEquals(0L, scalarLong(driver, "SELECT missing FROM tracks WHERE uri = '/music/a.mp3'"))
@@ -177,12 +217,48 @@ class MigrationTest {
         binders = null,
     ).value
 
+    private fun hasColumn(driver: JdbcSqliteDriver, table: String, column: String): Boolean = driver.executeQuery(
+        identifier = null,
+        sql = "PRAGMA table_info($table)",
+        mapper = { cursor ->
+            var found = false
+            while (cursor.next().value) {
+                if (cursor.getString(1) == column) found = true
+            }
+            QueryResult.Value(found)
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
     private fun scalarLong(driver: JdbcSqliteDriver, sql: String): Long = driver.executeQuery(
         identifier = null,
         sql = sql,
         mapper = { cursor ->
             cursor.next()
             QueryResult.Value(cursor.getLong(0) ?: 0L)
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    private fun scalarDouble(driver: JdbcSqliteDriver, sql: String): Double = driver.executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            cursor.next()
+            QueryResult.Value(cursor.getDouble(0) ?: 0.0)
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    private fun scalarNullableDouble(driver: JdbcSqliteDriver, sql: String): Double? = driver.executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            cursor.next()
+            QueryResult.Value(cursor.getDouble(0))
         },
         parameters = 0,
         binders = null,

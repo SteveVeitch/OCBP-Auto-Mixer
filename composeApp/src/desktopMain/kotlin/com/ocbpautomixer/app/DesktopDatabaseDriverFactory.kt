@@ -93,12 +93,14 @@ class DesktopDatabaseDriverFactory(
      * - v2: `tracks.missing` column added (1.sqm)
      * - v3: `analysis` + `phrase_points` tables added (2.sqm)
      * - v4: `no_repeat_pool` + `pool_state` + `mix_plans` tables added (3.sqm)
+     * - v5: `analysis.raw_bpm` column added (4.sqm, Story 2.23 code review)
      */
     private fun detectLegacyVersion(driver: SqlDriver): Int {
         if (!hasColumn(driver, "tracks", "missing")) return 1
         if (!tableExists(driver, "analysis")) return 2
         if (!tableExists(driver, "no_repeat_pool")) return 3
-        return 4
+        if (!hasColumn(driver, "analysis", "raw_bpm")) return 4
+        return 5
     }
 
     private fun getUserVersion(driver: SqlDriver): Long = driver.executeQuery(

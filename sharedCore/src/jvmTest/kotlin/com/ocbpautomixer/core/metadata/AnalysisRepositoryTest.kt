@@ -74,4 +74,35 @@ class AnalysisRepositoryTest {
 
         assertEquals(result, repository.loadAnalysis(trackId))
     }
+
+    @Test
+    fun `rawBpm round-trips through save and load (Story 2_23 code review, AC-8)`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://e")
+        val repository = AnalysisRepository(database)
+        val result = AnalysisResult(
+            analysisVersion = AnalysisResult.CURRENT_VERSION,
+            bpm = 156f,
+            musicalKey = "8A",
+            beatGrid = BeatGrid(startFrame = 0L, intervalFrames = 18_462L),
+            rawBpm = 39f,
+        )
+
+        repository.saveAnalysis(trackId, result)
+
+        assertEquals(result, repository.loadAnalysis(trackId))
+        assertEquals(39f, repository.loadAnalysis(trackId)?.rawBpm)
+    }
+
+    @Test
+    fun `a result with no rawBpm supplied round-trips a null rawBpm`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://f")
+        val repository = AnalysisRepository(database)
+        val result = AnalysisResult(analysisVersion = AnalysisResult.CURRENT_VERSION, bpm = 128f, musicalKey = "8A", beatGrid = null)
+
+        repository.saveAnalysis(trackId, result)
+
+        assertEquals(null, repository.loadAnalysis(trackId)?.rawBpm)
+    }
 }

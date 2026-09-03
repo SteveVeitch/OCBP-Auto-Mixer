@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
 
 /**
  * Story 2-16: proves [DesktopDatabaseDriverFactory] unifies onto SQLDelight's standard migration
- * path — no hand-rolled DDL. Tests cover: fresh DB (`Schema.create`), legacy v1/v2/v3 databases
+ * path — no hand-rolled DDL. Tests cover: fresh DB (`Schema.create`), legacy v1/v2/v3/v4 databases
  * migrated to current version via `Schema.migrate`, and the `PRAGMA user_version` lifecycle.
  */
 class DesktopDatabaseDriverFactoryTest {
@@ -186,15 +186,58 @@ class DesktopDatabaseDriverFactoryTest {
     }
 
     @Test
+    fun `a legacy v4 database migrates to current and gains the raw_bpm column`() {
+        val dbFile = File(baseDir, DEFAULT_DATABASE_NAME)
+        val setupDriver = JdbcSqliteDriver(url = "jdbc:sqlite:${dbFile.absolutePath}", properties = Properties())
+        setupDriver.execute(
+            null,
+            "CREATE TABLE tracks (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, uri TEXT NOT NULL UNIQUE, file_name TEXT NOT NULL, title TEXT NOT NULL, missing INTEGER NOT NULL DEFAULT 0)",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            """CREATE TABLE analysis (
+                track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id),
+                bpm REAL, musical_key TEXT, beat_grid_start_frame INTEGER,
+                beat_grid_interval_frames INTEGER, waveform_overview BLOB, analysis_version INTEGER NOT NULL
+            )""",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            "CREATE TABLE no_repeat_pool (track_id INTEGER NOT NULL REFERENCES tracks(id), played_at_frame INTEGER NOT NULL, session_id TEXT NOT NULL, UNIQUE(track_id, session_id))",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            "CREATE TABLE pool_state (session_id TEXT NOT NULL UNIQUE, total_pool_size INTEGER NOT NULL DEFAULT 0, analysis_pending_count INTEGER NOT NULL DEFAULT 0, exhausted INTEGER NOT NULL DEFAULT 0, last_updated_frame INTEGER NOT NULL DEFAULT 0)",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            "CREATE TABLE mix_plans (plan_id TEXT NOT NULL PRIMARY KEY, session_id TEXT NOT NULL, decision_frame INTEGER NOT NULL, serialized_plan BLOB NOT NULL)",
+            0,
+        )
+        setupDriver.execute(null, "INSERT INTO tracks(uri, file_name, title) VALUES ('/music/a.mp3', 'a.mp3', 'A')", 0)
+        setupDriver.close()
+
+        val reopened = DesktopDatabaseDriverFactory(baseDir).createDriver() as JdbcSqliteDriver
+
+        assertTrue(hasColumn(reopened, "analysis", "raw_bpm"), "raw_bpm column expected")
+        assertEquals(AppDatabase.Schema.version, getUserVersion(reopened), "user_version should be set to current after migration")
+        reopened.close()
+    }
+
+    @Test
     fun `an already-current database does not re-migrate`() {
         val dbFile = File(baseDir, DEFAULT_DATABASE_NAME)
-        // Create via factory (fresh → Schema.create → user_version=4).
+        // Create via factory (fresh → Schema.create → user_version=AppDatabase.Schema.version).
         val driver1 = DesktopDatabaseDriverFactory(baseDir).createDriver() as JdbcSqliteDriver
         driver1.close()
 
-        // Re-open — user_version is already 4, nothing should happen.
+        // Re-open — user_version is already current, nothing should happen.
         val driver2 = DesktopDatabaseDriverFactory(baseDir).createDriver() as JdbcSqliteDriver
-        assertEquals(AppDatabase.Schema.version, getUserVersion(driver2), "user_version should remain 4")
+        assertEquals(AppDatabase.Schema.version, getUserVersion(driver2), "user_version should remain at the current version")
         assertTrue(tableExists(driver2, "tracks"), "tracks table should still exist")
         driver2.close()
     }

@@ -8,11 +8,20 @@ CREATE TABLE analysis (
   -- this story - no code writes to this column yet (only bpm/musical_key/beat grid
   -- are populated by Story 2.2's Analyzer).
   waveform_overview BLOB,
-  analysis_version INTEGER NOT NULL
+  analysis_version INTEGER NOT NULL,
+  -- Story 2.23 code review (AC-8 decision resolution, 2026-09-02): the BPM value as read from the
+  -- tag or as raw detector output, BEFORE any analysis-range correction was applied. Persisted so a
+  -- later analysis-range change can recompute the corrected bpm from this ground truth on the next
+  -- resolve() call, instead of the correction being permanently frozen at whichever range was active
+  -- the first time this track was ever analyzed. NULL for rows written before this column existed, or
+  -- when there was no plausible raw value to record (kept nullable rather than backfilled/migrated -
+  -- those legacy rows simply keep today's write-once behavior until they next pass through a fresh
+  -- tag-read or detection for any other reason).
+  raw_bpm REAL
 );
 
 insertOrReplace:
-INSERT OR REPLACE INTO analysis(track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version)
+INSERT OR REPLACE INTO analysis(track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version, raw_bpm)
 VALUES (
   :track_id,
   :bpm,
@@ -23,10 +32,11 @@ VALUES (
   -- so preserve whatever a future writer already stored there instead of silently nulling it out
   -- on every re-save (review, code review 2026-08-15).
   (SELECT waveform_overview FROM analysis WHERE track_id = :track_id),
-  :analysis_version
+  :analysis_version,
+  :raw_bpm
 );
 
 selectByTrackId:
-SELECT track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, analysis_version
+SELECT track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, analysis_version, raw_bpm
 FROM analysis
 WHERE track_id = ?;

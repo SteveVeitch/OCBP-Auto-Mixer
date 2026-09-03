@@ -21,6 +21,7 @@ class AnalysisRepository(private val database: AppDatabase) {
             beat_grid_start_frame = result.beatGrid?.startFrame,
             beat_grid_interval_frames = result.beatGrid?.intervalFrames,
             analysis_version = result.analysisVersion.toLong(),
+            raw_bpm = result.rawBpm?.toDouble(),
         )
     }
 
@@ -36,6 +37,7 @@ class AnalysisRepository(private val database: AppDatabase) {
             bpm = row.bpm?.toFloat(),
             musicalKey = row.musical_key,
             beatGrid = beatGrid,
+            rawBpm = row.raw_bpm?.toFloat(),
         )
     }
 }

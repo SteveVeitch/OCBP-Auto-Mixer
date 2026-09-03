@@ -1,6 +1,7 @@
 package com.ocbpautomixer.app
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Button
 import androidx.compose.material.OutlinedTextField
 import androidx.compose.material.Surface
@@ -21,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -28,6 +32,7 @@ import com.ocbpautomixer.app.ui.UiColors
 import com.ocbpautomixer.app.ui.UiShapes
 import com.ocbpautomixer.app.ui.UiSpacing
 import com.ocbpautomixer.app.ui.UiType
+import com.ocbpautomixer.core.metadata.AnalysisRange
 
 /**
  * Minimal Settings surface (Story 1.6, AC-1/AC-2): shows the current library location read-only
@@ -45,13 +50,20 @@ fun SettingsScreen(
     errorMessage: String,
     onSave: (String) -> Unit,
     onBack: () -> Unit,
+    analysisRange: AnalysisRange,
+    onAnalysisRangeSelected: (AnalysisRange) -> Unit,
 ) {
     // Keyed on managedFolderName so a freshly (re)opened Settings always starts from the true
     // current label, never a stale edit left over from a cancelled or failed previous attempt.
     var text by remember(managedFolderName) { mutableStateOf(managedFolderName) }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(UiSpacing.S5),
+        // Code review 2026-09-02 (Blind Hunter/Edge Case Hunter): this fixed-height Column had no
+        // scroll container - the Analysis section this story adds pushes total content height
+        // further toward typical viewport limits, and larger accessibility font scales or the
+        // folded/landscape view state (first-class per AD-19) could clip the new chips off-screen
+        // with no way to reach them. A no-op when content already fits.
+        modifier = Modifier.fillMaxSize().padding(UiSpacing.S5).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(UiSpacing.S4),
     ) {
         Row(
@@ -118,5 +130,51 @@ fun SettingsScreen(
                 Text("Save")
             }
         }
+
+        // Story 2.23 (AC-2): the BPM analysis-range selector. Styled after the existing
+        // "Library location"/"Folder name" label + the MixWindowChip token choices; exactly one
+        // chip is selected at a time and tapping one applies it immediately (no separate 'Save'
+        // step, unlike the folder-name field above it).
+        Column(verticalArrangement = Arrangement.spacedBy(UiSpacing.S2)) {
+            Text("Analysis", color = UiColors.InkSecondary, style = UiType.Meta)
+            Row(horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2)) {
+                AnalysisRange.entries.forEach { range ->
+                    AnalysisRangeChip(
+                        label = range.label,
+                        selected = range == analysisRange,
+                        // Code review 2026-09-02 (Blind Hunter/Edge Case Hunter): every other
+                        // interactive control on this screen (Back, the folder-name field, Save) is
+                        // gated `enabled = !saving` - this chip row was the one omission, opening a
+                        // config read-modify-write race with an in-flight folder-rename save.
+                        enabled = !saving,
+                        onClick = { onAnalysisRangeSelected(range) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Story 2.23 (AC-2): a single BPM-range chip, copying `MixWindowChip`'s exact token choices (AccentBrand selected / SurfaceRaised idle, InkPrimary text in both states, Sm shape, ≥48dp). */
+@Composable
+private fun AnalysisRangeChip(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = UiShapes.Sm,
+        color = if (selected) UiColors.AccentBrand else UiColors.SurfaceRaised,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clickable(enabled = enabled, onClick = onClick)
+            // UX-DR23 floor: role + selection state in one merged TalkBack stop, matching
+            // MixWindowChip's own announcement convention.
+            .semantics {
+                contentDescription = "BPM analysis range, $label, ${if (selected) "selected" else "not selected"}"
+            },
+    ) {
+        Text(
+            text = label,
+            color = UiColors.InkPrimary,
+            style = UiType.ControlLabel,
+            modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
+        )
     }
 }

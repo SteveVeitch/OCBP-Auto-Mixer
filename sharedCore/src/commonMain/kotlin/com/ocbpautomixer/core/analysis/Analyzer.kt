@@ -11,8 +11,13 @@ package com.ocbpautomixer.core.analysis
  * (AD-8/AD-9).
  */
 class Analyzer(private val detectionPort: DetectionPort) {
-    fun analyze(samples: FloatArray, sampleRate: Int): AnalysisResult {
-        val bpm = detectionPort.detectBpm(samples, sampleRate).takeIf { it > 0f }
+    /**
+     * [minBpm]/[maxBpm] bound the detection search band (Story 2.23, AC-3), forwarded unchanged
+     * into [DetectionPort.detectBpm] — defaulted to 60-200 so every existing 2-arg caller keeps
+     * today's behavior.
+     */
+    fun analyze(samples: FloatArray, sampleRate: Int, minBpm: Double = 60.0, maxBpm: Double = 200.0): AnalysisResult {
+        val bpm = detectionPort.detectBpm(samples, sampleRate, minBpm, maxBpm).takeIf { it > 0f }
         val key = detectionPort.detectKey(samples, sampleRate)
         val beatGrid = bpm?.let { detectionPort.computeBeatGrid(it, sampleRate) }
         return AnalysisResult(

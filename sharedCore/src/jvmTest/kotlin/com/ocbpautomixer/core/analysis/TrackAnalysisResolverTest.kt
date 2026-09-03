@@ -9,6 +9,7 @@ import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.TagExtractor
 import com.ocbpautomixer.core.metadata.TagReadResult
 import com.ocbpautomixer.core.metadata.TagWriter
+import com.ocbpautomixer.core.metadata.AnalysisRange
 import com.ocbpautomixer.core.metadata.TrackTags
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 import kotlin.test.Test
@@ -54,7 +55,7 @@ class TrackAnalysisResolverTest {
     private class FakeDetectionPort(private val bpm: Float, private val key: String?) : DetectionPort {
         var callCount = 0
             private set
-        override fun detectBpm(samples: FloatArray, sampleRate: Int): Float {
+        override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float {
             callCount++
             return bpm
         }
@@ -252,7 +253,9 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         assertEquals(BeatGrid(startFrame = 0L, intervalFrames = 22_500L), resolution.result.beatGrid)
         assertEquals(0, detectionPort.callCount, "AC-1: no detection runs when both tag fields are present")
         assertEquals(
-            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", BeatGrid(startFrame = 0L, intervalFrames = 22_500L)),
+            // Story 2.23 code review (AC-8 decision resolution): the tag-hit path now always
+            // records rawBpm (the ground-truth pre-correction value) alongside the corrected bpm.
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", BeatGrid(startFrame = 0L, intervalFrames = 22_500L), rawBpm = 128f),
             analysisRepository.loadAnalysis(trackId),
             "the tag-read result must be cached into the sidecar so the next load takes the faster path",
         )
@@ -462,5 +465,230 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         resolver.detectAndPersist(trackId, source)
 
         assertTrue(tagWriter.writes.isEmpty(), "an implausible detected bpm must never reach the tag writer")
+    }
+
+    @Test
+    fun `Story 2_23 - tag-hit with an out-of-range bpm is folded into the selected range, cached, and written back once`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 39f, musicalKey = "8A")))
+        val tagWriter = FakeTagWriter()
+        val detectionPort = FakeDetectionPort(999f, "1A")
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(detectionPort),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagExtractor,
+            tagWriter = tagWriter,
+            analysisRangeProvider = { AnalysisRange.RANGE_80_180 },
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        // Story 2.23's worked example: 39 -> 39*2=78 (still below the 80 floor) -> 78*2=156 in [80,180].
+        assertEquals(156f, resolution.result.bpm)
+        assertEquals("8A", resolution.result.musicalKey)
+        // Grid regenerated from the corrected BPM via the single shared derivation (48 kHz anchor).
+        assertEquals(BeatGrid(startFrame = 0L, intervalFrames = 18_462L), resolution.result.beatGrid)
+        assertEquals(0, detectionPort.callCount, "the tag fast-path must never run detection")
+        // The corrected value is persisted to the sidecar AND written back to the tag exactly once.
+        assertEquals(156f, analysisRepository.loadAnalysis(trackId)?.bpm)
+        assertEquals(1, tagWriter.writes.size)
+        assertEquals(156f, tagWriter.writes.first().second)
+        assertEquals("8A", tagWriter.writes.first().third)
+    }
+
+    @Test
+    fun `Story 2_23 - detectAndPersist corrects an out-of-band detected bpm into the selected range, sidecar + tag`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        val tagWriter = FakeTagWriter()
+        val detectionPort = FakeDetectionPort(39f, "8A")
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(totalFrames = 48_000 * 3),
+            analyzer = Analyzer(detectionPort),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = tagWriter,
+            analysisRangeProvider = { AnalysisRange.RANGE_80_180 },
+        )
+
+        val resolution = resolver.detectAndPersist(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Detected)
+        assertEquals(156f, resolution.result.bpm)
+        assertEquals(BeatGrid(startFrame = 0L, intervalFrames = 18_462L), resolution.result.beatGrid)
+        assertEquals(156f, analysisRepository.loadAnalysis(trackId)?.bpm, "the sidecar must hold the corrected value")
+        assertEquals(1, tagWriter.writes.size, "the tag must receive the corrected write-back")
+        assertEquals(156f, tagWriter.writes.first().second)
+    }
+
+    @Test
+    fun `Story 2_23 - an in-range tagged bpm is left unchanged and never written back`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 128f, musicalKey = "8A")))
+        val tagWriter = FakeTagWriter()
+        val detectionPort = FakeDetectionPort(999f, "1A")
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(detectionPort),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagExtractor,
+            tagWriter = tagWriter,
+            analysisRangeProvider = { AnalysisRange.RANGE_80_180 },
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        assertEquals(128f, resolution.result.bpm, "an in-range value must round-trip byte-for-byte unchanged")
+        assertTrue(tagWriter.writes.isEmpty(), "an in-range tagged bpm must not trigger a write-back")
+        assertEquals(128f, analysisRepository.loadAnalysis(trackId)?.bpm)
+        assertEquals(0, detectionPort.callCount)
+    }
+
+    @Test
+    fun `Story 2_23 - RANGE_0_100 folds a halved value down into its band`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(999f, "1A")),
+            analysisRepository = AnalysisRepository(database),
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 160f, musicalKey = "8A"))),
+            tagWriter = FakeTagWriter(),
+            analysisRangeProvider = { AnalysisRange.RANGE_0_100 },
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        // 160 > 100 -> halve -> 80, in [0,100].
+        assertEquals(80f, resolution.result.bpm)
+    }
+
+    @Test
+    fun `Story 2_23 - RANGE_100_200 folds a doubled value up into its band`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(999f, "1A")),
+            analysisRepository = AnalysisRepository(database),
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 50f, musicalKey = "8A"))),
+            tagWriter = FakeTagWriter(),
+            analysisRangeProvider = { AnalysisRange.RANGE_100_200 },
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        // 50 < 100 -> double -> 100, in [100,200].
+        assertEquals(100f, resolution.result.bpm)
+    }
+
+    @Test
+    fun `code review 2026-09-02 (AC-8) - a sidecar-hit re-corrects against a newly-selected range using the persisted rawBpm`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // Simulates a row already corrected under RANGE_0_100 (raw 160 -> halved to 80) before the
+        // user switched ranges. The sentinel 999L grid makes "did this actually get recomputed"
+        // unambiguous in the assertions below.
+        analysisRepository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                AnalysisResult.CURRENT_VERSION,
+                bpm = 80f,
+                musicalKey = "8A",
+                beatGrid = BeatGrid(startFrame = 999L, intervalFrames = 999L),
+                rawBpm = 160f,
+            ),
+        )
+        val tagWriter = FakeTagWriter()
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(999f, "1A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = tagWriter,
+            // The user has since switched to RANGE_100_200 - 160 (the ground truth) already sits
+            // inside [100,200], so no halving is needed under this range.
+            analysisRangeProvider = { AnalysisRange.RANGE_100_200 },
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        assertEquals(160f, resolution.result.bpm, "re-corrected from the persisted rawBpm=160, not re-derived from the stale bpm=80")
+        assertEquals(BeatGrid.fromBpm(160f, 48_000), resolution.result.beatGrid)
+        assertEquals(160f, analysisRepository.loadAnalysis(trackId)?.bpm, "the sidecar must hold the re-corrected value")
+        assertEquals(1, tagWriter.writes.size, "the re-correction must also write back to the tag, matching the tag-hit/detect paths")
+        assertEquals(160f, tagWriter.writes.first().second)
+    }
+
+    @Test
+    fun `code review 2026-09-02 (AC-8) - a sidecar-hit under an unchanged range makes no redundant save or tag write`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        analysisRepository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                AnalysisResult.CURRENT_VERSION,
+                bpm = 156f,
+                musicalKey = "8A",
+                beatGrid = BeatGrid.fromBpm(156f, 48_000),
+                rawBpm = 39f,
+            ),
+        )
+        val tagWriter = FakeTagWriter()
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(999f, "1A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = tagWriter,
+            // The same range the row was already corrected under - 39 -> 156 again, unchanged.
+            analysisRangeProvider = { AnalysisRange.RANGE_80_180 },
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        assertEquals(156f, resolution.result.bpm)
+        assertTrue(tagWriter.writes.isEmpty(), "an unchanged range must not trigger a redundant tag write")
+    }
+
+    @Test
+    fun `code review 2026-09-02 (AC-8) - a legacy sidecar row with no rawBpm on record is left completely unchanged regardless of range`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // Simulates a row written before this fix existed - no rawBpm was ever recorded for it.
+        val legacy = AnalysisResult(AnalysisResult.CURRENT_VERSION, bpm = 156f, musicalKey = "8A", beatGrid = BeatGrid.fromBpm(156f, 48_000))
+        analysisRepository.saveAnalysis(trackId, legacy)
+        val tagWriter = FakeTagWriter()
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(999f, "1A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = tagWriter,
+            // A range switch that WOULD have changed 39's lineage if rawBpm were on record - but a
+            // legacy row has no ground truth to recompute from, so this must be a complete no-op.
+            analysisRangeProvider = { AnalysisRange.RANGE_0_100 },
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        assertEquals(legacy, resolution.result, "a legacy row with no rawBpm on record must round-trip unchanged")
+        assertTrue(tagWriter.writes.isEmpty())
     }
 }

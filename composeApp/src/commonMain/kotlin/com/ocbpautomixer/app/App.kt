@@ -40,6 +40,7 @@ import com.ocbpautomixer.core.core.EqBand
 import com.ocbpautomixer.core.core.MixerController
 import com.ocbpautomixer.core.core.resolveSharedTransportDeck
 import com.ocbpautomixer.core.metadata.AudioSource
+import com.ocbpautomixer.core.metadata.AnalysisRange
 import com.ocbpautomixer.core.metadata.IngestResult
 import com.ocbpautomixer.core.metadata.LibraryConfigStore
 import com.ocbpautomixer.core.metadata.LibraryFilter
@@ -121,6 +122,9 @@ fun App(
     // review, Story 1.6 code review: cached once instead of re-read synchronously on the UI thread
     // on every recomposition of the Settings branch.
     var libraryLocation by remember { mutableStateOf(configStore.load().libraryRootUri) }
+    // Story 2.23 (AC-2/AC-8): the selected BPM analysis range — mirrored in the config layer so it
+    // persists across restarts and is read live by the resolver (no restart needed to take effect).
+    var analysisRange by remember { mutableStateOf(configStore.load().analysisRange) }
 
     // Story 2.5 (AD-3): the single authoritative MixerState, read as Compose state - this
     // composable never mutates deck-related fields directly, only reads this projection and
@@ -429,6 +433,16 @@ fun App(
                         managedFolderName = managedFolderName,
                         saving = renaming,
                         errorMessage = settingsError,
+                        analysisRange = analysisRange,
+                        onAnalysisRangeSelected = { range ->
+                            analysisRange = range
+                            // Code review 2026-09-02 (Blind Hunter): mirrors onSave's own
+                            // failure-surfacing convention below - a bare runCatching previously
+                            // swallowed a save failure silently, leaving the UI showing a selection
+                            // that would revert with no indication anything went wrong on restart.
+                            val saved = runCatching { configStore.save(configStore.load().copy(analysisRange = range)) }
+                            settingsError = if (saved.isFailure) "Couldn't save the analysis range. Try again." else ""
+                        },
                         onSave = { raw ->
                             when (val validation = validateManagedFolderName(raw)) {
                                 is NameValidationResult.Invalid -> settingsError = validation.reason

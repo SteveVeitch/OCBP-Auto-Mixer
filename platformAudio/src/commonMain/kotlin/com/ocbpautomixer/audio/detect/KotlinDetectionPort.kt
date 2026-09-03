@@ -11,8 +11,10 @@ import com.ocbpautomixer.core.analysis.DetectionPort
  * library integration for MVP).
  */
 class KotlinDetectionPort : DetectionPort {
-    override fun detectBpm(samples: FloatArray, sampleRate: Int): Float =
-        BpmDetector.detectBpm(samples, sampleRate)
+    // Story 2.23: forwards the caller-supplied search band (no defaults on the override - Kotlin
+    // forbids redeclaring them; BpmDetector supplies its own defaults).
+    override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float =
+        BpmDetector.detectBpm(samples, sampleRate, minBpm, maxBpm)
 
     override fun detectKey(samples: FloatArray, sampleRate: Int): String? =
         KeyDetector.detectKey(samples, sampleRate)
