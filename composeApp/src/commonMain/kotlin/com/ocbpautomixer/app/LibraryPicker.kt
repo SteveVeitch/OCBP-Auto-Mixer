@@ -56,7 +56,19 @@ fun interface LibraryGrantVerifier {
 /**
  * Platform seam listing the audio files under a granted root (AD-22) — reused by the open-time
  * tombstone sweep so the walk lives in one place per target instead of duplicated in the pickers.
+ *
+ * Story 1.7 (W1): the app's own managed folder ([managedFolderName], e.g. "OCBP Auto Mixer Files")
+ * is a child of the granted tree whose copies must NOT be indexed as separate tracks. Scanners
+ * exclude a directory whose name equals the configured [managedFolderName] during the walk. The
+ * managed-folder argument is additive: the single-argument [scan] overload preserves the original
+ * full-tree behavior for callers/tests that don't pass a name. (A regular interface, not a
+ * `fun interface` — functional-interface abstract methods cannot declare default parameter values,
+ * and there are no SAM-lambda call sites for this seam.)
  */
-fun interface LibraryScanner {
-    fun scan(identifier: String): List<AudioSource>
+interface LibraryScanner {
+    /** Scan under [identifier], stopping the walk short of a directory named [managedFolderName] (may be null = full tree). */
+    fun scan(identifier: String, managedFolderName: String?): List<AudioSource>
+
+    /** Legacy full-tree scan (managed-folder exclusion not applied). */
+    fun scan(identifier: String): List<AudioSource> = scan(identifier, null)
 }

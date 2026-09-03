@@ -37,18 +37,23 @@ class AndroidLibraryGrantVerifier(private val context: Context) : LibraryGrantVe
 
 /** SAF-based [LibraryScanner] (AD-22): walks a granted tree for audio files, content:// resolved on demand. */
 class AndroidLibraryScanner(private val context: Context) : LibraryScanner {
-    override fun scan(identifier: String): List<AudioSource> {
+    override fun scan(identifier: String, managedFolderName: String?): List<AudioSource> {
         val uri = runCatching { Uri.parse(identifier) }.getOrNull() ?: return emptyList()
-        return enumerateAudioFiles(DocumentFile.fromTreeUri(context, uri))
+        return enumerateAudioFiles(DocumentFile.fromTreeUri(context, uri), managedFolderName)
     }
 }
 
-private fun enumerateAudioFiles(root: DocumentFile?): List<AudioSource.ContentUri> {
+private fun enumerateAudioFiles(root: DocumentFile?, managedFolderName: String?): List<AudioSource.ContentUri> {
     if (root == null || !root.exists() || !root.isDirectory) return emptyList()
     val result = mutableListOf<AudioSource.ContentUri>()
     for (child in root.listFiles()) {
         when {
-            child.isDirectory -> result += enumerateAudioFiles(child)
+            // Story 1.7 (W1): the app's own managed folder is a child of the granted tree whose
+            // copies must not be indexed as separate tracks — skip it entirely (never recurse /
+            // never list its files). Only applied when a managedFolderName is supplied (null
+            // preserves the legacy full-tree walk). Mirrors the desktop recursion, NFR-1.
+            child.isDirectory && managedFolderName != null && child.name == managedFolderName -> Unit
+            child.isDirectory -> result += enumerateAudioFiles(child, managedFolderName)
             child.isFile && child.name?.substringAfterLast('.', "")?.lowercase() in AUDIO_EXTENSIONS ->
                 result += AudioSource.ContentUri(child.uri.toString())
         }

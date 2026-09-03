@@ -191,7 +191,11 @@ fun App(
         if (alive) {
             val sweep = withContext(Dispatchers.Default) {
                 runCatching {
-                    val present = libraryScanner.scan(root).map { it.uri }
+                    // Story 1.7 (W1): scan excludes the app's own managed folder so its copies
+                    // are never indexed; because those URIs drop out of `present`, the sweep's
+                    // tombstoneSweep marks any pre-existing managed-folder rows missing (kept, not
+                    // deleted) — the automatic heal for libraries that already have duplicates.
+                    val present = libraryScanner.scan(root, managedFolderName).map { it.uri }
                     repository.tombstoneSweep(root, present)
                 }
             }
@@ -325,7 +329,13 @@ fun App(
                     errorMessage = "Renamed the folder, but couldn't save the new name. Try again."
                 } else {
                     val reconciled = runCatching {
-                        val sources = libraryScanner.scan(root)
+                        // Story 1.7 (W1): at reconcile time the physical folder has already been
+                        // renamed to `newName`, and `managedFolderName` state is not yet updated
+                        // (it flips below)—so pass `newName`, the folder's actual name on disk, to
+                        // exclude it from the scan (its copies must never be indexed). The stale
+                        // old-name rows are under root and absent from `present`, so tombstoneSweep
+                        // marks them missing (kept, never deleted) — the auto-heal.
+                        val sources = libraryScanner.scan(root, newName)
                         repository.ingest(sources)
                         repository.tombstoneSweep(root, sources.map { it.uri })
                     }

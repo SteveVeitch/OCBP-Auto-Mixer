@@ -79,7 +79,10 @@ fun main() = application {
         }
         val configStore = remember { DesktopLibraryConfigStore() }
         val scanner = remember { DesktopLibraryScanner() }
-        val libraryPicker = remember { DesktopLibraryPicker(scanner) }
+        // Story 1.7 (W1): read the configured managed-folder name live (so a Settings rename takes
+        // effect on the next grant without a restart) and give it to the picker, which passes it
+        // into the grant-time scan so the app's own managed folder is excluded from indexing.
+        val libraryPicker = remember { DesktopLibraryPicker(scanner, managedFolderNameProvider = { configStore.load().managedFolderName }) }
         // Story 4.1 (FR-4.2, AD-5): desktop session persistence at ~/.ocbp-automixer/session.json.
         val sessionStore = remember { SessionStore(DesktopSessionPersistence()) }
         // Story 2.3: real composition-root wiring for Deck 1 playback (the concrete engine +

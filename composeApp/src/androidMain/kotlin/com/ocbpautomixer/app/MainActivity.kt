@@ -63,7 +63,10 @@ class MainActivity : ComponentActivity() {
             val configStore = remember { AndroidLibraryConfigStore(context) }
             val scanner = remember { AndroidLibraryScanner(context) }
             val grantVerifier = remember { AndroidLibraryGrantVerifier(context) }
-            val libraryPicker = rememberAndroidLibraryPicker(context, scanner)
+            // Story 1.7 (W1): read the configured managed-folder name live and give it to the
+            // picker, which passes it into the grant-time scan so the app's own managed folder is
+            // excluded from indexing (its copies are never indexed as separate tracks).
+            val libraryPicker = rememberAndroidLibraryPicker(context, scanner, managedFolderName = { configStore.load().managedFolderName })
             // Story 4.1 (FR-4.2, AD-5): the session save/restore store. Construction needs a
             // Context for internal-storage persistence, so it lives here in the composition root
             // and is shared with the MixerController (save) and the startup restore below.

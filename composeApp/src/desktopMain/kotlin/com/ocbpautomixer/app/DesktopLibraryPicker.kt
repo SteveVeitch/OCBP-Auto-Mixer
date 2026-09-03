@@ -12,6 +12,10 @@ import javax.swing.JFileChooser
  */
 class DesktopLibraryPicker(
     private val scanner: DesktopLibraryScanner,
+    // Story 1.7 (W1): supplies the configured managed-folder name at grant time so the grant-time
+    // scan excludes the app's own managed folder. Defaulted `{ null }` keeps prior constructors
+    // (and existing callers/tests) compiling unchanged — `null` preserves the legacy full-tree walk.
+    private val managedFolderNameProvider: () -> String? = { null },
 ) : LibraryPicker {
     override fun pickFolder(onResult: (FolderGrant?) -> Unit) {
         val chooser = JFileChooser().apply {
@@ -34,7 +38,7 @@ class DesktopLibraryPicker(
         }
         val grant = FolderGrant(
             identifier = chosen.absolutePath,
-            audioSources = scanner.scan(chosen.absolutePath),
+            audioSources = scanner.scan(chosen.absolutePath, managedFolderNameProvider()),
         )
         onResult(grant)
     }

@@ -41,7 +41,15 @@ private object PendingPickRegistry {
  * child of the granted tree, so it inherits the grant.
  */
 @Composable
-fun rememberAndroidLibraryPicker(context: Context, scanner: AndroidLibraryScanner): LibraryPicker {
+fun rememberAndroidLibraryPicker(
+    context: Context,
+    scanner: AndroidLibraryScanner,
+    // Story 1.7 (W1): supplies the configured managed-folder name at grant time so the grant-time
+    // scan excludes the app's own managed folder. Defaulted `{ null }` keeps prior callers (and any
+    // tests/composition without a config store) compiling unchanged — `null` preserves the legacy
+    // full-tree walk.
+    managedFolderName: () -> String? = { null },
+): LibraryPicker {
     val scope = rememberCoroutineScope()
     var pendingPickId by rememberSaveable { mutableStateOf(0L) }
 
@@ -65,7 +73,7 @@ fun rememberAndroidLibraryPicker(context: Context, scanner: AndroidLibraryScanne
         }
         val identifier = treeUri.toString()
         scope.launch(Dispatchers.IO) {
-            val sources = scanner.scan(identifier)
+            val sources = scanner.scan(identifier, managedFolderName())
             val grant = FolderGrant(identifier, sources)
             scope.launch(Dispatchers.Main) { callback(grant) }
         }
