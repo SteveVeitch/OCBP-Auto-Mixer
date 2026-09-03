@@ -80,7 +80,7 @@ components:
     selected: '{colors.accent-brand}'
     text-idle: '{colors.ink-primary}'
     text-selected: '{colors.ink-primary}'
-    default-label: 8 BARS
+    default-label: 16 BARS
   transport-button:
     min-size: 48px
     idle: '{colors.surface-raised}'
@@ -134,7 +134,7 @@ Platform conventions are the spec — Compose native on Android and Windows. Thr
 
 ## Layout & Spacing
 
-Scale: `spacing.1`–`spacing.6` (4 / 8 / 12 / 16 / 24 / 32). Unfolded (Fold7 unfolded, Windows default): two equal deck columns; each deck is a vertical strip — 3-band EQ, tempo slider, speed-bump, jog — with the per-deck progress line ABOVE the jog (Pioneer norm); a bottom bar carries master volume + crossfader, mix-window (8-bar) buttons, and transport. Folded (Fold7 folded landscape, Windows selectable, AD-19): a single deck fills the frame; controls stay ≥48dp — smaller than unfolded but always finger-pressable (FR-2.1); the crossfader hides when idle. Margins `spacing.4` (16); `spacing.1` (4) within a fader cluster; `spacing.2` (8) between adjacent controls; `spacing.4` (16) between deck and transport; `spacing.5` (24) between major surfaces. Progress fills left→right; the line end is the track end (FR-2.2).
+Scale: `spacing.1`–`spacing.6` (4 / 8 / 12 / 16 / 24 / 32). Unfolded (Fold7 unfolded, Windows default): two equal deck columns; each deck is a vertical strip — 3-band EQ, tempo slider, speed-bump, jog — with the per-deck progress line ABOVE the jog (Pioneer norm); a bottom bar carries master volume + crossfader, mix-window (16-bar) buttons, and transport. Folded (Fold7 folded landscape, Windows selectable, AD-19): a single deck fills the frame; controls stay ≥48dp — smaller than unfolded but always finger-pressable (FR-2.1); the crossfader hides when idle. Margins `spacing.4` (16); `spacing.1` (4) within a fader cluster; `spacing.2` (8) between adjacent controls; `spacing.4` (16) between deck and transport; `spacing.5` (24) between major surfaces. Progress fills left→right; the line end is the track end (FR-2.2).
 
 ## Elevation & Depth
 
@@ -147,14 +147,14 @@ Flat tonal layering — `surface-raised` distinguishes panels; nothing else. No 
 ## Components
 
 - **deck-column** — full-height vertical strip per deck on `surface-base`; holds EQ, tempo, jog, progress, sync indicator. Two on unfolded, one on folded.
-- **eq-fader** — vertical 3-band (bass/mid/treble) on `control-track` with a `control-cap`; wears the automation glow when the engine drives it (AD-3 true-state).
+- **eq-fader** — vertical 3-band (bass/mid/treble) on `control-track` with a `control-cap`; wears the automation glow when the engine drives it (AD-3 true-state). Drag or tap-to-set (2026-09-01, `sprint-change-proposal-2026-09-01.md`): a tap jumps directly to the tapped position; a drag continues to move relative to the current value.
 - **tempo-slider** — CDJ-style slider with a tick scale; the slider reflects speed-bump values so bump and slider never disagree.
 - **speed-bump** — 40px round ± buttons beside the tempo slider; `surface-raised` idle, `accent-brand` while pressed; small, labeled delta (−0.1 / +0.1). Slider reflects the bumped value.
-- **master-volume** — vertical fader on the right of the bottom bar, `control-track` + `control-cap`. **User-only: automation never writes master volume (AD-21).** Never wears the automation glow.
+- **master-volume** — vertical fader on the right of the bottom bar, `control-track` + `control-cap`. **User-only: automation never writes master volume (AD-21).** Never wears the automation glow. Drag or tap-to-set (2026-09-01) — same dual-gesture support as eq-fader.
 - **jog** — circular, phase-only nudge; `control-tick` ring idle, `accent-brand` ring while adjusting. Playback BPM is never changed by the jog (AD-4).
 - **progress-line** — fixed 4px bar above the jog; `control-track` scrim with `accent-brand` fill left→right; line end = track end; time readout in `display` numerals.
-- **crossfader** — bottom bar slot + cap; visible by default unfolded; folded it slides offscreen when idle, recalled by swipe-up, auto-hides after a generous delay. Never wears the automation glow — automation drives per-deck gain, not the crossfader (AD-21).
-- **mix-window-button** — ≥48dp chip, `surface-raised` idle / `accent-brand` selected; default label "8 BARS", siblings for other lengths (FR-3.5); selected state marks the live-adjust mix window.
+- **crossfader** — bottom bar slot + cap; visible by default unfolded; folded it slides offscreen when idle, recalled by swipe-up, auto-hides after a generous delay. Never wears the automation glow — automation drives per-deck gain, not the crossfader (AD-21). Drag or tap-to-set (2026-09-01) — same dual-gesture support as eq-fader/master-volume.
+- **mix-window-button** — ≥48dp chip, `surface-raised` idle / `accent-brand` selected; default label "16 BARS", siblings for other lengths (FR-3.5); selected state marks the live-adjust mix window.
 - **transport-button** — ≥48dp round button; `surface-raised` idle, `accent-brand` engaged; play/pause/stop. Skip is a sibling button with the same footprint.
 - **sync-indicator** — Serato-style per-deck lock; `accent-active` locked, `ink-secondary` unlocked; shows current BPM in `display` numerals.
 - **automation-glow** — `accent-active` halo, drawn on exactly the controls automation currently drives; bidirectional true-state per AD-3/FR-2.3.

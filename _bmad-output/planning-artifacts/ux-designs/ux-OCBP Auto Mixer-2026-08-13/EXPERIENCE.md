@@ -53,15 +53,15 @@ Behavioral. Visual specs live in `DESIGN.md.components`.
 | Component | Surface | Behavioral rules |
 |---|---|---|
 | deck-column | Mixer (both states) | Full-height vertical strip per deck; two on unfolded, one on folded. |
-| eq-fader (vertical 3-band) | Mixer | Bidirectional — user or automation moves it; the control always shows true state (AD-3/FR-2.3). Glow = automation driving this band ({components.automation-glow}). A user touch aborts that band's automation; after 3s of no touch, automation re-engages and ramps from the current value (AD-4) — never an instant jump. |
+| eq-fader (vertical 3-band) | Mixer | Bidirectional — user or automation moves it; the control always shows true state (AD-3/FR-2.3). Glow = automation driving this band ({components.automation-glow}). A user touch aborts that band's automation; after 3s of no touch, automation re-engages and ramps from the current value (AD-4) — never an instant jump. Drag or tap-to-set (2026-09-01): a tap jumps to the tapped position; a drag continues to move relative to the current value. |
 | tempo-slider + speed-bump | Mixer | Auto-locked to the playing deck's BPM. The slider reflects bumped values ({components.tempo-slider}). Tempo slider or speed-bump aborts tempo automation (3s resume); jog never does. Speed-bump: small ± buttons beside the slider ({components.speed-bump}); the slider always reflects the bumped value. |
 | jog | Mixer | Phase-only nudge (faster/slower); playback BPM unchanged (AD-4). Suspends that deck's phase automation for 3s, then ramps back. The safety net when auto-mixing drifts. |
-| crossfader | Mixer | Visible by default unfolded (FR-2.4). Folded: hidden when idle, swipe-up from bottom recalls it, generous auto-hide after. Never wears an automation glow — automation drives per-deck gain, not the crossfader (AD-21). |
+| crossfader | Mixer | Visible by default unfolded (FR-2.4). Folded: hidden when idle, swipe-up from bottom recalls it, generous auto-hide after. Never wears an automation glow — automation drives per-deck gain, not the crossfader (AD-21). Drag or tap-to-set (2026-09-01) — same dual-gesture support as eq-fader. |
 | progress-line | Mixer + AA | Per-deck, ABOVE the jog ({components.progress-line}); fills left→right, line end = track end (FR-2.2). |
 | sync-indicator | Mixer | Serato-style per-deck lock showing current BPM ({components.sync-indicator}); locked = {colors.accent-active}. |
 | transport-button | Mixer + AA | Play/pause/skip/stop. Skip = advance-now — engine picks next-best (FR-3.6). On AA, stop = pause (resumable); "New set" is deliberately secondary. |
-| master-volume | Mixer | **User-only: automation never writes master volume (AD-21).** Never wears the automation glow. Bidirectional true-state between surface and user input only. |
-| mix-window-button | Mixer | 8-bar default ({components.mix-window-button}); buttons live-adjust upcoming transitions (FR-3.5). |
+| master-volume | Mixer | **User-only: automation never writes master volume (AD-21).** Never wears the automation glow. Bidirectional true-state between surface and user input only. Drag or tap-to-set (2026-09-01) — same dual-gesture support as eq-fader/crossfader. |
+| mix-window-button | Mixer | 16-bar default ({components.mix-window-button}); buttons live-adjust upcoming transitions (FR-3.5). |
 | library-row + filter-chip | Library browser | Filter by Genre/Artist/Album/Year; the include-all chip clears filters. Rows ≥48dp, tap to load to the selected deck. |
 | automation-glow | Mixer | Subtle {colors.accent-active} halo on exactly the controls automation currently drives — bidirectional true-state per AD-3. Never decoration. |
 
@@ -89,6 +89,7 @@ Behavioral. Visual specs live in `DESIGN.md.components`.
 - Swipe-up from the bottom of the folded mixer recalls the crossfader.
 - Jog: tap (small nudge) or tap-and-hold (repeated correction) — phase-only, never BPM.
 - 3s automation resume: after the last user adjustment to a control, automation re-engages and ramps from the user's current setting (AD-4). Never an instant jump.
+- Tap-to-set (2026-09-01): Master Volume, EQ, and the crossfader also support tapping directly to a position, in addition to dragging — tempo is unchanged (still drag/bump-only; still banned below).
 - Banned: nothing that fights automation (no gesture steals a control without the 3s hand-back); no drag-to-jump tempo gesture — tempo changes via slider and speed-bump only, always reflected.
 
 ## Accessibility Floor
@@ -170,7 +171,7 @@ Failure: crossfader recall feels slow → the auto-hide delay is generous and th
    out (AD-21).
 3. When the outgoing deck is silent, a new track is selected for the freed deck and the
    cycle continues (Deck 1 → Deck 2 → Deck 1).
-4. Mix window is 8 bars (~10–12s at 174 BPM) by default; fade-length buttons live-adjust
+4. Mix window is 16 bars (~22s at 174 BPM) by default; fade-length buttons live-adjust
    upcoming transitions (FR-3.5).
 5. Climax: the handover completes cleanly — no dead air, no trainwreck, no jarring edit.
 

@@ -72,8 +72,8 @@ hour, with no trainwreck and no jarring edit.**
   candidate fits.
 - **FR-3.4** Transitions start on a bar at a phrase start aligned to the playing pattern,
   with the volume envelope: incoming low → near parity → outgoing fade.
-- **FR-3.5** Mix window: 8 bars (~10–12s at 174 BPM) by default; **live-adjustable via
-  fade-length buttons** that change the pattern for upcoming transitions.
+- **FR-3.5** Mix window: 16 bars (~22s at 174 BPM) by default; **live-adjustable via
+  fade-length buttons** (16/32/64 bars) that change the pattern for upcoming transitions.
 - **FR-3.6** Override support: skip the engine's pick (next-best chosen) or force a specific
   track to play now.
 
@@ -118,5 +118,8 @@ hour, with no trainwreck and no jarring edit.**
 - **Assumption:** the YT "third deck" behaves as a guest interlude — one music source outputs
   at a time (Android audio focus); the local engine stands by while YT plays and resumes on
   handoff.
-- **Deferred:** mix-window fine-tuning beyond 8 bars until the first real session reveals what
-  sounds right.
+- **Resolved (2026-09-01):** mix-window fine-tuning, per `sprint-change-proposal-2026-09-01.md` —
+  the first real sessions showed the original 4/8/16-bar range was too short; the default and
+  allowed range moved to 16/32/64 bars (default 16), deliberately capped at 64 rather than a
+  higher option to limit how often a larger window pushes shorter tracks into the AD-7
+  earliest-viable-boundary fallback.

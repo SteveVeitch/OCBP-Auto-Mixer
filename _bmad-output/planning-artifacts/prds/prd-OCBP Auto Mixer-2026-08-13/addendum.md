@@ -35,7 +35,7 @@ Not part of the PRD narrative itself.
   2. grows to **near parity** with the playing tune
   3. playing tune volume **reduces to fade out**
 - Once faded out, the **next tune is selected for the freed deck**.
-- **Mix window**: 8 bars (~10–12s at 174 BPM) as default; **configurable and live-adjustable**
+- **Mix window**: 16 bars (~22s at 174 BPM) as default; **configurable and live-adjustable**
   — a set of fade-length buttons changes the pattern of the live mix (takes effect on upcoming
   transitions).
 

@@ -34,7 +34,8 @@ This document provides the complete epic and story breakdown for OCBP Auto Mixer
 - **FR-3.2** Detect bars and phrases; be aware of musical structure (intro, phrase, chorus, bridge) well enough that mixes begin at phrase starts and complete ahead of the coda.
 - **FR-3.3** Next-track selection: within DJ-standard BPM tolerance (≈±8–10%); prefer harmonically compatible keys per the Camelot Harmonic Wheel (same key, ±1 number same letter, or same number opposite letter); fall back to BPM + no-repeat when no harmonic candidate fits.
 - **FR-3.4** Transitions start on a bar at a phrase start aligned to the playing pattern, with the volume envelope: incoming low → near parity → outgoing fade.
-- **FR-3.5** Mix window: 8 bars (~10–12s at 174 BPM) by default; **live-adjustable via fade-length buttons** that change the pattern for upcoming transitions.
+- **FR-3.5** Mix window: 16 bars (~22s at 174 BPM) by default; **live-adjustable via
+  fade-length buttons** (16/32/64 bars) that change the pattern for upcoming transitions.
 - **FR-3.6** Override support: skip the engine's pick (next-best chosen) or force a specific track to play now.
 - **FR-4.1** The auto-DJ runs continuously, alternating decks without dead air.
 - **FR-4.2** The mix session (deck state, queue, filters) persists across app kill/restart.
@@ -95,7 +96,9 @@ Extracted from the Architecture spine (24 ADs). These are implementation-affecti
 - Stack pinned per spine (Kotlin 2.4.10, CMP 1.11.1, SQLDelight 2.3.2, Oboe 1.10.0, SoundTouch 2.4.1); kotlinx.serialization 1.11.0 runtime ships on Kotlin 2.3.20 while the compiler plugin follows Kotlin 2.4.10 — **pin the runtime that ships with 2.4.10 at first build** (lockstep verification spike).
 - Media3 and JLayer are intentional floating pins (latest stable at build time).
 
-**Deferred (from Architecture Deferred table):** YT Music companion (FR-5.1–5.3); phrase/structure detection (FR-3.2 remainder + FR-2.2 phrase markers); device-adaptive latency tuning; fine mix-window tuning beyond 8 bars; bundled-ffmpeg full format coverage; full library re-scan/file-watch; FLAC on Windows desktop; CI pipeline, code signing, crash reporting.
+**Deferred (from Architecture Deferred table):** YT Music companion (FR-5.1–5.3); phrase/structure detection (FR-3.2 remainder + FR-2.2 phrase markers); device-adaptive latency tuning; bundled-ffmpeg full format coverage; full library re-scan/file-watch; FLAC on Windows desktop; CI pipeline, code signing, crash reporting.
+
+<!-- "Fine mix-window tuning beyond 8 bars" resolved 2026-09-01 (sprint-change-proposal-2026-09-01.md): range widened to 16/32/64 bars, default 16 — see FR-3.5 and Story 3.4 below. -->
 
 ### UX Design Requirements
 
@@ -118,7 +121,7 @@ Extracted from the UX spine pair (`DESIGN.md` + `EXPERIENCE.md`), `status: final
 - **UX-DR12** `progress-line` — fixed 4px bar above the jog; `control-track` scrim, `accent-brand` fill left→right, line end = track end; `display` numeral time readout.
 - **UX-DR13** `sync-indicator` — Serato-style per-deck lock; `accent-active` locked / `ink-secondary` unlocked; shows current BPM in `display` numerals.
 - **UX-DR14** `crossfader` — bottom-bar slot + cap; visible by default unfolded; folded = slides offscreen when idle, swipe-up recall, generous auto-hide; never wears the automation glow (automation drives per-deck gain, AD-21).
-- **UX-DR15** `mix-window-button` — ≥48dp chip; `surface-raised` idle / `accent-brand` selected; default label "8 BARS"; live-adjusts upcoming transitions (FR-3.5).
+- **UX-DR15** `mix-window-button` — ≥48dp chip; `surface-raised` idle / `accent-brand` selected; default label "16 BARS"; live-adjusts upcoming transitions (FR-3.5).
 - **UX-DR16** `transport-button` — ≥48dp round; `surface-raised` idle / `accent-brand` engaged; play/pause/stop + sibling skip button.
 - **UX-DR17** `automation-glow` — `accent-active` halo drawn on exactly the controls automation currently drives; bidirectional true-state (AD-3/FR-2.3); never decoration.
 - **UX-DR18** `library-row` + `filter-chip` — 48dp rows (title `ink-primary`, meta `ink-secondary`, hairline divider); `sm`-rounded chips, selected = `surface-raised` + `ink-primary`; Genre/Artist/Album/Year filters + "include all" chip that clears the others.
@@ -149,7 +152,7 @@ Extracted from the UX spine pair (`DESIGN.md` + `EXPERIENCE.md`), `status: final
 - FR-3.2: Epic 3 — Bars/phrases; MVP-scoped (AD-10; phrase detection DEFERRED)
 - FR-3.3: Epic 3 — Next-track selection: ±8–10% BPM + Camelot, fallback BPM+no-repeat (AD-6/AD-7/AD-8)
 - FR-3.4: Epic 3 — Bar/phrase-aligned transitions + volume envelope (AD-2/AD-10/AD-20/AD-21)
-- FR-3.5: Epic 3 — 8-bar mix window, live-adjustable fade-length buttons (AD-10)
+- FR-3.5: Epic 3 — 16-bar mix window, live-adjustable fade-length buttons (16/32/64 bars) (AD-10)
 - FR-3.6: Epic 3 — Override: skip the pick / force a track (AD-4/AD-6)
 - FR-4.1: Epic 3 — Continuous auto-DJ, alternating decks, no dead air (AD-2/AD-7)
 - FR-4.2: Epic 4 — Session persists across kill/restart (AD-5/AD-12)
@@ -519,7 +522,7 @@ So that I can leave the app running and the transitions sound intentional (FR-3.
 **Then** the transition is scheduled to start on a bar at a bar-phase aligned to the playing pattern, using Story 3.2's frame-position target mechanism (FR-3.4, AD-20).
 **And** the incoming deck's playback is tempo-shifted to the playing deck's BPM via the SoundTouch bridge (Story 2.15's validated JNI bridge — `SoundTouchPort`/`DesktopSoundTouchBridge`/the Android JNI equivalent) wired into the live per-deck render-graph path for the first time (it is a standalone, unwired proof-of-concept today) — "BPM exactly matched" (UJ-4) requires this; moving the tempo slider today has no audible effect and this story is what makes it real.
 **And** the volume envelope replaces the literal no-op `applyGainPassthrough` (both `DesktopAudioEngine.kt` and `OboeEngine.cpp`, seeded as a named, empty seam by Story 2.1 specifically for this story) with real per-deck gain-ramp math: incoming low → near parity → outgoing fade (FR-3.4, AD-21); the crossfader control is not moved by automation (AD-21).
-**And** the default mix window is 8 bars (~10–12s at 174 BPM) (FR-3.5).
+**And** the default mix window is 16 bars (~22s at 174 BPM) (FR-3.5).
 **And** fade-length buttons live-adjust the pattern for upcoming transitions — the change applies to future transitions, never retroactively (FR-3.5, UX-DR15).
 **And** the UI shows "Next track in 8 bars" style microcopy ahead of the transition (UX-DR25).
 

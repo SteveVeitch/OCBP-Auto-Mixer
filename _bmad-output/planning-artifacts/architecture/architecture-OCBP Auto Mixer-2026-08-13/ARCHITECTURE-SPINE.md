@@ -162,7 +162,7 @@ flowchart TD
   re-architecture (interface versioned up front)
 - **Rule:** MVP analysis = BPM + key + beat grid + bar-phase only; phrase/structure detection
   ships post-MVP as a pluggable analysis lane behind the stable versioned sidecar interface;
-  MVP transitions on beat/bar-aligned points + 8-bar window + time-in-track heuristic.
+  MVP transitions on beat/bar-aligned points + 16-bar window + time-in-track heuristic.
   Detection tech: BPM via SoundTouch BPM estimation (AD-16); key + beat-grid via native DSP
   kernels exposed through the platformAudio detection port (per-platform impl, e.g. Oboe-fed
   DSP on Android, JavaSound-fed on desktop); the port's output schema is the versioned
@@ -466,9 +466,9 @@ signing, and crash reporting are deferred (see Deferred).
 | Deferred item | Why it can wait | Revisit condition |
 | --- | --- | --- |
 | YT Music companion (FR-5.1–5.3) | Accessibility bridge is the most fragile/OS-dependent integration and adds event-feed complexity (track-end detection); high cost, non-blocking to the core value of hands-free local mixing. | Post-MVP, when local mixing is proven; model as a port — abstract `MusicCompanion` (play/pause/skip/next/now-playing/track-ended) with a Fold7 accessibility-bridge impl + Windows browser impl; handoff fires a local set when a YT track ends. |
-| Phrase/structure detection (FR-3.2 remainder) | MVP timeline must not be hostage to unproven structure-detection research; beat-grid + 8-bar window + time-in-track heuristic already covers transitions. FR-2.2 phrase markers are unreachable until this lane ships. | Post-MVP; slot in as a pluggable analysis lane — the analysis-versioned sidecar interface stays stable so a structure detector lands without core changes. |
+| Phrase/structure detection (FR-3.2 remainder) | MVP timeline must not be hostage to unproven structure-detection research; beat-grid + 16-bar window + time-in-track heuristic already covers transitions. FR-2.2 phrase markers are unreachable until this lane ships. | Post-MVP; slot in as a pluggable analysis lane — the analysis-versioned sidecar interface stays stable so a structure detector lands without core changes. |
 | Device-adaptive latency tuning | MVP uses a simple fixed-buffer strategy (Oboe low-latency Android, fixed buffer Windows); the 48 kHz anchor is unaffected by bitrate. | Post-MVP when low-latency tuning matters; Oboe offers automatic latency tuning to adopt. |
-| Fine mix-window tuning beyond 8 bars | 8 bars (~10–12 s at 174 BPM) is the agreed default and fade-length buttons already live-adjust upcoming transitions; no session data yet. | After the first real session reveals what sounds right. |
+| Fine mix-window tuning beyond 8 bars | 8 bars (~10–12 s at 174 BPM) was the original agreed default; fade-length buttons already live-adjust upcoming transitions; no session data yet. | **Resolved 2026-09-01** — see `sprint-change-proposal-2026-09-01.md`. The first real sessions showed 4/8/16 bars was too short; range widened to 16/32/64 bars (default 16), deliberately capped at 64 (not a higher option) to limit how often a larger window pushes shorter tracks into the AD-7 earliest-viable-boundary fallback. |
 | Bundled-ffmpeg full format coverage | Platform decode covers MP3/flac/wav/etc. and avoids the ffmpeg-native maintenance burden in MVP. | If platform decode proves insufficient for the format set; extend via the decode-port interface. |
 | Full library re-scan / file-watch | AD-22 tombstone/flagging covers removed + revoked URIs at open; a watcher or full re-scan adds complexity with little MVP value. | When library churn (added/removed files) becomes a real usage pattern. |
 | FLAC on Windows desktop | Desktop MVP parity is declared as mp3 + wav (AD-23); DnB library is mp3-dominant. | If desktop needs FLAC; extend via the decode-port (AD-13). |
