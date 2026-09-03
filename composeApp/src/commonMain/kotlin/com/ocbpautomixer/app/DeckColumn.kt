@@ -257,7 +257,9 @@ private fun SyncIndicator(deckLabel: String, state: DeckState) {
     Text(
         text = "SYNC $bpmText",
         color = if (locked) UiColors.AccentActive else UiColors.InkSecondary,
-        style = UiType.Display,
+        // Story 2.25: SYNC BPM sits at the same size as the deck-id label beside it (ControlLabel)
+        // so the deck header reads cohesively — no oversized numeral dominating the row (W4).
+        style = UiType.ControlLabel,
         modifier = Modifier.semantics {
             // The spoken readout avoids the literal "--" placeholder for TalkBack (code review
             // 2026-08-16): unresolved BPM reads as "no BPM resolved", never "dash dash BPM". The
