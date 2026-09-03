@@ -826,9 +826,11 @@ class MixerControllerTest {
     fun `onMixWindowChanged updates MixerState-mixWindowBars through the store with no deck side effect`() {
         val (controller, _, _) = newController()
 
-        controller.onMixWindowChanged(16)
+        // Story 3.9: 16 is now the default, so asserting onMixWindowChanged(16) would prove
+        // nothing (a same-value round-trip); 32 proves the command genuinely changes state.
+        controller.onMixWindowChanged(32)
 
-        assertEquals(16, controller.state.value.mixWindowBars)
+        assertEquals(32, controller.state.value.mixWindowBars)
         assertEquals(DeckState(id = DeckId.DECK_1), controller.state.value.decks.getValue(DeckId.DECK_1))
         assertEquals(DeckState(id = DeckId.DECK_2), controller.state.value.decks.getValue(DeckId.DECK_2))
     }
@@ -1473,13 +1475,13 @@ class MixerControllerTest {
     }
 
     /**
-     * Story 3.4 Task 6 numbers, updated Story 3.8: BeatGrid.fromBpm(128f, 48_000) -> interval
-     * 22_500, bar 90_000. With audible at 45_000, the default fake totalFrames=5_000_000 (tempo 1,
-     * codaLimit=5_000_000), and an 8-bar window (720_000 frames), the planner now prefers the
-     * LATEST viable boundary (Story 3.8, not the earliest/`candidates[1]` as before) = 4_230_000
-     * (4230000+720000=4950000<=5000000; the next boundary 4320000+720000=5040000 would overrun).
-     * Outgoing spans 4_230_000 -> 4_950_000 (1 -> 0) on DECK_1, incoming spans 0 -> 720_000
-     * (0 -> 1) in DECK_2's own space.
+     * Story 3.4 Task 6 numbers, updated Story 3.8, updated Story 3.9 code review (2026-09-03):
+     * BeatGrid.fromBpm(128f, 48_000) -> interval 22_500, bar 90_000. With audible at 45_000, the
+     * default fake totalFrames=5_000_000 (tempo 1, codaLimit=5_000_000), and the 16-bar DEFAULT
+     * window (1_440_000 frames — was 8-bar/720_000 pre-Story-3.9), the planner prefers the LATEST
+     * viable boundary (Story 3.8) = 3_510_000 (=90_000*39; 3510000+1440000=4950000<=5000000; next
+     * boundary 3600000+1440000=5040000 would overrun). Outgoing spans 3_510_000 -> 4_950_000
+     * (1 -> 0) on DECK_1, incoming spans 0 -> 1_440_000 (0 -> 1) in DECK_2's own space.
      */
     @Test
     fun `arming commits both envelopes with correct spaces, locks the freed deck's tempo, shows microcopy, and holds it stopped`() {
@@ -1499,7 +1501,7 @@ class MixerControllerTest {
             val snapshot = fx.audioEnginePort.lastPublishedSnapshot
             snapshot?.envelopes?.containsKey(DeckId.DECK_1) == true &&
                 snapshot.envelopes.containsKey(DeckId.DECK_2) &&
-                fx.controller.state.value.decks.getValue(DeckId.DECK_2).statusMessage == Command.nextTrackInMessage(8)
+                fx.controller.state.value.decks.getValue(DeckId.DECK_2).statusMessage == Command.nextTrackInMessage(16)
         }
         val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
         assertEquals(
@@ -1518,15 +1520,16 @@ class MixerControllerTest {
             deck2.automationEngaged.getValue(ControlId.TEMPO),
             "an automation tempo write must engage the TEMPO flag (AD-4 true-state)",
         )
-        assertEquals(Command.nextTrackInMessage(8), deck2.statusMessage)
+        assertEquals(Command.nextTrackInMessage(16), deck2.statusMessage)
         val envelopes = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes
         // Story 3.8: TransitionPlanner now prefers the LATEST viable boundary (maximizing how much
         // of the track plays before mixing out), not the earliest. Fixture: bar=90000 (128 BPM @
         // 48kHz), audibleNow=45000, default fake totalFrames=5_000_000 (tempo 1) -> codaLimit=
-        // 5_000_000. Latest start with start+720000<=5_000_000 is 4_230_000
-        // (4230000+720000=4950000<=5000000; next boundary 4320000+720000=5040000>5000000 fails).
-        assertEquals(GainRamp(startFrame = 4_230_000L, endFrame = 4_950_000L, startGain = 1f, endGain = 0f), envelopes.getValue(DeckId.DECK_1))
-        assertEquals(GainRamp(startFrame = 0L, endFrame = 720_000L, startGain = 0f, endGain = 1f), envelopes.getValue(DeckId.DECK_2))
+        // 5_000_000. Story 3.9: window is now the 16-bar DEFAULT (1_440_000 frames, was 8-bar/
+        // 720_000). Latest start with start+1_440_000<=5_000_000 is 3_510_000 (=90_000*39;
+        // 3510000+1440000=4950000<=5000000; next boundary 3600000+1440000=5040000>5000000 fails).
+        assertEquals(GainRamp(startFrame = 3_510_000L, endFrame = 4_950_000L, startGain = 1f, endGain = 0f), envelopes.getValue(DeckId.DECK_1))
+        assertEquals(GainRamp(startFrame = 0L, endFrame = 1_440_000L, startGain = 0f, endGain = 1f), envelopes.getValue(DeckId.DECK_2))
         assertEquals(candidateId, deck2.nowPlayingTrackId, "arming still commits the pick - only its playback is deferred")
     }
 
@@ -1542,7 +1545,10 @@ class MixerControllerTest {
         // Under the OLD (pre-3.8) earliest-viable selection, this scenario would have produced
         // startBoundaryFrame=180_000 - the track cut to ~180_000/48_000 + a bit ~= 3.75s before
         // even starting its 15s fade (matching the reported "~10-20s per track" symptom exactly).
-        // The NEW (Story 3.8) latest-viable selection instead plays 93.75% of the track first.
+        // The NEW (Story 3.8) latest-viable selection instead plays the overwhelming majority of
+        // the track first — 87.5% under Story 3.9's widened 16-bar default window (was 93.75%
+        // under the pre-3.9 8-bar default; the wider window mechanically consumes a larger share
+        // of the tail for its own fade).
         val fx = newMixCycleController(totalFrames = 11_520_000)
         val playingId = insertTrack(fx.database, "file:///realistic.wav")
         saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
@@ -1557,15 +1563,18 @@ class MixerControllerTest {
         waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.containsKey(DeckId.DECK_1) == true }
         val outgoing = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1)
 
-        // Exact hand-computed value: latest bar boundary `start` with start+720_000<=11_520_000
-        // is 10_800_000 (10800000+720000=11520000 - an EXACT fit, since 11_520_000/90_000=128
-        // bars exactly); the fade then completes exactly as the track ends.
-        assertEquals(GainRamp(startFrame = 10_800_000L, endFrame = 11_520_000L, startGain = 1f, endGain = 0f), outgoing)
+        // Story 3.9: exact hand-computed value with the new 16-bar (1_440_000-frame) default
+        // window: latest bar boundary `start` with start+1_440_000<=11_520_000 is 10_080_000
+        // (10080000+1440000=11520000 - an EXACT fit, since 11_520_000/90_000=128 bars exactly
+        // and 10_080_000/90_000=112 bars exactly); the fade then completes exactly as the track ends.
+        assertEquals(GainRamp(startFrame = 10_080_000L, endFrame = 11_520_000L, startGain = 1f, endGain = 0f), outgoing)
         // Qualitative proof, independent of the exact-fit arithmetic above: the overwhelming
-        // majority of the track plays before mixing out.
+        // majority of the track plays before mixing out. Story 3.9: threshold lowered from 90% to
+        // 85% — the wider 16-bar default window mechanically leaves less runway before the coda
+        // than the old 8-bar default did (87.5% exact here, still comfortably the vast majority).
         assertTrue(
-            outgoing.startFrame > 11_520_000L * 0.9,
-            "expected the transition to start after at least 90% of the track played, was ${outgoing.startFrame}/11520000",
+            outgoing.startFrame > 11_520_000L * 0.85,
+            "expected the transition to start after at least 85% of the track played, was ${outgoing.startFrame}/11520000",
         )
     }
 
@@ -1590,11 +1599,13 @@ class MixerControllerTest {
         // Cycle 1 armed: outgoing envelope near the END of DECK_1, not 1 bar in.
         waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.containsKey(DeckId.DECK_1) == true }
         val first = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1)
-        assertEquals(GainRamp(10_800_000L, 11_520_000L, 1f, 0f), first, "cycle 1 must arm near DECK_1's end")
+        // Story 3.9: 16-bar default window (1_440_000 frames) - same exact-fit derivation as the
+        // single-cycle AC-6 test above (10_080_000+1_440_000=11_520_000).
+        assertEquals(GainRamp(10_080_000L, 11_520_000L, 1f, 0f), first, "cycle 1 must arm near DECK_1's end")
 
         // Cross the start boundary (DECK_2 starts) then the outgoing ramp's end (cycle 1 completes,
         // outgoing deck stops - the loop-continuation hook fires the re-arm).
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 10_800_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 10_080_001L)
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
         }
@@ -1606,9 +1617,12 @@ class MixerControllerTest {
         // Cycle 2 re-armed by the loop itself: outgoing on the now-solo DECK_2, again near ITS end.
         waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.containsKey(DeckId.DECK_2) == true }
         val second = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_2)
+        // Story 3.9: threshold lowered from 90% to 85% (see the single-cycle AC-6 test's identical
+        // note) - the wider 16-bar default window leaves 87.5% exact here too, still comfortably
+        // the vast majority.
         assertTrue(
-            second.startFrame > total * 0.9,
-            "the loop's re-armed cycle 2 must also start after ~90% of DECK_2's track, was ${second.startFrame}/$total",
+            second.startFrame > total * 0.85,
+            "the loop's re-armed cycle 2 must also start after ~85% of DECK_2's track, was ${second.startFrame}/$total",
         )
         assertEquals(true, fx.controller.state.value.autoDjEngaged, "the loop must survive into cycle 2")
     }
@@ -1617,7 +1631,7 @@ class MixerControllerTest {
     fun `crossing the committed start boundary starts the held deck while the outgoing deck keeps playing`() {
         val fx = newArmedFixture()
 
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_230_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 3_510_001L)
 
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
@@ -1636,7 +1650,7 @@ class MixerControllerTest {
     @Test
     fun `passing the outgoing ramp's end stops the outgoing deck and revokes both envelopes`() {
         val fx = newArmedFixture()
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_230_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 3_510_001L)
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
         }
@@ -1688,10 +1702,10 @@ class MixerControllerTest {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
         }
         assertTrue(
-            // Story 3.8: the real committed boundary is now 4_230_000 (see the "arming commits..."
-            // test's fixture-math comment) - the frozen clock (stuck at 45_000, armOn's set
-            // position) is comfortably below it either way; tightened from the stale pre-3.8 value.
-            fx.audioEnginePort.audiblePositionFrames(DeckId.DECK_1) < 4_230_000L,
+            // Story 3.9 code review (2026-09-03): the real committed boundary is now 3_510_000 (see
+            // the "arming commits..." test's fixture-math comment) - the frozen clock (stuck at
+            // 45_000, armOn's set position) is comfortably below it either way.
+            fx.audioEnginePort.audiblePositionFrames(DeckId.DECK_1) < 3_510_000L,
             "premise: the escape fired while the clock was still frozen below the boundary",
         )
     }
@@ -1800,12 +1814,19 @@ class MixerControllerTest {
         fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
         waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true }
 
-        // Mid-window change: already-committed ramps are immutable.
-        fx.controller.onMixWindowChanged(16)
-        // Story 3.8: first commit's boundary is now the LATEST viable one (4_230_000), not the
-        // earliest (see "arming commits both envelopes..." test's own comment for the fixture math).
-        assertEquals(GainRamp(4_230_000L, 4_950_000L, 1f, 0f), fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1))
-        assertEquals(GainRamp(0L, 720_000L, 0f, 1f), fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_2))
+        // Mid-window change: already-committed ramps are immutable. 16 is now the DEFAULT (it
+        // was the TOP of the old [4,8,16] list) - change to 32 (the new list's middle tier) to
+        // prove a genuine change, not a same-value no-op.
+        fx.controller.onMixWindowChanged(32)
+        // Story 3.9: the FIRST commit used the NEW DEFAULT (16 bars = 1_440_000 frames; bar =
+        // 90_000 frames @128 BPM/48kHz). codaLimit = totalFrames = 5_000_000 regardless of
+        // playingAudibleNow (Story 3.8's own finding: codaLimit is independent of audibleNow when
+        // remaining = totalFrames - audibleNow). Candidates from audibleNow=45_000 (mid bar 0):
+        // 90_000, 180_000, ... (= 90_000*(k+1)). Latest with start+1_440_000<=5_000_000 is
+        // 3_510_000 (= 90_000*39; 3_510_000+1_440_000=4_950_000<=5_000_000; next candidate
+        // 3_600_000+1_440_000=5_040_000>5_000_000 fails).
+        assertEquals(GainRamp(3_510_000L, 4_950_000L, 1f, 0f), fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1))
+        assertEquals(GainRamp(0L, 1_440_000L, 0f, 1f), fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_2))
 
         // Complete cycle 1 naturally, then re-arm: c1 plays on DECK_2, DECK_1 is free again.
         fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_950_001L)
@@ -1821,14 +1842,15 @@ class MixerControllerTest {
             fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId != null &&
                 fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.containsKey(DeckId.DECK_1) == true
         }
-        // Story 3.8: the NEXT plan uses the NEW 16-bar window (1_440_000 frames) and again prefers
-        // the LATEST viable boundary. codaLimit = 10_000 + (5_000_000 - 10_000) = 5_000_000; latest
-        // candidate (90_000-spaced from anchor 0) with start+1_440_000<=5_000_000 is 3_510_000
-        // (3510000+1440000=4950000<=5000000; next candidate 3600000+1440000=5040000>5000000 fails).
+        // Story 3.9: the NEXT plan uses the NEW 32-bar window (2_880_000 frames). codaLimit =
+        // 10_000 + (5_000_000-10_000) = 5_000_000; candidates are the SAME 90_000-spaced sequence
+        // from anchor 0 (10_000 sits in the same bar-0 span as 45_000 did). Latest with
+        // start+2_880_000<=5_000_000 is 2_070_000 (= 90_000*23; 2_070_000+2_880_000=4_950_000
+        // <=5_000_000; next candidate 2_160_000+2_880_000=5_040_000>5_000_000 fails).
         val envelopes = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes
         assertEquals(c1, fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId, "cycle 2 plays the first commit")
-        assertEquals(GainRamp(3_510_000L, 4_950_000L, 1f, 0f), envelopes.getValue(DeckId.DECK_2))
-        assertEquals(GainRamp(0L, 1_440_000L, 0f, 1f), envelopes.getValue(DeckId.DECK_1))
+        assertEquals(GainRamp(2_070_000L, 4_950_000L, 1f, 0f), envelopes.getValue(DeckId.DECK_2))
+        assertEquals(GainRamp(0L, 2_880_000L, 0f, 1f), envelopes.getValue(DeckId.DECK_1))
     }
 
     // --- Story 3.5: Continuous auto-DJ loop ---
@@ -1868,7 +1890,7 @@ class MixerControllerTest {
         }
 
         // Advance past the start boundary — DECK_2 starts playing.
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_230_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 3_510_001L)
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
         }
@@ -1916,7 +1938,7 @@ class MixerControllerTest {
         assertEquals(true, fx.controller.state.value.autoDjEngaged, "EQ adjustment must not disengage auto-DJ")
 
         // Envelopes are still armed (EQ does not interrupt transitions). Complete cycle 1 normally.
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_230_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 3_510_001L)
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
         }
@@ -1950,7 +1972,7 @@ class MixerControllerTest {
         }
 
         // Complete cycle 1 — auto-DJ triggers cycle 2, but the pool is exhausted.
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_230_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 3_510_001L)
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
         }
@@ -2171,7 +2193,7 @@ class MixerControllerTest {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == c1
         }
         // Cross the start boundary so DECK_2 is really PLAYING.
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_230_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 3_510_001L)
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
         }
@@ -2254,7 +2276,7 @@ class MixerControllerTest {
         fx.controller.onAutoDjEngagedChanged(true)
         fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
         waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true }
-        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_230_001L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 3_510_001L)
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
         }

@@ -259,15 +259,25 @@ sealed interface Command {
          */
         const val MIX_CYCLE_NO_EXIT_MESSAGE = "Playing now - no clean exit point in this track."
 
-        /** FR-3.5: the default mix window — 8 bars (~10–12s at 174 BPM). The single source. */
-        const val DEFAULT_MIX_WINDOW_BARS = 8
+        /**
+         * FR-3.5: the default mix window — 16 bars (~22s at 174 BPM). The single source.
+         * Story 3.9 (sprint-change-proposal-2026-09-01): widened from the original 8-bar default,
+         * resolving the PRD's own flagged-open "fine mix-window tuning beyond 8 bars" item — the
+         * first real sessions showed 4/8/16 was too short for the desired mix style.
+         */
+        const val DEFAULT_MIX_WINDOW_BARS = 16
 
         /**
          * FR-3.5 / UX-DR15: the coarse mix-window set the UI offers ("siblings for other lengths").
-         * Architecture's Deferred table excludes fine tuning beyond the default, so this stays a
-         * small named set — the reducer snaps anything else to the nearest entry.
+         * Story 3.9: widened from `[4, 8, 16]` to `[16, 32, 64]` (~22s/44s/88s at 174 BPM). The
+         * 64-bar ceiling is deliberately short of the originally-discussed 96 bars (~132s) to limit
+         * how often the larger window pushes shorter tracks into Story 3.8's AD-7
+         * earliest-viable-boundary degrade path (`TransitionPlanner.planTransition`'s fallback when
+         * no boundary satisfies lead+window before the coda) — see ARCHITECTURE-SPINE.md's Deferred
+         * table entry for this exact trade-off. The reducer still snaps anything else to the
+         * nearest entry.
          */
-        val ALLOWED_MIX_WINDOW_BARS = listOf(4, 8, 16)
+        val ALLOWED_MIX_WINDOW_BARS = listOf(16, 32, 64)
 
         /** Nearest entry of [ALLOWED_MIX_WINDOW_BARS] to [bars] — the reducer's snap rule, shared with tests/UI. */
         fun nearestAllowedMixWindow(bars: Int): Int =

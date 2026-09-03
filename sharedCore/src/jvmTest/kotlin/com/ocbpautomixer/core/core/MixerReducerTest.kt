@@ -462,18 +462,34 @@ class MixerReducerTest {
     }
 
     @Test
-    fun `the default mix window is 8 bars and MixWindowChanged snaps to the nearest allowed value touching no deck`() {
-        assertEquals(8, MixerState().mixWindowBars, "FR-3.5: the default mix window is 8 bars")
+    fun `the default mix window is 16 bars and MixWindowChanged snaps to the nearest allowed value touching no deck`() {
+        assertEquals(16, MixerState().mixWindowBars, "FR-3.5: the default mix window is 16 bars")
 
-        val state = MixerReducer.reduce(MixerState(), Command.MixWindowChanged(16))
-        assertEquals(16, state.mixWindowBars)
+        val state = MixerReducer.reduce(MixerState(), Command.MixWindowChanged(32))
+        assertEquals(32, state.mixWindowBars)
         assertEquals(DeckState(id = DeckId.DECK_1), state.decks.getValue(DeckId.DECK_1), "global command must not touch decks")
         assertEquals(DeckState(id = DeckId.DECK_2), state.decks.getValue(DeckId.DECK_2))
 
         // Out-of-set values snap to the NEAREST allowed entry (defensive; the UI also restricts).
-        assertEquals(4, MixerReducer.reduce(MixerState(), Command.MixWindowChanged(4)).mixWindowBars)
-        assertEquals(8, MixerReducer.reduce(MixerState(), Command.MixWindowChanged(7)).mixWindowBars, "7 is nearer 8 than 4")
-        assertEquals(16, MixerReducer.reduce(MixerState(), Command.MixWindowChanged(20)).mixWindowBars, "20 is nearer 16 than 8")
+        assertEquals(16, MixerReducer.reduce(MixerState(), Command.MixWindowChanged(16)).mixWindowBars)
+        assertEquals(64, MixerReducer.reduce(MixerState(), Command.MixWindowChanged(64)).mixWindowBars, "exact match at the new ceiling")
+        assertEquals(32, MixerReducer.reduce(MixerState(), Command.MixWindowChanged(25)).mixWindowBars, "25 is nearer 32 than 16")
+        assertEquals(64, MixerReducer.reduce(MixerState(), Command.MixWindowChanged(80)).mixWindowBars, "80 is nearer 64 than 32")
+        // Code review 2026-09-03: the rewritten test lost the original's snap-DOWN coverage (it only
+        // had 2 snap-UP examples) - restore it with a between-value nearer the LOWER tier.
+        assertEquals(16, MixerReducer.reduce(MixerState(), Command.MixWindowChanged(20)).mixWindowBars, "20 is nearer 16 than 32 - a genuine snap-down")
+    }
+
+    @Test
+    fun `SessionRestored snaps an out-of-list mixWindowBars to the nearest currently-allowed value (code review 2026-09-03)`() {
+        // Simulates a session persisted under a prior ALLOWED_MIX_WINDOW_BARS list (e.g. Story 3.9's
+        // old [4, 8, 16]) - 8 is no longer in the current [16, 32, 64] list. A bare wholesale replace
+        // would leave no MixWindowChip showing as selected (AD-3 bidirectional true-state violation).
+        val restored = MixerState(mixWindowBars = 8)
+
+        val state = MixerReducer.reduce(MixerState(), Command.SessionRestored(restored))
+
+        assertEquals(16, state.mixWindowBars, "8 is nearer 16 than 32 or 64 - must snap, never restore an unrepresentable value")
     }
 
     @Test

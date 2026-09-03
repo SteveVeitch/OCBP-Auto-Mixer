@@ -21,7 +21,8 @@ data class MixerState(
     val masterVolume: Float = 1.0f,
     /**
      * FR-3.5: the mix window for UPCOMING transitions (Story 3.4) — global user preference,
-     * defaulting to [Command.DEFAULT_MIX_WINDOW_BARS] (8 bars, ~10–12s at 174 BPM). Transition
+     * defaulting to [Command.DEFAULT_MIX_WINDOW_BARS] (16 bars, ~22s at 174 BPM — Story 3.9 widened
+     * this from the original 8-bar/~11s default). Transition
      * envelopes are computed at arm time from this value, so changing it applies to future
      * transitions only, never retroactively.
      */

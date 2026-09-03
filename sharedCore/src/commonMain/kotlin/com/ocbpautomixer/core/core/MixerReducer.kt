@@ -41,7 +41,15 @@ object MixerReducer {
         // Story 4.1 (AD-5): wholesale restore — replaces the entire state with the restored
         // snapshot's mixer state. Handled before the deckId guard since it is global.
         if (command is Command.SessionRestored) {
-            return command.mixerState
+            // Code review 2026-09-03 (Story 3.9): a session persisted before an ALLOWED_MIX_WINDOW_
+            // BARS change (e.g. the old [4,8,16] list) could carry a mixWindowBars value no longer
+            // in the current list - a bare wholesale replace would leave no MixWindowChip showing
+            // as selected (MixerScreen.kt's strict bars == selectedBars), breaking AD-3's
+            // bidirectional true-state guarantee. Snap through the same normalization
+            // MixWindowChanged already trusts, so a restored session is always representable.
+            return command.mixerState.copy(
+                mixWindowBars = Command.nearestAllowedMixWindow(command.mixerState.mixWindowBars),
+            )
         }
         // Story 2.20 review (deck-switch affordance): aims the shared transport at [deckId] —
         // touches only the state-level override field, never any individual deck, so it is handled
