@@ -23,11 +23,13 @@ import com.ocbpautomixer.core.persist.SessionEpochMapper
 import com.ocbpautomixer.core.persist.SessionSnapshot
 import com.ocbpautomixer.core.persist.SessionStore
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
@@ -669,7 +671,12 @@ class MixerController(
 
                     is TrackAnalysisResolver.Resolution.NeedsDetection -> {
                         store.dispatch(Command.DeckMessage(deckId, Command.ANALYZING_MESSAGE))
-                        val detected = withContext(Dispatchers.IO) {
+                        // sprint-change 2026-09-08: the paced detectAndPersist decode must never
+                        // compete at normal priority with the real-time writer / Deck decode-ahead
+                        // threads (shared Dispatchers.IO did — starving them, AD-13 underruns, and
+                        // off-beat mixes). ANALYSIS_DISPATCHER is a dedicated Thread.MIN_PRIORITY
+                        // daemon; structured cancellation is preserved (child launch cancellation).
+                        val detected = withContext(ANALYSIS_DISPATCHER) {
                             trackAnalysisResolver.detectAndPersist(trackId, source)
                         }
                         if (detected is TrackAnalysisResolver.Resolution.Detected) {
@@ -1430,5 +1437,36 @@ class MixerController(
          * immediately instead of hanging the transition.
          */
         const val DEFAULT_TRANSITION_MAX_STALLED_POLLS = 12
+
+        /**
+         * Analysis-lane worker (handoff/sprint-change 2026-09-08): the paced `detectAndPersist`
+         * decode at `TrackAnalysisResolver.CHUNK_PACING_MS` finished in ~21 s wall-clock at
+         * normal thread priority, but ran on a shared `Dispatchers.IO` pool thread that competed
+         * at parity with the real-time audio writer / `Deck` decode-ahead threads — starving them
+         * (sustained +25-28/poll `underrun count is now …` during load phases) and, because AD-13
+         * drops audio while the master clock advances, drifting the playing deck's audible beats
+         * ahead of the clock the incoming deck aligns to → off-beat mixes.
+         *
+         * Fixed here by dispatching analysis on a DEDICATED single-thread executor pinned to
+         * `Thread.MIN_PRIORITY` (JVM 1; ART maps this through its own scheduler on Android). It is
+         * genuinely background — analysis never competes at parity with the writer. Shared across
+         * all controller instances (lazy, single module-level daemon thread) rather than
+         * per-controller so the ~180-controller test suite doesn't leak a thread per instance;
+         * daemon threads never block JVM exit either way. An `ExecutorCoroutineDispatcher` still
+         * supports structured cancellation, so the child `launch` at the `detectAndPersist` call
+         * site keeps cancelling in-flight analysis on track-switch/stop exactly as before.
+         *
+         * Permanently retained once created (deliberately) — this daemon lives for the process, so
+         * there is no executor to shut down and no ownership to thread through the controller
+         * lifecycle or the test harness.
+         */
+        private val ANALYSIS_DISPATCHER: kotlinx.coroutines.CoroutineDispatcher by lazy {
+            Executors.newSingleThreadExecutor { r ->
+                Thread(r, "ocbp-analysis").apply {
+                    isDaemon = true
+                    priority = Thread.MIN_PRIORITY
+                }
+            }.asCoroutineDispatcher()
+        }
     }
 }

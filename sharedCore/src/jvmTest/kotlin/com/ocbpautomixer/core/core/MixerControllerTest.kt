@@ -341,7 +341,11 @@ class MixerControllerTest {
 
     @Test
     fun `tapping a track transitions MixerState to the correct playing DeckState`() {
-        val (controller, _, _) = newController()
+        // Tagged so this transport-only test never launches a full-window detection on the shared
+        // single-thread analysis lane (sprint-change 2026-09-08: CHUNK_PACING_MS 30 -> 50 makes an
+        // abandoned 60s-window analysis hold the lane ~35-40s; tests that don't wait for BPM must
+        // not leave one behind to wedge later detection tests).
+        val (controller, _, _) = newController(tagExtractor = tagAnalyzedExtractor())
 
         controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "Track One", source = source("a"))
 
@@ -361,7 +365,9 @@ class MixerControllerTest {
         // masking. Same backpressure fix already established elsewhere in this file (see the
         // detection-lane test's identical comment): a small totalFrames + a sink backpressured at
         // half of it keeps the deck genuinely, deterministically PLAYING for this test's duration.
-        val (controller, _, _) = newController(totalFrames = 200_000, sinkCapacityFrames = 100_000)
+        // Tagged: this transport test never waits for BPM, so it must not leave an analysis on the
+        // shared single-thread detection lane behind it (see the first story-2.20 test's comment).
+        val (controller, _, _) = newController(totalFrames = 200_000, sinkCapacityFrames = 100_000, tagExtractor = tagAnalyzedExtractor())
         controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
         waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
 
@@ -390,7 +396,7 @@ class MixerControllerTest {
     fun `stop clears the deck's now-playing identity, transport state, and resolved BPM`() {
         // A short fixture track (< the analysis lane's 60s TARGET_SECONDS window) bounds the
         // detected path's decode by end-of-stream rather than by the full baseline window, keeping
-        // the analysis pass at ~3.5s of paced wall-clock instead of ~21s - this test only cares
+        // the analysis pass at ~5.9s of paced wall-clock instead of ~35-40s - this test only cares
         // that a real BPM lands so stop can be proven to clear a previously-resolved value.
         val (controller, _, _) = newController(totalFrames = 48_000 * 10)
         controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
@@ -426,8 +432,8 @@ class MixerControllerTest {
 
     @Test
     fun `Story 2_11 - a detected track lands its BPM and grid on DeckState after the analysis lane completes`() {
-        // Short fixture track (< the 60s TARGET_SECONDS window) bounds the detected path's decode
-        // by end-of-stream (~3.5s paced wall-clock) rather than the full baseline window.
+        // short fixture track also bounds the detected path's decode by end-of-stream (~5.9s paced
+        // wall-clock at CHUNK_PACING_MS, sprint-change 2026-09-08 bumped 30ms -> 50ms) rather than
         val (controller, _, _) = newController(totalFrames = 48_000 * 10)
 
         controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "Track One", source = source("a"))
@@ -470,7 +476,7 @@ class MixerControllerTest {
     @Test
     fun `tapping a second different track cancels the first track's in-flight analysis job (Story 2_4 regression, now unit-tested)`() {
         // A small totalFrames keeps detectAndPersist's real, paced decode loop short but still
-        // observable (a handful of 30ms-paced chunks) - long enough to interleave a track switch.
+        // observable (a handful of 50ms-paced chunks) - long enough to interleave a track switch.
         //
         // Cancellation is cooperative (documented limitation - see the "stop leaves the deck's
         // state clean" test above for the identical caveat): if track 1's `detectAndPersist` is
@@ -490,16 +496,15 @@ class MixerControllerTest {
 
         controller.onTrackTap(DeckId.DECK_1, trackId = 2L, title = "Track Two", source = source("b"))
 
-        // Wait for track 2's own analysis to genuinely finish (its message clears).
-        waitUntil(timeoutMs = 5_000) {
-            val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
-            deck.nowPlayingTrackId == 2L && deck.statusMessage != Command.ANALYZING_MESSAGE
-        }
+        // Wait for track 2's own analysis to genuinely finish - its tag write-back is the only
+        // unambiguous completion signal. On the shared single-thread analysis lane (sprint-change
+        // 2026-09-08) track 1's stale completion can clear the ANALYZING message BEFORE track 2's
+        // analysis has even started, so watching the message alone would let this wait pass early.
+        waitUntil(timeoutMs = 5_000) { tagWriter.writes.any { it.first == source("b").uri } }
         // Give any (possibly still in-flight) track-1 analysis a further grace window to land its
-        // write and attempt its own (guarded, and therefore ignored) completion dispatch.
+        // own write and attempt its (guarded, and therefore ignored) completion dispatch.
         Thread.sleep(300)
 
-        assertTrue(tagWriter.writes.any { it.first == source("b").uri }, "track 2's own analysis must have completed and written back")
         val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
         assertEquals(2L, deck.nowPlayingTrackId, "track 1's stale analysis completion must never revert the now-playing identity back")
         assertEquals("", deck.statusMessage, "track 1's stale analysis completion must never corrupt track 2's own settled status message")
@@ -763,7 +768,9 @@ class MixerControllerTest {
 
     @Test
     fun `onTrackTap and onStop cancel any pending tempo or phase resume timers (extends the prior story's stale-glow fix to tempo-jog)`() {
-        val (controller, _, _) = newController(automationResumeDelayMs = 150L)
+        // The loaded track is tagged so this timer test never enqueues a detection on the shared
+        // analysis lane - it only cares that the AIO timers are cancelled, never about BPM/grid.
+        val (controller, _, _) = newController(automationResumeDelayMs = 150L, tagExtractor = tagAnalyzedExtractor())
         controller.onTempoChanged(DeckId.DECK_1, 1.05f)
         controller.onJogNudge(DeckId.DECK_1, 0.1f)
 
@@ -860,7 +867,9 @@ class MixerControllerTest {
         // deck stays PLAYING deterministically - the old accept-everything sink let the whole
         // fake track play out at CPU speed to end-of-stream in milliseconds, and PLAYING became
         // a transient state the poll loop could (and eventually did) miss entirely.
-        val (controller, deck, _) = newController(totalFrames = 200_000, sinkCapacityFrames = 100_000)
+        // Tagged track: this test watches positionFrames/totalFrames, never BPM - no detection
+        // belongs on the shared analysis lane here (see the first story-2.20 test's comment).
+        val (controller, deck, _) = newController(totalFrames = 200_000, sinkCapacityFrames = 100_000, tagExtractor = tagAnalyzedExtractor())
         controller.start()
 
         controller.onTrackTap(DeckId.DECK_1, 1L, "Track One", source("a"))
@@ -877,7 +886,7 @@ class MixerControllerTest {
 
     @Test
     fun `onTrackTap on DECK_2 routes clear-use-unpause engine calls with DECK_2 and leaves DECK_1 untouched (Story 2_10)`() {
-        val fixture = newTwoDeckController()
+        val fixture = newTwoDeckController(tagExtractor = tagAnalyzedExtractor())
 
         fixture.controller.onTrackTap(DeckId.DECK_2, trackId = 1L, title = "Track Two", source = source("a"))
         waitUntil { fixture.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING }
@@ -899,7 +908,7 @@ class MixerControllerTest {
 
     @Test
     fun `onStop on DECK_1 clears only DECK_1's source and never touches DECK_2 (Story 2_10)`() {
-        val fixture = newTwoDeckController()
+        val fixture = newTwoDeckController(tagExtractor = tagAnalyzedExtractor())
         fixture.controller.onTrackTap(DeckId.DECK_1, 1L, "A", source("a"))
         waitUntil { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
         fixture.controller.onTrackTap(DeckId.DECK_2, 2L, "B", source("b"))
@@ -924,7 +933,7 @@ class MixerControllerTest {
 
     @Test
     fun `onPlayPause on DECK_2 pauses only DECK_2 - DECK_1 stays playing (Story 2_10)`() {
-        val fixture = newTwoDeckController()
+        val fixture = newTwoDeckController(tagExtractor = tagAnalyzedExtractor())
         fixture.controller.onTrackTap(DeckId.DECK_1, 1L, "A", source("a"))
         waitUntil { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
         fixture.controller.onTrackTap(DeckId.DECK_2, 2L, "B", source("b"))
@@ -973,7 +982,7 @@ class MixerControllerTest {
     @Test
     fun `an unanalyzed track publishes no schedule until detection lands, then publishes the detected grid's boundaries`() {
         // Short fixture track (< the 60s TARGET_SECONDS window) bounds the detected path's decode
-        // by end-of-stream (~3.5s paced wall-clock) rather than the full baseline window; this test
+        // by end-of-stream (~5.9s paced wall-clock) rather than the full baseline window; this test
         // only requires detection to land, never a particular track length.
         val fixture = newScheduleController(totalFrames = 48_000 * 10) // default tag extractor: no tags -> NeedsDetection
         fixture.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 30_000L)
@@ -1037,7 +1046,8 @@ class MixerControllerTest {
     @Test
     fun `the publisher anchors on the true render-side audible position, never the decode-ahead proxy`() {
         // Detected path (no tags) so the schedule publishes only after the analysis lane decodes a
-        // paced 60s window (~21s wall-clock at the CHUNK_PACING_MS constant) - by which time the
+        // paced 60s window (~35-40s wall-clock at the CHUNK_PACING_MS constant, sprint-change
+        // 2026-09-08 bumped 30ms → 50ms) - by which time the
         // fake decoder has long filled the real Deck's decode-ahead buffer, so deck.positionFrames
         // (the proxy) sits far AHEAD of the deliberately-small audible value. The default long
         // fixture track is REQUIRED here: the premise check below needs the proxy to exceed
@@ -1047,8 +1057,8 @@ class MixerControllerTest {
 
         fixture.controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "T", source = source("a"))
 
-        // BPM lands only after the full 60s window decodes (~21s) - generous timeout.
-        waitUntil(timeoutMs = 40_000) { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
+        // BPM lands only after the full 60s window decodes (~35-40s) - generous timeout.
+        waitUntil(timeoutMs = 60_000) { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
         waitUntil {
             fixture.audioEnginePort.lastPublishedSnapshot?.schedule?.decks?.get(DeckId.DECK_1)?.barTargetFrames?.firstOrNull() == 32_000L
         }

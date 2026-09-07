@@ -361,7 +361,9 @@ class MixCycleEngineTest {
         val pendingId = fx.insertTrack("file:///a.wav") // no analysis saved - detection must run
 
         val events = mutableListOf<MixCycleEvent>()
-        val outcome = withTimeout(30_000) {
+        // Full 60s baseline window decodes in ~35-40s wall-clock at CHUNK_PACING_MS (sprint-change
+        // 2026-09-08: 30ms -> 50ms) - the 30s bound predates the slower pacing and must be 60s.
+        val outcome = withTimeout(60_000) {
             fx.engine.runCycle(
                 sessionId = "s1",
                 activeFilter = LibraryFilter(),

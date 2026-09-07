@@ -298,7 +298,8 @@ class TrackAnalysisResolver(
          * fix (medium-term, deferred-work) is multi-window analysis with median fusion, whose fair
          * proportional offsets would drain most of the file and so was not taken here while analysis
          * is a paced, background, must-not-starve-the-playing-deck decode (pacing below). A 60 s
-         * pass still finishes in ~20 s of background wall-clock at the pacing constant, surfaced via
+         * pass still finishes in ~35-40 s of background wall-clock at the pacing constant (50ms
+         * per chunk since sprint-change 2026-09-08 — was ~20 s at 30ms), surfaced via
          * the established loading state, and is cached forever afterward (sidecar + tag write-back).
          */
         const val TARGET_SECONDS = 60
@@ -307,16 +308,21 @@ class TrackAnalysisResolver(
         const val CHANNELS = 2
 
         /**
-         * ~85ms of audio decodes per [CHUNK_FRAMES] chunk at 48kHz — pacing by 30ms between chunks
-         * (found necessary during real on-device verification, see class KDoc) keeps this
-         * analysis-only decode session from monopolizing the codec/CPU against the concurrently
-         * playing deck's own decoder. The pacing, not the chunk size, sets the wall-clock: a
-         * [TARGET_SECONDS] pass now finishes in roughly ~20s of background time for the wide 60 s
-         * window (once per never-analyzed track — cached forever afterward), never blocking
-         * playback either way (AC-2), and the loading state the picker surfaces meanwhile absorbs
-         * the extra latency without a new code path.
+         * ~85ms of audio decodes per [CHUNK_FRAMES] chunk at 48kHz — pacing by 50ms between chunks
+         * (30ms was found necessary during real on-device verification, see class KDoc; widened to
+         * 50ms by sprint-change 2026-09-08 to protect the desktop real-time writer while the single
+         * dedicated MIN_PRIORITY analysis thread in `MixerController` owns the lane) keeps this
+         * analysis-only decode session from starving the playing deck. The pacing, not the chunk
+         * size, sets the wall-clock: a [TARGET_SECONDS] pass now finishes in roughly
+         * ~35-40s of background time for the wide 60 s window (once per never-analyzed track —
+         * cached forever afterward), never blocking playback either way (AC-2), and the loading
+         * state the picker surfaces meanwhile absorbs the extra latency without a new code path.
+         * Shared by Android, where the once-per-track cost is absorbed by the same loading state /
+         * Story 3.3 bounded commit wait. (Emulator tuning history: 30ms was the ART-measured
+         * safety margin for the concurrently playing deck; the bump is desktop-writer driven and
+         * costs only ~14 extra seconds on the one-time 60 s analysis pass.)
          */
-        const val CHUNK_PACING_MS = 30L
+        const val CHUNK_PACING_MS = 50L
 
         /** DJ-relevant tempo range, generously wide (matches [BpmDetector]'s own 60-200 core range
          * with margin either side so a legitimate outlier genre isn't rejected, while an obviously
