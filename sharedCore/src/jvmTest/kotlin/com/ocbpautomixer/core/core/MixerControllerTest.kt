@@ -558,6 +558,134 @@ class MixerControllerTest {
     }
 
     @Test
+    fun `natural end-of-stream clears the decoded source only once the audible tail drains - edge-triggered, re-arms on re-load (sprint-change 2026-09-09)`() {
+        // Fix 3's core contract, driven deterministically: a DrainGate keeps the fake deck PLAYING
+        // (always-full ring) until released, so when the decode-ahead finally hits end-of-stream
+        // the test already owns the audible position timeline. While the position keeps ADVANCING
+        // across transport-sync ticks (the ~2-3s decode-ahead tail still sounding) the source must
+        // NOT be cleared; once the position plateaus for two consecutive ticks (tail drained) the
+        // source is cleared exactly once; a re-load re-arms the latch for the next episode.
+        val decodePort = FakeDecodePort(totalFrames = 480)
+        var drain = false
+        val deck = Deck(decodePort) { _, count -> if (drain) count else 0 }
+        val audioEnginePort = FakeAudioEnginePort()
+        val database = inMemoryDatabase()
+        val analysisRepository = AnalysisRepository(database)
+        val resolver = TrackAnalysisResolver(
+            decodePort = decodePort,
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagAnalyzedExtractor(),
+            tagWriter = FakeTagWriter(),
+        )
+        val controller = MixerController(
+            decks = mapOf(DeckId.DECK_1 to deck),
+            audioEnginePort = audioEnginePort,
+            trackAnalysisResolver = resolver,
+            analysisRepository = analysisRepository,
+        )
+        val trackId = insertTrack(database, "file:///eos.wav")
+
+        controller.start()
+        controller.onTrackTap(DeckId.DECK_1, trackId, "Tiny", source("eos"))
+        waitUntil { deck.transportState == DeckTransportState.PLAYING }
+        // Hold the loaded deck PLAYING past at least one transport-sync tick so the loop observes
+        // the not-at-end-of-stream state and RESETS the latch (the load itself lasts only
+        // milliseconds - a drain fired immediately would race the 200ms tick cadence and the latch
+        // could still carry a stale clear from the startup empty-deck sweep).
+        Thread.sleep(600)
+        audioEnginePort.setAudiblePosition(DeckId.DECK_1, 100_000L)
+        // The load's own clear already ran; reset so we count only the sweep's clear below.
+        audioEnginePort.resetRecording()
+
+        // Release the deck into natural EOS but keep the audible position ADVANCING - consecutive
+        // sync ticks must never see two equal readings, so the clear must NOT fire on the edge.
+        drain = true
+        var audible = 100_001L
+        val rampEnd = System.currentTimeMillis() + 1_500
+        while (System.currentTimeMillis() < rampEnd) {
+            audioEnginePort.setAudiblePosition(DeckId.DECK_1, audible++)
+            Thread.sleep(5)
+        }
+        assertTrue(
+            audioEnginePort.recordedCalls().none { it == "clearDecodedTrackSource(DECK_1)" },
+            "must not clear on the EOS edge while the audible tail is still advancing",
+        )
+
+        // The tail finally goes silent: hold the position steady and wait for the two-tick plateau.
+        audioEnginePort.resetRecording()
+        audioEnginePort.setAudiblePosition(DeckId.DECK_1, audible)
+        waitUntil(timeoutMs = 5_000) {
+            audioEnginePort.recordedCalls().any { it == "clearDecodedTrackSource(DECK_1)" }
+        }
+        assertEquals(
+            1,
+            audioEnginePort.recordedCalls().count { it == "clearDecodedTrackSource(DECK_1)" },
+            "edge-triggered: exactly one clear per natural-end episode",
+        )
+        assertFalse(
+            audioEnginePort.activeDecks().contains(DeckId.DECK_1),
+            "the drained dead deck must be un-engaged from the render graph",
+        )
+
+        // A fresh load re-arms the latch: the second natural end clears again.
+        drain = false
+        controller.onTrackTap(DeckId.DECK_1, trackId, "Tiny", source("eos"))
+        waitUntil { deck.transportState == DeckTransportState.PLAYING }
+        // Same reset guarantee as the first episode: keep the re-loaded deck PLAYING past a sync
+        // tick so the latch re-arms (cleared -> false) BEFORE the drain fires the second EOS.
+        Thread.sleep(600)
+        audioEnginePort.setAudiblePosition(DeckId.DECK_1, 200_000L)
+        audioEnginePort.resetRecording()
+        drain = true
+        Thread.sleep(700)
+        waitUntil(timeoutMs = 5_000) {
+            audioEnginePort.recordedCalls().any { it == "clearDecodedTrackSource(DECK_1)" }
+        }
+        assertEquals(
+            1,
+            audioEnginePort.recordedCalls().count { it == "clearDecodedTrackSource(DECK_1)" },
+            "the latch re-arms on a re-load",
+        )
+    }
+
+    @Test
+    fun `a STOPPED armed deck with a decoded source is never blanket-cleared by the natural-EOS sweep (sprint-change 2026-09-09)`() {
+        // Fix 3's "never blanket-clear on STOPPED" guard: an armed transition holds the freed deck
+        // STOPPED but with an intentional decoded source (decoder present -> isAtEndOfStream
+        // false). Letting transport-sync ticks run over that state must not add a single extra
+        // clear for the held deck.
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val candidateId = insertTrack(fx.database, "file:///c.wav")
+        saveAnalysisRow(fx, candidateId, bpm = 127f, key = "8A", grid = BeatGrid.fromBpm(127f, 48_000))
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        waitUntil(timeoutMs = 8_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.containsKey(DeckId.DECK_2) == true
+        }
+        assertEquals(
+            DeckTransportState.STOPPED,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState,
+            "the armed candidate must be held stopped",
+        )
+        val clearsForDeck2 = fx.audioEnginePort.recordedCalls().count { it == "clearDecodedTrackSource(DECK_2)" }
+        // A few sync ticks over the armed-stopped state must not add any sweep clear.
+        Thread.sleep(700)
+        assertEquals(
+            clearsForDeck2,
+            fx.audioEnginePort.recordedCalls().count { it == "clearDecodedTrackSource(DECK_2)" },
+            "the natural-EOS sweep must never clear a STOPPED but intentionally-loaded armed deck",
+        )
+    }
+
+    @Test
     fun `onEqChanged immediately reflects the new value and clears that band's automation flag`() {
         val (controller, _, _) = newController()
 
@@ -1045,19 +1173,20 @@ class MixerControllerTest {
 
     @Test
     fun `the publisher anchors on the true render-side audible position, never the decode-ahead proxy`() {
-        // Detected path (no tags) so the schedule publishes only after the analysis lane decodes a
-        // paced 60s window (~35-40s wall-clock at the CHUNK_PACING_MS constant, sprint-change
-        // 2026-09-08 bumped 30ms → 50ms) - by which time the
-        // fake decoder has long filled the real Deck's decode-ahead buffer, so deck.positionFrames
-        // (the proxy) sits far AHEAD of the deliberately-small audible value. The default long
-        // fixture track is REQUIRED here: the premise check below needs the proxy to exceed
-        // 1,000,000 decoded frames. The default ~104s fake delivers that comfortably.
-        val fixture = newScheduleController()
+        // Detected path (no tags) so the schedule publishes only after the analysis lane decodes
+        // and persists. The fake stream is 1.2M frames (~25s): JUST long enough for the premise
+        // check below (proxy > 1,000,000 decoded frames - the always-accepting sink lets the
+        // decode-ahead drain to end-of-stream immediately) while keeping the analysis window far
+        // shorter than the 60s baseline so BPM lands in ~12-15s of paced decode - since sprint-
+        // change 2026-09-09 engine-kicked analysis shares the single module-level
+        // ANALYSIS_DISPATCHER lane, a full 60s-window pass (~35-40s wall) under the 60s waitUntil
+        // is a live race, and this test's INTENT is the anchoring, not the window duration.
+        val fixture = newScheduleController(totalFrames = 1_200_000)
         fixture.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 30_000L)
 
         fixture.controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "T", source = source("a"))
 
-        // BPM lands only after the full 60s window decodes (~35-40s) - generous timeout.
+        // BPM lands once the shortened analysis window decodes (~12-15s) - generous timeout.
         waitUntil(timeoutMs = 60_000) { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
         waitUntil {
             fixture.audioEnginePort.lastPublishedSnapshot?.schedule?.decks?.get(DeckId.DECK_1)?.barTargetFrames?.firstOrNull() == 32_000L

@@ -106,7 +106,7 @@ class MixCycleEngine(
     private val libraryRepository: LibraryRepository,
     /**
      * Bounded-wait budget for one candidate's analysis to land, in MASTER-CLOCK frames
-     * (48 kHz anchor: 480_000 frames = 10 s). Injectable for tests.
+     * (48 kHz anchor: 2_880_000 frames = 60 s). Injectable for tests.
      */
     private val analysisCommitWaitFrames: Long = DEFAULT_ANALYSIS_COMMIT_WAIT_FRAMES,
     /** Poll pacing while waiting on detection (a pacing delay, not musical timing — AD-20 governs musical timing only). */
@@ -324,7 +324,11 @@ class MixCycleEngine(
         if (fast is TrackAnalysisResolver.Resolution.Instant) return fast.result
 
         val detectionJob = scope.launch {
-            withContext(Dispatchers.IO) {
+            // handoff/sprint-change 2026-09-09: the paced detectAndPersist decode must run on the
+            // shared module-level ANALYSIS_DISPATCHER lane (dedicated Thread.MIN_PRIORITY), never
+            // Dispatchers.IO — engine-kicked detection must not compete at parity with the
+            // real-time writer like the onTrackTap path did before sprint-change 2026-09-08.
+            withContext(ANALYSIS_DISPATCHER) {
                 runCatching { trackAnalysisResolver.detectAndPersist(trackId, source) }
             }
         }
@@ -398,8 +402,12 @@ class MixCycleEngine(
     }
 
     companion object {
-        /** 10 seconds at the fixed 48 kHz output anchor (AD-15) — the default bounded-wait budget. */
-        const val DEFAULT_ANALYSIS_COMMIT_WAIT_FRAMES = 10L * 48_000
+        /** 60 seconds at the fixed 48 kHz output anchor (AD-15) — the default bounded-wait budget,
+         *  sized for one full 60 s-window analysis pass at 50 ms chunk pacing (~35-40 s wall-clock,
+         *  sprint-change 2026-09-08) plus margin (handoff/sprint-change 2026-09-09: the old 10 s
+         *  bound could never span a full pass, so the first cycle churned candidate-to-candidate and
+         *  exhausted before any analysis landed). */
+        const val DEFAULT_ANALYSIS_COMMIT_WAIT_FRAMES = 60L * 48_000
 
         /**
          * Default stalled-poll budget for [awaitAnalysis]'s liveness guard: 12 consecutive polls

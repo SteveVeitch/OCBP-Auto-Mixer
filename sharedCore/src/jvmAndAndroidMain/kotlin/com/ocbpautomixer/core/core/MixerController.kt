@@ -41,6 +41,47 @@ import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
 /**
+ * Analysis-lane worker (handoff/sprint-change 2026-09-08; hoisted to module-level scope by
+ * sprint-change 2026-09-09 so [MixCycleEngine.awaitAnalysis]'s engine-kicked detection shares
+ * the same lane instead of a private one): the paced `detectAndPersist` decode at
+ * `TrackAnalysisResolver.CHUNK_PACING_MS` finished in ~21 s wall-clock at
+ * normal thread priority, but ran on a shared `Dispatchers.IO` pool thread that competed
+ * at parity with the real-time audio writer / `Deck` decode-ahead threads — starving them
+ * (sustained +25-28/poll `underrun count is now …` during load phases) and, because AD-13
+ * drops audio while the master clock advances, drifting the playing deck's audible beats
+ * ahead of the clock the incoming deck aligns to → off-beat mixes.
+ *
+ * Fixed here by dispatching analysis on a DEDICATED single-thread executor pinned to
+ * `Thread.MIN_PRIORITY` (JVM 1; ART maps this through its own scheduler on Android). It is
+ * genuinely background — analysis never competes at parity with the writer. Shared across
+ * all controller instances (lazy, single module-level daemon thread) rather than
+ * per-controller so the ~180-controller test suite doesn't leak a thread per instance;
+ * daemon threads never block JVM exit either way. An `ExecutorCoroutineDispatcher` still
+ * supports structured cancellation, so the child `launch` at the `detectAndPersist` call
+ * site keeps cancelling in-flight analysis on track-switch/stop exactly as before.
+ *
+ * Permanently retained once created (deliberately) — this daemon lives for the process, so
+ * there is no executor to shut down and no ownership to thread through the controller
+ * lifecycle or the test harness.
+ */
+internal val ANALYSIS_DISPATCHER: kotlinx.coroutines.CoroutineDispatcher by lazy {
+    Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ocbp-analysis").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }
+    }.asCoroutineDispatcher()
+}
+
+/** handoff/sprint-change 2026-09-09 (Fix 3): per-deck natural-EOS teardown latch — carries the
+ *  previous sync tick's true audible position (to detect the drained ring) and a one-shot
+ *  `cleared` flag so the clear fires exactly once per natural-end episode. */
+private class NaturalEndOfStreamTracker {
+    var audibleAtPreviousTick: Long? = null
+    var cleared = false
+}
+
+/**
  * Orchestrates the real side effects (`Deck`/`AudioEnginePort`/`TrackAnalysisResolver`) behind
  * the command pipeline (Story 2.5, AD-3). This is the ONLY class that touches `Deck`,
  * `TrackAnalysisResolver`, and `AudioEnginePort` together — [MixerState]/[Command]/[MixerReducer]/
@@ -193,6 +234,13 @@ class MixerController(
     // DeckId key suffices (no Pair needed).
     private val tempoResumeJobs = ConcurrentHashMap<DeckId, Job>()
     private val phaseResumeJobs = ConcurrentHashMap<DeckId, Job>()
+
+    // handoff/sprint-change 2026-09-09 (Fix 3): per-deck natural end-of-stream teardown state —
+    // edge-triggered latch so a drained dead deck clears its decoded source exactly once, and is
+    // re-armed when a re-load brings isAtEndOfStream back false. Same ConcurrentHashMap rationale
+    // as loadJobs (read/written by the transport-sync coroutine only, but consistent with the
+    // file's existing deck-scoped maps).
+    private val naturalEosTrackers = ConcurrentHashMap<DeckId, NaturalEndOfStreamTracker>()
 
     val state: StateFlow<MixerState> get() = store.state
 
@@ -549,6 +597,12 @@ class MixerController(
                             totalFrames = deck.totalFrames,
                         ),
                     )
+                    // handoff/sprint-change 2026-09-09 (Fix 3): a deck that hits NATURAL
+                    // end-of-stream is never un-engaged from the render graph (Deck.decodeAheadLoop
+                    // only sets STOPPED/decoder=null) — this loop is the sole observer of
+                    // isAtEndOfStream, so it owns the teardown: once the deck's ring has drained
+                    // (see sweepNaturalEndOfStream), clear the decoded source.
+                    sweepNaturalEndOfStream(deckId, deck)
                 }
                 delay(TRANSPORT_SYNC_INTERVAL_MS)
                 // Story 4.1 review decision D2: debounced periodic save while a deck plays — the
@@ -810,6 +864,39 @@ class MixerController(
         }
         if (allStopped) {
             store.dispatch(Command.AutoDjEngagedChanged(false))
+        }
+    }
+
+    /**
+     * handoff/sprint-change 2026-09-09 (Fix 3): per-deck natural end-of-stream teardown, driven
+     * from the transport-sync loop — the only observer of [Deck.isAtEndOfStream]. A deck that
+     * reaches natural EOS is left `decoder == null` / STOPPED by `Deck.decodeAheadLoop`
+     * (Deck.kt ~:272-278), but its decoded source stays engaged in the render graph and the
+     * empty ring underruns every 10 ms chunk forever (the observed post-EOS storm). The decode-ahead
+     * ring can still hold ~2-3 s of audible tail at the EOS edge, so the clear is deferred until
+     * the TRUE render-side position ([AudioEnginePort.audiblePositionFrames]) is unchanged across
+     * two consecutive sync ticks — the tail has drained, so clearing cannot truncate it.
+     *
+     * Edge-triggered per deck: the latch clears exactly once per natural-end episode and re-arms
+     * when [Deck.isAtEndOfStream] falls back false on a re-load. Never a blanket clear on STOPPED
+     * — an armed held deck is STOPPED with an intentional decoded source (isAtEndOfStream is
+     * false there because the decoder is present).
+     */
+    private fun sweepNaturalEndOfStream(deckId: DeckId, deck: Deck) {
+        val tracker = naturalEosTrackers.computeIfAbsent(deckId) { NaturalEndOfStreamTracker() }
+        if (!deck.isAtEndOfStream) {
+            tracker.audibleAtPreviousTick = null
+            tracker.cleared = false
+            return
+        }
+        if (tracker.cleared) return
+        val audible = audioEnginePort.audiblePositionFrames(deckId)
+        val previous = tracker.audibleAtPreviousTick
+        if (previous != null && audible == previous) {
+            audioEnginePort.clearDecodedTrackSource(deckId)
+            tracker.cleared = true
+        } else {
+            tracker.audibleAtPreviousTick = audible
         }
     }
 
@@ -1437,36 +1524,5 @@ class MixerController(
          * immediately instead of hanging the transition.
          */
         const val DEFAULT_TRANSITION_MAX_STALLED_POLLS = 12
-
-        /**
-         * Analysis-lane worker (handoff/sprint-change 2026-09-08): the paced `detectAndPersist`
-         * decode at `TrackAnalysisResolver.CHUNK_PACING_MS` finished in ~21 s wall-clock at
-         * normal thread priority, but ran on a shared `Dispatchers.IO` pool thread that competed
-         * at parity with the real-time audio writer / `Deck` decode-ahead threads — starving them
-         * (sustained +25-28/poll `underrun count is now …` during load phases) and, because AD-13
-         * drops audio while the master clock advances, drifting the playing deck's audible beats
-         * ahead of the clock the incoming deck aligns to → off-beat mixes.
-         *
-         * Fixed here by dispatching analysis on a DEDICATED single-thread executor pinned to
-         * `Thread.MIN_PRIORITY` (JVM 1; ART maps this through its own scheduler on Android). It is
-         * genuinely background — analysis never competes at parity with the writer. Shared across
-         * all controller instances (lazy, single module-level daemon thread) rather than
-         * per-controller so the ~180-controller test suite doesn't leak a thread per instance;
-         * daemon threads never block JVM exit either way. An `ExecutorCoroutineDispatcher` still
-         * supports structured cancellation, so the child `launch` at the `detectAndPersist` call
-         * site keeps cancelling in-flight analysis on track-switch/stop exactly as before.
-         *
-         * Permanently retained once created (deliberately) — this daemon lives for the process, so
-         * there is no executor to shut down and no ownership to thread through the controller
-         * lifecycle or the test harness.
-         */
-        private val ANALYSIS_DISPATCHER: kotlinx.coroutines.CoroutineDispatcher by lazy {
-            Executors.newSingleThreadExecutor { r ->
-                Thread(r, "ocbp-analysis").apply {
-                    isDaemon = true
-                    priority = Thread.MIN_PRIORITY
-                }
-            }.asCoroutineDispatcher()
-        }
     }
 }

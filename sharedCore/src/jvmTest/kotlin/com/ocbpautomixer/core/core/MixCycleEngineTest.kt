@@ -161,12 +161,13 @@ class MixCycleEngineTest {
                 BeatGrid(startFrame = startFrame, intervalFrames = 1000L)
         },
         openThrowsForUris: Set<String> = emptySet(),
+        totalFrames: Int = 5_000_000,
         val analysisCommitWaitFrames: Long = 4_800L,
         val advancePerCall: Long = 0L,
         val maxStalledPolls: Int = MixCycleEngine.DEFAULT_MAX_STALLED_POLLS,
     ) {
         val database = engineInMemoryDatabase()
-        val decodePort = EngineFakeDecodePort(decodable = decodable, openThrowsForUris = openThrowsForUris)
+        val decodePort = EngineFakeDecodePort(decodable = decodable, totalFrames = totalFrames, openThrowsForUris = openThrowsForUris)
         // Always-full ring ({ _, _ -> 0 }): the decode-ahead loop parks on backoff instead of
         // draining the fake stream, so a committed deck stays PLAYING deterministically (a
         // draining fake decoder would race the test's own assertion to end-of-stream).
@@ -355,14 +356,18 @@ class MixCycleEngineTest {
     @Test
     fun `an unanalyzed best candidate surfaces loading, waits bounded, and commits once detection lands`() = runBlocking {
         // This test's fake master clock NEVER advances (advancePerCall = 0), so the stalled-poll
-        // liveness guard would expire the wait before real IO-backed detection lands — disable it
-        // here; its own dedicated test exercises the guard below.
-        val fx = Fixture(maxStalledPolls = Int.MAX_VALUE)
+        // liveness guard would expire the wait before IO-backed detection lands — disable it
+        // here; its own dedicated test exercises the guard below. The fake stream is SHORT so the
+        // paced detectAndPersist pass lands in well under a second: since sprint-change 2026-09-09
+        // engine-kicked detection shares the single module-level ANALYSIS_DISPATCHER lane, a full
+        // 60s sampling window (~35-40s wall, the baseline the production bound is sized for)
+        // would make the 60s withTimeout a live race in a shared worker JVM. The bounded-wait
+        // semantics themselves are asserted by the dedicated timeout tests (analysisCommitWaitFrames
+        // + the stalled-poll guard), not by how long a fake stream takes to drain.
+        val fx = Fixture(maxStalledPolls = Int.MAX_VALUE, totalFrames = 48_000 * 4)
         val pendingId = fx.insertTrack("file:///a.wav") // no analysis saved - detection must run
 
         val events = mutableListOf<MixCycleEvent>()
-        // Full 60s baseline window decodes in ~35-40s wall-clock at CHUNK_PACING_MS (sprint-change
-        // 2026-09-08: 30ms -> 50ms) - the 30s bound predates the slower pacing and must be 60s.
         val outcome = withTimeout(60_000) {
             fx.engine.runCycle(
                 sessionId = "s1",
