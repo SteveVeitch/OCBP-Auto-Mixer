@@ -287,8 +287,21 @@ class TrackAnalysisResolver(
          * several beat periods even at slow tempos (a single second only just covers one period at
          * 60 BPM) — [KeyDetector] itself only ever looks at its own internal ~1.5s/65,536-sample
          * cap regardless of how much is handed to it, so a longer window costs nothing there.
+         *
+         * Was 10 s from the very start of the file; widened to 60 s by the 2026-09 BPM-misdetection
+         * fix because the first D&B track the app analyzed from real audio (174 BPM WOODLOUSE in the
+         * ocbp-parity fixtures) came back 128 BPM: its ~14 s ambient intro's spurious periodicity
+         * won a 10 s window's autocorrelation outright, while every tested sampling strategy that
+         * admitted ≥ a minute of the beat body (0-60 s, or a multi-window median) read all 8 real
+         * fixture tracks correctly (≈176 BPM). With [BpmDetector]'s octave disambiguation, the first
+         * minute of beat content overbears intro aberrations for typical DJ tracks; the fully general
+         * fix (medium-term, deferred-work) is multi-window analysis with median fusion, whose fair
+         * proportional offsets would drain most of the file and so was not taken here while analysis
+         * is a paced, background, must-not-starve-the-playing-deck decode (pacing below). A 60 s
+         * pass still finishes in ~20 s of background wall-clock at the pacing constant, surfaced via
+         * the established loading state, and is cached forever afterward (sidecar + tag write-back).
          */
-        const val TARGET_SECONDS = 10
+        const val TARGET_SECONDS = 60
         const val OUTPUT_SAMPLE_RATE = 48_000
         const val CHUNK_FRAMES = 4_096
         const val CHANNELS = 2
@@ -297,8 +310,11 @@ class TrackAnalysisResolver(
          * ~85ms of audio decodes per [CHUNK_FRAMES] chunk at 48kHz — pacing by 30ms between chunks
          * (found necessary during real on-device verification, see class KDoc) keeps this
          * analysis-only decode session from monopolizing the codec/CPU against the concurrently
-         * playing deck's own decoder, while still finishing a [TARGET_SECONDS] pass in a few
-         * seconds of background wall-clock time (never blocking playback either way, AC-2).
+         * playing deck's own decoder. The pacing, not the chunk size, sets the wall-clock: a
+         * [TARGET_SECONDS] pass now finishes in roughly ~20s of background time for the wide 60 s
+         * window (once per never-analyzed track — cached forever afterward), never blocking
+         * playback either way (AC-2), and the loading state the picker surfaces meanwhile absorbs
+         * the extra latency without a new code path.
          */
         const val CHUNK_PACING_MS = 30L
 

@@ -388,12 +388,15 @@ class MixerControllerTest {
 
     @Test
     fun `stop clears the deck's now-playing identity, transport state, and resolved BPM`() {
-        val (controller, _, _) = newController()
+        // A short fixture track (< the analysis lane's 60s TARGET_SECONDS window) bounds the
+        // detected path's decode by end-of-stream rather than by the full baseline window, keeping
+        // the analysis pass at ~3.5s of paced wall-clock instead of ~21s - this test only cares
+        // that a real BPM lands so stop can be proven to clear a previously-resolved value.
+        val (controller, _, _) = newController(totalFrames = 48_000 * 10)
         controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
         waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
         // Story 2.11: wait for the analysis lane to land a real BPM first, so the assertion below
-        // proves stop actually clears a previously-resolved value (not just a never-set one). The
-        // detected path decodes a paced 10s window (~3.5s wall-clock) — hence the generous timeout.
+        // proves stop actually clears a previously-resolved value (not just a never-set one).
         waitUntil(timeoutMs = 10_000) { controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
 
         controller.onStop(DeckId.DECK_1)
@@ -423,11 +426,12 @@ class MixerControllerTest {
 
     @Test
     fun `Story 2_11 - a detected track lands its BPM and grid on DeckState after the analysis lane completes`() {
-        val (controller, _, _) = newController()
+        // Short fixture track (< the 60s TARGET_SECONDS window) bounds the detected path's decode
+        // by end-of-stream (~3.5s paced wall-clock) rather than the full baseline window.
+        val (controller, _, _) = newController(totalFrames = 48_000 * 10)
 
         controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "Track One", source = source("a"))
 
-        // The detected path decodes a paced 10s analysis window (~3.5s wall-clock) — generous timeout.
         waitUntil(timeoutMs = 10_000) { controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
         val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
         assertEquals(128f, deck.bpm)
@@ -968,7 +972,10 @@ class MixerControllerTest {
 
     @Test
     fun `an unanalyzed track publishes no schedule until detection lands, then publishes the detected grid's boundaries`() {
-        val fixture = newScheduleController() // default tag extractor: no tags -> NeedsDetection
+        // Short fixture track (< the 60s TARGET_SECONDS window) bounds the detected path's decode
+        // by end-of-stream (~3.5s paced wall-clock) rather than the full baseline window; this test
+        // only requires detection to land, never a particular track length.
+        val fixture = newScheduleController(totalFrames = 48_000 * 10) // default tag extractor: no tags -> NeedsDetection
         fixture.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 30_000L)
 
         fixture.controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "T", source = source("a"))
@@ -1029,15 +1036,19 @@ class MixerControllerTest {
 
     @Test
     fun `the publisher anchors on the true render-side audible position, never the decode-ahead proxy`() {
-        // Detected path (no tags) so the schedule publishes only after ~3.5s of real detection -
-        // by which time the fake decoder has long filled the real Deck's decode-ahead buffer, so
-        // deck.positionFrames (the proxy) sits far AHEAD of the deliberately-small audible value.
+        // Detected path (no tags) so the schedule publishes only after the analysis lane decodes a
+        // paced 60s window (~21s wall-clock at the CHUNK_PACING_MS constant) - by which time the
+        // fake decoder has long filled the real Deck's decode-ahead buffer, so deck.positionFrames
+        // (the proxy) sits far AHEAD of the deliberately-small audible value. The default long
+        // fixture track is REQUIRED here: the premise check below needs the proxy to exceed
+        // 1,000,000 decoded frames. The default ~104s fake delivers that comfortably.
         val fixture = newScheduleController()
         fixture.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 30_000L)
 
         fixture.controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "T", source = source("a"))
 
-        waitUntil(timeoutMs = 10_000) { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
+        // BPM lands only after the full 60s window decodes (~21s) - generous timeout.
+        waitUntil(timeoutMs = 40_000) { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
         waitUntil {
             fixture.audioEnginePort.lastPublishedSnapshot?.schedule?.decks?.get(DeckId.DECK_1)?.barTargetFrames?.firstOrNull() == 32_000L
         }

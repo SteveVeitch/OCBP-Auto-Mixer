@@ -16,6 +16,25 @@ class BpmDetectorTest {
     }
 
     @Test
+    fun `detects BPM of a fast tempo track within tolerance`() {
+        assertDetectsBpm(sampleRate = 48_000, bpm = 174.0)
+    }
+
+    @Test
+    fun `detects BPM of a fast tempo track within tolerance at 44_1 kHz`() {
+        assertDetectsBpm(sampleRate = 44_100, bpm = 174.0)
+    }
+
+    @Test
+    fun `does not double a genuine slow tempo - 87 BPM click track is preserved`() {
+        // Regression for the 2026-09 octave-disambiguation fix: the half-lag (174 BPM) score on a
+        // genuinely sparse 87 BPM click track is far below the OCTAVE_PREFER_THRESHOLD (its onsets
+        // do not align at half their period), so the octave correction must NOT double it to 174.
+        // Guards against over-triggering the now-threshold-based (not strictly-greater) correction.
+        assertDetectsBpm(sampleRate = 48_000, bpm = 87.0)
+    }
+
+    @Test
     fun `Story 2_23 - band RANGE_0_100 bounds the search even for an out-of-band track tempo`() {
         assertBoundedToBand(sampleRate = 48_000, trackBpm = 180.0, minBpm = 0.0, maxBpm = 100.0)
     }
