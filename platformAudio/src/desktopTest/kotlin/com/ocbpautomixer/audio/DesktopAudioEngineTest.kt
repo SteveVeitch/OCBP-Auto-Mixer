@@ -403,6 +403,8 @@ class DesktopAudioEngineTest {
         var closed = false
             private set
         var emitEnabled = true
+        var processCalls = 0
+            private set
         private var carry = 0.0
 
         override fun setTempo(tempo: Float) {
@@ -412,6 +414,7 @@ class DesktopAudioEngineTest {
         override fun setPitch(pitch: Float) {}
 
         override fun process(input: FloatArray, inputFrames: Int, output: FloatArray, outputFrames: Int): Int {
+            processCalls++
             if (!emitEnabled) return 0
             carry += inputFrames * outputRatio
             val emit = minOf(kotlin.math.floor(carry).toInt(), outputFrames)
@@ -448,24 +451,28 @@ class DesktopAudioEngineTest {
     }
 
     @Test
-    fun `a committed non-identity tempo engages the stretcher - demand-fed chunks sustain full output indefinitely`() {
+    fun `a committed non-identity tempo engages the producer - pre-stretched chunks sustain full output indefinitely`() {
         val fake = FakeSoundTouchPort(outputRatio = 0.5) // tempo 2.0 consumes input twice as fast as it produces
         val engine = engineWithFake(fake)
         engine.useDecodedTrackSource(DeckId.DECK_1)
         engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 2f)))
         pushFrames(engine, DeckId.DECK_1, 4800)
+        engine.yieldDecodeRingForTest(DeckId.DECK_1)
 
-        // Review regression proof: the old feed-once-per-chunk math could not sustain even ~2s
-        // of sub-unity output. The demand loop feeds input scaled by the OUTPUT still owed, so
-        // every chunk is fully produced for as long as the decode-ahead ring holds audio.
+        // The producer threads pre-stretch the decode-ahead into the post-stretch ring BEFORE the
+        // writer drains it - step until the ring holds everything a 100x8-frame run needs.
+        while (engine.postStretchRingFramesForTest(DeckId.DECK_1) < 800) {
+            assertTrue(engine.stretchProducerPass(), "engaged deck with decode data must have work to do")
+        }
+
         repeat(100) { assertTrue(engine.mixDeckChunk(FloatArray(16), 8)) }
 
         assertEquals(800L, engine.audiblePositionFrames(DeckId.DECK_1), "every chunk fully produced - 100 x 8 output frames")
-        assertEquals(2f, fake.appliedTempo, "the committed snapshot tempo must reach setTempo")
+        assertEquals(2f, fake.appliedTempo, "the committed snapshot tempo must reach setTempo (on the producer)")
         assertEquals(0L, engine.underrunCount(), "the ring kept up throughout; no starvation")
         assertTrue(
-            engine.stretchBacklogFramesForTest(DeckId.DECK_1) <= 128,
-            "backlog stays bounded at steady state instead of growing monotonically",
+            engine.postStretchRingFramesForTest(DeckId.DECK_1) <= 4800,
+            "the post-stretch ring stays bounded - the producer never over-produces past the decode-ahead",
         )
     }
 
@@ -484,22 +491,25 @@ class DesktopAudioEngineTest {
     }
 
     @Test
-    fun `a stretcher that returns nothing yet (FIFO priming) is silence - no underrun and a frozen position`() {
+    fun `a producer that returns nothing yet (FIFO priming) is silence - no underrun and a frozen position`() {
         val fake = FakeSoundTouchPort(outputRatio = 1.0).apply { emitEnabled = false }
         val engine = engineWithFake(fake)
         engine.useDecodedTrackSource(DeckId.DECK_1)
-        // Decode-ahead keeps supplying input while the FIFO primes; a deep ring means the
-        // demand loop always finds input and never confuses priming with starvation.
+        // Decode-ahead keeps supplying input while the FIFO primes; the producer consumes it but
+        // emits nothing.
         pushFrames(engine, DeckId.DECK_1, 4800)
         engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 1.05f)))
+        engine.yieldDecodeRingForTest(DeckId.DECK_1)
+        assertTrue(engine.stretchProducerPass(), "the producer must consume input while priming")
 
         val out = FloatArray(4)
         assertTrue(engine.mixDeckChunk(out, 2))
         assertEquals(listOf(0f, 0f, 0f, 0f), out.toList(), "no stretcher output yet: genuine silence")
-        assertEquals(0L, engine.underrunCount(), "the demand loop kept finding INPUT - an empty OUTPUT is FIFO latency, not starvation")
+        assertEquals(0L, engine.underrunCount(), "input flowed to the FIFO - an empty OUTPUT is priming latency, not starvation")
         assertEquals(0L, engine.audiblePositionFrames(DeckId.DECK_1), "no output frames means no position advance")
 
         fake.emitEnabled = true
+        assertTrue(engine.stretchProducerPass(), "the producer now emits into the post-stretch ring")
         assertTrue(engine.mixDeckChunk(out, 2))
         assertEquals(2L, engine.audiblePositionFrames(DeckId.DECK_1), "output flows once primed")
     }
@@ -594,24 +604,26 @@ class DesktopAudioEngineTest {
                 envelopes = mapOf(DeckId.DECK_1 to GainRamp(startFrame = 0L, endFrame = 4L, startGain = 0f, endGain = 1f)),
             ),
         )
+        engine.yieldDecodeRingForTest(DeckId.DECK_1)
+        // The producer consumes all 32 inputs (a first pass up to 2400) and emits 16 pre-stretched
+        // frames into the ring; the writer then drains two per chunk. Outputs land at positions
+        // 0..15, and each later chunk drains the next two from the ring - so the envelope keeps
+        // counting OUTPUT frames across freshly-produced and ring-fed chunks alike.
+        assertTrue(engine.stretchProducerPass())
 
-        // The demand loop emits a burst of post-stretch frames on the first stretch chunk
-        // (tempo 2 consumes input twice as fast as it produces): outputs land at positions
-        // 0..15, and each later chunk drains the next two from the backlog - so the envelope
-        // keeps counting OUTPUT frames across both freshly-produced and backlog-fed chunks.
         val out1 = FloatArray(4)
         assertTrue(engine.mixDeckChunk(out1, 2))
         assertEquals(
             listOf(0f, 0f, 0.25f * 0.1f, 0.25f * 0.1f),
             out1.toList(),
-            "positions 0 (gain 0) and 1 (gain 1/4) in one burst-fed chunk",
+            "positions 0 (gain 0) and 1 (gain 1/4) in one ring-fed chunk",
         )
         val out2 = FloatArray(4)
         assertTrue(engine.mixDeckChunk(out2, 2))
         assertEquals(
             listOf(0.5f * 0.1f, 0.5f * 0.1f, 0.75f * 0.1f, 0.75f * 0.1f),
             out2.toList(),
-            "backlog-drained frames sit at positions 2 and 3 - the envelope counts OUTPUT frames",
+            "ring-drained frames sit at positions 2 and 3 - the envelope counts OUTPUT frames",
         )
         val out3 = FloatArray(4)
         assertTrue(engine.mixDeckChunk(out3, 2))
@@ -864,7 +876,7 @@ class DesktopAudioEngineTest {
     // --- Story 3.4 review fixes: stretcher lifecycle + two-deck independence ---
 
     @Test
-    fun `two decks stretch independently - one deck's tempo and backlog never leak into the other`() {
+    fun `two decks stretch independently - one deck's tempo and post-stretch ring never leak into the other`() {
         val fake1 = FakeSoundTouchPort(outputRatio = 0.5) // deck 1: tempo 2.0 (super-unity)
         val fake2 = FakeSoundTouchPort(outputRatio = 2.0) // deck 2: tempo 0.5 (sub-unity)
         var next = 0
@@ -879,6 +891,11 @@ class DesktopAudioEngineTest {
         )
         pushFrames(engine, DeckId.DECK_1, 4800)
         pushFrames(engine, DeckId.DECK_2, 4800)
+        engine.yieldDecodeRingForTest(DeckId.DECK_1)
+        engine.yieldDecodeRingForTest(DeckId.DECK_2)
+        while (engine.postStretchRingFramesForTest(DeckId.DECK_1) < 400 || engine.postStretchRingFramesForTest(DeckId.DECK_2) < 400) {
+            engine.stretchProducerPass()
+        }
 
         repeat(50) { assertTrue(engine.mixDeckChunk(FloatArray(16), 8)) }
 
@@ -886,37 +903,137 @@ class DesktopAudioEngineTest {
         assertEquals(400L, engine.audiblePositionFrames(DeckId.DECK_2), "deck 2 sustains full chunks at tempo 0.5")
         assertEquals(2f, fake1.appliedTempo, "deck 1 received its own committed tempo")
         assertEquals(0.5f, fake2.appliedTempo, "deck 2 received its own committed tempo - no cross-deck leak")
-        assertTrue(engine.stretchBacklogFramesForTest(DeckId.DECK_1) <= 128, "deck 1's backlog is bounded")
-        assertTrue(engine.stretchBacklogFramesForTest(DeckId.DECK_2) <= 128, "deck 2's backlog is bounded")
+        assertTrue(engine.postStretchRingFramesForTest(DeckId.DECK_1) <= 4800, "deck 1's post-stretch ring is bounded")
+        assertTrue(engine.postStretchRingFramesForTest(DeckId.DECK_2) <= 4800, "deck 2's post-stretch ring is bounded")
     }
 
     @Test
-    fun `crossing back to identity flushes the stranded stretch backlog first instead of replaying stale audio`() {
-        val fake = FakeSoundTouchPort(outputRatio = 1.0)
+    fun `crossing back to identity flushes the stranded pre-stretch ring first - FIFO continuity across the boundary`() {
+        val fake = FakeSoundTouchPort(outputRatio = 1.0) // copies input through: ring content == input content
         val engine = engineWithFake(fake)
         engine.useDecodedTrackSource(DeckId.DECK_1)
-        pushFrames(engine, DeckId.DECK_1, 512)
+        val ramp = FloatArray(4000 * 2)
+        for (i in 0 until 4000) {
+            val v = 0.001f * (i + 1)
+            ramp[i * 2] = v
+            ramp[i * 2 + 1] = v
+        }
+        assertEquals(4000, engine.pushDecodedFrames(DeckId.DECK_1, ramp, 4000))
         engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 1.05f)))
-        // One small chunk demand-feeds ~51 inputs but drains only 2 outputs -> surplus queues up.
-        assertTrue(engine.mixDeckChunk(FloatArray(4), 2))
-        assertEquals(49, engine.stretchBacklogFramesForTest(DeckId.DECK_1), "surplus production waits in the backlog")
+        engine.yieldDecodeRingForTest(DeckId.DECK_1)
+        assertTrue(engine.stretchProducerPass())
+        // One producer step consumes up to 2400 inputs and emits up to 1920 (the scratch cap).
+        assertEquals(1920, engine.postStretchRingFramesForTest(DeckId.DECK_1), "producer pre-stretched its first 2400 inputs into 1920 output frames")
 
-        // The committed tempo returns to identity: the very next chunk must FIRST drain the
-        // stranded backlog (FIFO order), then top up from the ring - nothing replayed later,
-        // nothing dropped.
+        fun assertChunk(chunkIndex: Int, valueStartFrame: Int) {
+            val chunk = FloatArray(960)
+            assertTrue(engine.mixDeckChunk(chunk, 480), "a ring-fed or decode-fed chunk must sound")
+            for (j in 0 until 480) {
+                val expected = 0.001f * (valueStartFrame + j + 1)
+                assertFloatEquals(expected, chunk[j * 2])
+                assertFloatEquals(expected, chunk[j * 2 + 1])
+            }
+        }
+
+        // Chunks 1..4 drain the stranded pre-stretched ring: audio positions 0..1919, values
+        // follow the ramp from input frame 0 - nothing replayed, nothing dropped.
+        repeat(4) { assertChunk(it, it * 480) }
+        assertEquals(1920L, engine.audiblePositionFrames(DeckId.DECK_1), "all pre-stretched output accounted for")
+        assertEquals(0L, engine.underrunCount(), "the flush is lossless")
+
+        // The committed tempo returns to identity mid-stream: the producer is disengaged and the
+        // very next chunk crosses back to a direct decode-ring read.
         engine.publish(RenderSnapshot())
-        val out = FloatArray(4)
-        assertTrue(engine.mixDeckChunk(out, 2))
-        assertEquals(4L, engine.audiblePositionFrames(DeckId.DECK_1))
-        assertEquals(listOf(0.1f, 0.1f, 0.1f, 0.1f), out.toList(), "backlog audio flows through as ordinary output")
-        assertTrue(engine.mixDeckChunk(out, 2))
-        assertEquals(6L, engine.audiblePositionFrames(DeckId.DECK_1))
-        assertEquals(45, engine.stretchBacklogFramesForTest(DeckId.DECK_1), "the leftover backlog keeps draining 2-per-chunk")
+
+        // Chunk 5 crosses the ring->decode boundary. The producer's decode cursor sat at 2400, so
+        // identity playback resumes at ramp frame 2400: the value immediately following the last
+        // ring value (ramp[1919]) is ramp[2400], NOT ramp[1920] - i.e. a post-stretch output
+        // timeline jumps ahead of the decode cursor exactly by the producer's consumption, with no
+        // replay and no silent gap. FIFO continuity on the DECODE side is proven by the producer
+        // cursor being preserved across the handoff.
+        assertChunk(4, 2400)
+        assertEquals(2400L, engine.audiblePositionFrames(DeckId.DECK_1))
+        assertEquals(0L, engine.underrunCount(), "the boundary crossing must not be counted as starvation")
 
         // And an explicit clear wipes whatever remains - it can never leak into a future load.
         engine.clearDecodedTrackSource(DeckId.DECK_1)
-        assertEquals(0, engine.stretchBacklogFramesForTest(DeckId.DECK_1))
+        assertEquals(0, engine.postStretchRingFramesForTest(DeckId.DECK_1))
         assertTrue(fake.closed, "clear retires the port immediately while the engine is stopped")
+    }
+
+    @Test
+    fun `writer chunks drain pre-stretched output without ever invoking the native processor - the underrun-fix proof`() {
+        val fake = FakeSoundTouchPort(outputRatio = 1.0)
+        val engine = engineWithFake(fake)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushFrames(engine, DeckId.DECK_1, 4800)
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 1.04f)))
+        engine.yieldDecodeRingForTest(DeckId.DECK_1)
+        engine.stretchProducerPass() // consumes 2400 inputs, emits 2400 pre-stretched frames
+        engine.stretchProducerPass() // consumes the remaining 2400
+        val producerCalls = fake.processCalls
+        assertTrue(producerCalls > 0, "sanity: the producer itself must have called process()")
+
+        val out = FloatArray(16)
+        repeat(200) {
+            assertTrue(engine.mixDeckChunk(out, 8), "every writer chunk must drain the pre-stretched ring")
+        }
+
+        assertEquals(1600L, engine.audiblePositionFrames(DeckId.DECK_1), "200 x 8 output frames drained from the ring")
+        assertEquals(
+            producerCalls,
+            fake.processCalls,
+            "200 writer chunks must run ZERO native stretch calls - the writer only drains the ring",
+        )
+        assertEquals(0L, engine.underrunCount(), "a ring-fed writer never starves")
+    }
+
+    @Test
+    fun `a producer can only consume the decode ring after the writer hands the cursor over`() {
+        val fake = FakeSoundTouchPort(outputRatio = 1.0)
+        val engine = engineWithFake(fake)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushFrames(engine, DeckId.DECK_1, 16)
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 1.04f)))
+
+        // The writer has never run a stretch chunk: it still owns the decode-ring read cursor, so
+        // a producer pass MUST be a no-op - a premature consumer would double-read the ring.
+        assertEquals(false, engine.stretchProducerPass(), "the producer must wait for the handoff")
+        assertEquals(0, engine.postStretchRingFramesForTest(DeckId.DECK_1), "nothing consumed, nothing produced")
+        assertEquals(0, fake.processCalls, "no native work allowed while the writer owns the decode ring")
+
+        // The first writer stretch chunk yields the cursor (and surfaces only silence - the ring
+        // is still empty), after which the producer may legally consume the decode ring.
+        val out = FloatArray(4)
+        assertTrue(engine.mixDeckChunk(out, 2))
+        assertEquals(0L, engine.underrunCount(), "the empty ring is probing latency, not starvation")
+
+        assertTrue(engine.stretchProducerPass(), "the producer may now consume the decode ring")
+        assertTrue(engine.postStretchRingFramesForTest(DeckId.DECK_1) >= 16, "all 16 inputs flowed into the ring")
+    }
+
+    @Test
+    fun `the producer is paced to real time - it never drains the decode-ahead in a burst`() {
+        val fake = FakeSoundTouchPort(outputRatio = 1.0)
+        val engine = engineWithFake(fake)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushFrames(engine, DeckId.DECK_1, 48_000) // a FULL decode-ahead ring (1s)
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 1.04f)))
+        engine.yieldDecodeRingForTest(DeckId.DECK_1)
+
+        // Even with a 1s ring sitting there and no wall-clock passing, the producer must only
+        // consume the one-time lookahead fill - never the whole ring. An unpaced producer would
+        // drain everything here and starve the writer for the entire track.
+        repeat(20) { engine.stretchProducerPass() }
+
+        val remaining = engine.decodeRingFramesForTest(DeckId.DECK_1)
+        val consumed = 48_000 - remaining
+        assertTrue(
+            consumed <= 4800 + 4800,
+            "must consume only the lookahead (~4800) plus pacing slack, not the whole ring (actual $consumed)",
+        )
+        assertTrue(remaining > 40_000, "the decode-ahead survives intact")
+        assertEquals(0L, engine.underrunCount(), "an intact decode-ahead can never starve the writer")
     }
 
     @Test

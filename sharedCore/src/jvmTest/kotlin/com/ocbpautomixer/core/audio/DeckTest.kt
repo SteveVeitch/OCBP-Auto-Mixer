@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -90,6 +91,22 @@ class DeckTest {
 
         assertTrue(decodableDeck.canLoad(source()))
         assertFalse(undecodableDeck.canLoad(source()))
+    }
+
+    @Test
+    fun `decode-ahead runs at MIN_PRIORITY so it never time-slices the real-time writer (sprint-change 2026-09-09)`() {
+        val deck = Deck(FakeDecodePort(totalFrames = 200_000)) { _, count -> count }
+        deck.load(source())
+        deck.play()
+        val ioThread = deck.ioThread
+        deck.stop()
+
+        assertNotNull(ioThread, "play() must have created the decode-ahead thread")
+        assertEquals(
+            Thread.MIN_PRIORITY,
+            ioThread.priority,
+            "decode-ahead must never compete at normal priority with the real-time writer",
+        )
     }
 
     @Test

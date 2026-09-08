@@ -311,9 +311,13 @@ class MixCycleEngineTest {
             listOf(
                 "clearDecodedTrackSource(DECK_2)",
                 "useDecodedTrackSource(DECK_2)",
+                // teardown-fix 2026-09-09: a held (deferred-start) candidate is loaded-but-stopped;
+                // engine-pause it so the writer never underruns on the still-empty decode ring
+                // during the hold (startHeldDeck unpauses at the bar boundary).
+                "setDecodedSourcePaused(DECK_2, true)",
             ),
             fx.audioEnginePort.recordedCalls(),
-            "no unpause/play engine calls may fire when autoplay=false",
+            "autoplay=false holds the candidate engine-paused — no unpause/play calls may fire",
         )
         assertTrue(
             fx.noRepeatPoolRepository.excludedTrackIds("s1").contains(committedId),

@@ -26,7 +26,10 @@ class DecodeRingBuffer(capacityFrames: Int, private val channels: Int = 2) {
         return (w - r + capacity) % capacity
     }
 
-    private fun availableToWrite(): Int = capacity - 1 - availableToRead()
+    /** Frames the SPSC producer may still write before the ring is full (capacity - 1 keeps the
+     *  single-cursor wrap unambiguous). Internal so the stretch producer and desktop tests can gate
+     *  on ring space. */
+    internal fun availableToWrite(): Int = capacity - 1 - availableToRead()
 
     /** Producer side (IO thread). Returns the number of frames actually written (may be less than [count] if the ring is nearly full). */
     fun tryWrite(frames: FloatArray, count: Int): Int {

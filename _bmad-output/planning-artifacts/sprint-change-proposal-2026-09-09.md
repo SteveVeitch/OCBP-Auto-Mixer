@@ -147,3 +147,52 @@ Also added (same file): a `sweepNaturalEndOfStream(deckId, deck)` helper invoked
 - **Immediate (this session):** all three fixes + the test hygiene above are implemented; `:sharedCore:jvmTest` + `:platformAudio:desktopTest` + `:composeApp:desktopTest` green; this proposal is the closing record; commit and push on `master`.
 - **Next (operator):** the Windows quick-path manual pass (tap track 1 on the rebuilt jar; observe the 1→2 mix, no post-EOS storm, alternating transitions), then mark the plan's manual-evidence line recorded/closed. Optional full-scratch pass: delete `C:\Users\steve\.ocbp_auto_mixer\ocbp_auto_mixer.db`, re-strip tags (`C:\Users\steve\AppData\Local\Temp\opencode\strip_tags.py` via `uv run --no-project python`), relaunch. No code change anticipated; any residual (e.g. the WOODLOUSE ingest anomaly reappearing on a true fresh ingest) would be re-scheduled as its own fix.
 - **Success criteria:** automated regression green (437/81/36); first mix cycle commits and track 2 mixes in on Windows; zero sustained underrun counts after a deck's natural end; no engaged-silent dead deck left in the render graph; no blanket-clear of an armed held deck.
+
+---
+
+# Addendum — 2026-09-09 (post-implementation): underrun-storm root cause fully cleared
+
+The §4.5 manual pass became the forcing function for a second, deeper wave of fixes. The first ended the EOS-army, but live telemetry under the rebuilt producer showed the storm was not fully gone — it had two distinct remaining sources. Both are now fixed and **live-verified to zero underruns through repeated deck holds** (see §6.4).
+
+## 6. Issue Summary (second wave)
+
+**D. Decode-ahead produced on the real-time writer thread.** The original `DesktopAudioEngine` ran `stretchProducerPass` (SoundTouch JNI `processSamples` + `receiveSamples`) inline from the `ocbp-desktop-audio-writer` thread. Telemetry showed `avgMs=10.00 maxMs=29-35` (the writer is healthy at real-time cadence), yet the storm persisted — every chunk read a **deck-level dry** (`lastChunkRingDry`), never the line heuristic. The `maxMs` spikes (2-3× the 10 ms chunk budget) are the JNI stretch prologue running on the writer, and a single 30 ms writer tick starves the per-deck ring read → deck-level underruns.
+
+**E. The auto-DJ's deferred-start (held) candidate underran for the entire hold.** `MixCycleEngine`'s commit paths (`forceTrackId` block and the normal ranked path) called `useDecodedTrackSource(freedDeckId)` but only set `setDecodedSourcePaused(freedDeckId, false)` inside `if (autoplay)`. With `autoplay = false` (deferred start — the committed candidate is held STOPPED until `startHeldDeck` at the bar boundary), the deck was engine-engaged-but-**not** engine-paused: `using=true, paused=false`, decode ring empty (the deck never plays during the hold, so `decodeAheadLoop` IDLEs and never fills it). The writer read the empty ring as an active source → **one underrun every 10 ms chunk for the whole hold** (~a bar). Live state at storm: `d2grown=0 d2using=true d2pause=false` — the exact phantom.
+
+Both were invisible to §4.3's EOS sweep (Fix C): the held deck's `isAtEndOfStream` is false (`decoder != null`), so the sweep correctly skips it — the engine-pause contract was simply never delivered for the deferred-start case.
+
+## 7. Impact Analysis (second wave)
+
+- **Epic 2 / Epic 3** — no new story; fixes restore AD-13/AD-14 discipline (stretch never on the real-time writer) and AD-21's "per-deck gain owns the transition envelope; the crossfader is never automation-driven" (the held deck must be rendered silent, not dry-read).
+- **Architecture** — No AD violated. The producer redesign is the AD-13/AD-14-required separation of decode/stretch from the writer; the hold-fix is a true-state (`decodedSourcePaused`) contract completion.
+- **Sprint tracking** — no `sprint-status.yaml` change (no new story keys); closure via this addendum + the commit.
+
+## 8. Detailed Change Proposals (second wave)
+
+### 8.1 `DesktopAudioEngine.kt` — producer redesign (stretch off the writer thread)
+
+- Per-deck SPSC `postStretchRing`; a single `ocbp-desktop-stretch-producer` daemon thread is the **only** `SoundTouchPort` caller. The writer drains the **pre-stretched** post-stretch ring only; `writerReadingDecodeRing` volatile hands the decode cursor; `stretchProducerDecodeStarvation` latches until refill; retire defers while `stretchProducerInFlight`.
+- **Pacing fix**: the producer consumes `elapsed × SAMPLE_RATE × tempo + STRETCH_LOOKAHEAD_FRAMES` (real-time rate + 4800-frame lookahead), and `stretchProducerPass()` returns false when nothing was consumed (loop sleeps) — verified to end the writer-thread JNI spikes while keeping the post-stretch ring fed (`d2post` drains/refills 1296..4416).
+- Constants: `STRETCH_SCRATCH_FRAMES=1920`, `STRETCH_INPUT_CHUNK_FRAMES=2400`, `STRETCH_LOOKAHEAD_FRAMES=4800`, `POST_STRETCH_RING_CAPACITY_FRAMES=48000`, `STRETCH_PRODUCER_IDLE_SLEEP_MS=2`.
+- Test seams: `postStretchRingFramesForTest`, `decodeRingFramesForTest`, `yieldDecodeRingForTest`, `stretchProducerStep(deckId)` (returns Boolean), `stretchProducerPass()` (returns Boolean).
+
+### 8.2 `MixCycleEngine.kt` — held (deferred-start) candidate is engine-paused during the hold
+
+Both commit blocks (force-track `:168` and ranked `:247`): when `autoplay = false`, after `useDecodedTrackSource` call `audioEnginePort.setDecodedSourcePaused(freedDeckId, true)`. `startHeldDeck` already unpauses at the bar boundary (`setDecodedSourcePaused(false)` + `deck.play()`), so the pause/unpause pairing is symmetric across the hold. A paused deck is skipped by the writer's `mixDeckChunk` → zero underruns while held.
+
+### 8.3 Tests
+
+- `DesktopAudioEngineTest.kt`: rewritten around the producer seams; new pacing + cursor-handoff regression tests (85 desktop tests green).
+- `MixCycleEngineTest.kt`: the `autoplay=false` engine-call sequence now asserts the added `setDecodedSourcePaused(DECK_2, true)` hold-pause (was `[clear, use]`, now `[clear, use, pause=true]`). All sharedCore jvmTest green.
+- **Engine-side regression guard (deck-hold path)**: covered by the updated `autoplay=false` sequence test — a future regression that drops the hold-pause fails the engine-call assertion.
+
+### 8.4 Verification (second wave)
+
+- **Live (operator, completed this session)**: rebuilt distributable launched under JDK 21; diag output shows `deckUr` frozen at **2** (the 2 are startup-transient, not a storm) across **>4 minutes of continuous auto-DJ**, through the exact state that was the storm before the fix — Deck 2 held silent (`d2using=true d2pause=true d2eng=true d2grown=0`) while a stretch-armed transition waits at its bar boundary. `delta=0` over a 60 s window through deck holds. Both decks full (`grown=143999`) during active mixing; `lineUr=0` throughout.
+- **Root-cause confirmed by live capture**: pre-fix the identical hold state read `d2pause=false` → storm; post-fix `d2pause=true` → zero new underruns.
+- **Tests**: `:sharedCore:jvmTest` (incl. `MixCycleEngineTest` 13) and `:platformAudio:desktopTest` (85) green. `:composeApp:check` still fails only on the pre-existing `lintDebug` `MissingIntentFilterForMediaSearch` (Android manifest lint, untouched by this work — aligns with AGENTS.md's deferred-Android-tooling note).
+
+## 9. Closing
+
+Second-wave scope classification: **Small** — direct adjustments, no spec change, no new story. §4's three fixes + this addendum's two fixes together constitute the complete underrun-storm remedy, verified to zero sustained underruns under live auto-DJ with both decks alternately stretching and holding. Commit and push on `master`.

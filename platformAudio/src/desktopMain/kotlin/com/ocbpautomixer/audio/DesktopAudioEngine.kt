@@ -25,27 +25,31 @@ import kotlin.math.sin
  *  consumption. File-scope so the top-level [DeckSource] holder can size its own ring. */
 private const val DECODE_RING_CAPACITY_FRAMES = 48_000 * 3
 
-/** Story 3.4, Task 4: per-deck stretch scratch/backlog capacity in frames. The backlog must cover
- *  one full process() emission ([STRETCH_SCRATCH_FRAMES]) so a single call's output can never
- *  overflow-drop; the demand-fed stretch loop keeps steady-state backlog at ~0 regardless of how
- *  long a non-unity tempo persists (review fix: the old two-chunk bound overflow-dropped under
- *  sustained sub-unity tempo). */
+/** Story 3.4, Task 4 redesign (underrun fix): per-step output capacity in frames for the stretch
+ *  producer's [SoundTouchPort.process] emission. One bounded emission per producer step keeps the
+ *  native call small and deterministic; the producer refuses to consume input unless the
+ *  post-stretch ring can hold a full emission, so no emission is ever dropped. */
 private const val STRETCH_SCRATCH_FRAMES = 1920
 
-/** Stereo SAMPLES ([STRETCH_SCRATCH_FRAMES] frames x 2 channels). */
-private const val STRETCH_BACKLOG_SAMPLES = STRETCH_SCRATCH_FRAMES * 2
-
-/** Story 3.4 review fix: input frames fed per stretch-loop iteration (~50 ms at 48 kHz). Small
- *  enough to keep process() latency bounded, large enough that priming converges in a few chunks. */
+/** Story 3.4 review fix: input frames fed per stretch-producer step (~50 ms at 48 kHz). Small
+ *  enough to keep process() latency bounded, large enough that priming converges quickly. */
 private const val STRETCH_INPUT_CHUNK_FRAMES = 2400
 
-/** Story 3.4 review fix: slack added on top of ceil(remainingOutput * tempo) when demanding input,
- *  so fractional-carry effects cannot stall the loop one frame short. */
-private const val STRETCH_INPUT_SLACK_FRAMES = 48
+/**
+ * One-time FIFO fill the stretch producer repays on engagement (~100ms = the AD-16 processing
+ * latency). After that the producer only consumes input as real time makes it owed, so it can
+ * never outpace the deck's decode-ahead.
+ */
+private const val STRETCH_LOOKAHEAD_FRAMES = 4800
 
-/** Hard cap on demand-loop iterations per chunk - guarantees termination even against a
- *  pathological port that accepts unlimited input while emitting nothing. */
-private const val MAX_STRETCH_LOOP_ITERATIONS = 32
+/** Story 3.4 redesign: capacity of each deck's POST-STRETCH ring in output frames. The writer
+ *  drains only this ring (never runs the native processor), and the producer keeps it topped up
+ *  ahead of the 10ms chunk budget, so ~1s of pre-stretched headroom absorbs both producer jitter
+ *  and the decode-ahead already providing ~3s behind it. */
+private const val POST_STRETCH_RING_CAPACITY_FRAMES = 48_000
+
+/** Story 3.4 redesign: idle re-check delay when no deck currently needs stretch work. */
+private const val STRETCH_PRODUCER_IDLE_SLEEP_MS = 2L
 
 /** Stereo channel count used by all decode ring buffers and scratch arrays. */
 private const val CHANNELS = 2
@@ -108,16 +112,23 @@ private class DeckSource {
      */
     val completedScheduleTargets = AtomicInteger(0)
 
-    // --- Story 3.4, Task 4: live SoundTouch time-stretch state (writer-thread-only) ---
+    // --- Story 3.4, Task 4 + redesign: live SoundTouch time-stretch state ---
+    //
+    // Redesign (underrun fix): SoundTouch.process() NEVER runs on the real-time writer thread.
+    // A dedicated per-engine stretch-producer thread consumes the decode ring and writes
+    // pre-stretched output into [postStretchRing]; the writer only DRAINS that ring. The
+    // ~100ms processing latency (AD-16) now lives entirely on the producer side, off the 10ms
+    // chunk budget; precisely the armed-deck cost that previously over-ran every chunk.
 
     /**
      * This deck's SoundTouch port. CONSTRUCTED ONLY ON THE CONTROL THREAD - [DesktopAudioEngine.ensureStretcher]
      * (called from [DesktopAudioEngine.publish] when a committed snapshot first carries a genuinely
      * non-identity tempo, and from [DesktopAudioEngine.useDecodedTrackSource]) builds it via the
      * injectable factory so first-touch JNI/native-lib init can never land inside a writer-thread
-     * chunk. Identity playback bypasses the processor entirely. CLOSED BY THE WRITER THREAD via the
-     * retire handshake below (or directly by control when the engine is stopped) - never closed on
-     * the control thread while the writer may be inside [SoundTouchPort.process].
+     * chunk. Identity playback bypasses the processor entirely. PROCESSED ONLY ON THE STRETCH
+     * PRODUCER THREAD - never on the writer. CLOSED BY THE WRITER THREAD via the retire handshake
+     * below (or directly by control when the engine is stopped or the producer is joined) - never
+     * closed by control while the producer may be inside [SoundTouchPort.process].
      */
     @Volatile var soundTouch: SoundTouchPort? = null
 
@@ -128,25 +139,73 @@ private class DeckSource {
      */
     @Volatile var stretchConstructionFailed = false
 
-    /** Last tempo handed to [soundTouch] via setTempo (NaN = never set) - skips redundant JNI calls. Writer-thread-only. */
+    /**
+     * The committed tempo this deck's producer should apply, published by the CONTROL thread
+     * ([DesktopAudioEngine.publish]) - NaN means "no stretch committed right now". Only the
+     * producer thread reads/writes [appliedStretchTempo]; this field is the control→producer
+     * handoff.
+     */
+    @Volatile var stretchTargetTempo: Float = Float.NaN
+
+    /** Last tempo handed to [soundTouch] via setTempo (NaN = never set) - skips redundant JNI
+     *  calls. PRODUCER-thread-owned (the only thread that calls [SoundTouchPort.setTempo]). */
     @Volatile var appliedStretchTempo: Float = Float.NaN
 
+    /** True while this deck's producer is expected to consume the decode ring into
+     *  [postStretchRing]. Set by the control thread on publish (non-identity tempo committed) and
+     *  cleared on identity/absent tempo, on clear, and on retire. Read by the producer thread. */
+    @Volatile var stretchProducerEngaged = false
+
     /**
-     * Post-stretch output produced ahead of what the mix chunk has drained so far. The demand-fed
-     * stretch loop appends here and drains into the mix target each iteration, so at steady state
-     * the backlog returns to ~0 every chunk (Story 3.4 review fix: the old feed-once-per-chunk math
-     * let it grow monotonically at sub-unity tempo until it overflow-dropped). Capacity covers one
-     * full [STRETCH_SCRATCH_FRAMES] process() emission.
+     * Decode-ring read-cursor ownership handoff between the writer (identity passthrough) and the
+     * producer (stretch). Mutually exclusive by construction: the writer reads [decodeRingBuffer]
+     * only while this flag is true; the producer reads it only while false. The read cursor itself
+     * is single (a `DecodeRingBuffer` read index), so the handover is seamless - the producer's
+     * first read starts where the writer's last identity chunk ended. Written by the writer thread
+     * per chunk; read by the producer thread.
      */
-    val stretchBacklog = FloatArray(STRETCH_BACKLOG_SAMPLES)
-    var stretchBacklogFrames = 0
+    @Volatile var writerReadingDecodeRing = true
+
+    /**
+     * Producer's last observation of the DECODE ring: true when a step found zero decodable input
+     * available while engaged. The writer reads this to decide whether a short [postStretchRing]
+     * drain is genuine starvation (count it) or FIFO priming/processing latency (AD-16 - never an
+     * underrun). Set by the producer thread each step.
+     */
+    @Volatile var stretchProducerDecodeStarvation = false
+
+    /** True while the producer is inside [SoundTouchPort.process] for this deck. The retire
+     *  handshake defers [performStretcherRetire] (i.e. `close()`) while true - the close can never
+     *  race an in-flight native call. Set/cleared by the producer thread; read by the writer and
+     *  control. */
+    @Volatile var stretchProducerInFlight = false
+
+    /**
+     * Pacing state (underrun-fix): the producer must NOT consume the decode ring as fast as it
+     * can - that drains the deck's decode-ahead (fed at ~real-time) and starves the writer every
+     * chunk. Instead it consumes input only as it becomes "owed" by real time
+     * (`elapsed × SAMPLE_RATE × tempo`) plus a one-time lookahead ([STRETCH_LOOKAHEAD_FRAMES]).
+     * Control sets [stretchProducerEngagedNanos] and resets [stretchProducerConsumedInput] on
+     * engagement; the producer thread (the only consumer) advances [stretchProducerConsumedInput].
+     */
+    @Volatile var stretchProducerEngagedNanos = 0L
+
+    /** Total decode input frames this deck's producer has consumed since engagement. Producer-thread-owned. */
+    @Volatile var stretchProducerConsumedInput = 0L
+
+    /**
+     * Post-stretch output the producer wrote ahead of what the writer has drained. SPSC:
+     * the stretch-producer thread is the sole writer, the render writer thread the sole reader.
+     * Zero JNI ever runs on the reader side.
+     */
+    val postStretchRing = DecodeRingBuffer(capacityFrames = POST_STRETCH_RING_CAPACITY_FRAMES)
 
     /**
      * Retire handshake (Story 3.4 review fix for the teardown race): the control thread sets this
      * instead of closing [soundTouch] itself; the WRITER THREAD performs the close on its next pass
      * over this deck - single-owner mutation of the native handle, no use-after-free. Only checked/
      * cleared by the writer; only set by control (and honored immediately - direct close - when the
-     * engine is stopped, where no concurrent writer exists).
+     * engine is stopped, where no concurrent writer or producer exists).
      */
     val stretchRetirePending = AtomicBoolean(false)
 
@@ -172,45 +231,18 @@ private class DeckSource {
         eqTrebleRight.reset()
     }
 
-    /** Releases any native-backed stretcher and forgets its tempo/backlog state. WRITER-THREAD-ONLY
-     *  (or control-side when the engine is stopped): [close] must never race an in-flight process(). */
+    /** Releases any native-backed stretcher and forgets its tempo/post-stretch state. WRITER-THREAD-ONLY
+     *  (or control-side when the engine is stopped and the producer is joined): [close] must never race
+     *  an in-flight process(). The caller defers while [stretchProducerInFlight] is true. */
     fun performStretcherRetire() {
         soundTouch?.close()
         soundTouch = null
         appliedStretchTempo = Float.NaN
-        stretchBacklogFrames = 0
+        stretchTargetTempo = Float.NaN
+        stretchProducerEngaged = false
+        stretchProducerDecodeStarvation = false
+        postStretchRing.clear()
         stretchRetirePending.set(false)
-    }
-
-    /** Drains up to [maxFrames] frames from the head of [stretchBacklog] into [target] starting at
-     *  [targetOffsetFrames]. Returns frames copied. Writer-thread-only. */
-    fun drainBacklogInto(target: FloatArray, targetOffsetFrames: Int, maxFrames: Int): Int {
-        val drained = stretchBacklogFrames.coerceAtMost(maxFrames)
-        if (drained <= 0) return 0
-        System.arraycopy(stretchBacklog, 0, target, targetOffsetFrames * CHANNELS, drained * CHANNELS)
-        val remainingSamples = (stretchBacklogFrames - drained) * CHANNELS
-        if (remainingSamples > 0) {
-            System.arraycopy(stretchBacklog, drained * CHANNELS, stretchBacklog, 0, remainingSamples)
-        }
-        stretchBacklogFrames -= drained
-        return drained
-    }
-
-    /** Appends one process() emission to the backlog. Writer-thread-only. The fail-safe drop branch
-     *  is structurally unreachable today (emission is capped at [STRETCH_SCRATCH_FRAMES], which the
-     *  backlog capacity covers after each iteration's drain) but must never silently corrupt audio. */
-    fun appendBacklog(scratch: FloatArray, emittedFrames: Int): Int {
-        var dropped = 0
-        val space = STRETCH_BACKLOG_SAMPLES / CHANNELS - stretchBacklogFrames
-        if (space < emittedFrames) {
-            dropped = emittedFrames - space
-        }
-        val copyFrames = emittedFrames.coerceAtMost(space)
-        if (copyFrames > 0) {
-            System.arraycopy(scratch, 0, stretchBacklog, stretchBacklogFrames * CHANNELS, copyFrames * CHANNELS)
-            stretchBacklogFrames += copyFrames
-        }
-        return dropped
     }
 }
 
@@ -240,10 +272,19 @@ private class DeckSource {
  * `AudioEngineSoakActivity`/`DesktopAudioEngineSoakMain` harnesses keep working unchanged, and
  * a second deck can come and go without disturbing a playing first deck.
  *
- * **Live SoundTouch (Story 3.4, Task 4):** each engaged deck routes its ring read through its own
- * lazily-acquired [SoundTouchPort] when the committed snapshot carries a non-identity tempo for
- * that deck; identity playback bypasses the native processor entirely. The factory is injectable
- * so tests substitute a deterministic fake. A per-deck gain envelope from the same snapshot is
+ * **Live SoundTouch (Story 3.4, Task 4):** each deck's ring routes through its own lazily-acquired
+ * [SoundTouchPort] when the committed snapshot carries a non-identity tempo for that deck; identity
+ * playback bypasses the native processor entirely. The factory is injectable so tests substitute a
+ * deterministic fake.
+ *
+ * **Stretch producer redesign (underrun fix):** the native processor NEVER runs on the render writer
+ * thread. A dedicated daemon thread ([ocbp-desktop-stretch-producer]) owns every [SoundTouchPort]
+ * call - it consumes each engaged deck's decode ring, applies [SoundTouchPort.setTempo] and produces
+ * pre-stretched output into the deck's SPSC [DeckSource.postStretchRing]. The writer only drains that
+ * ring inside [DesktopAudioEngine.mixDeckChunk]; per-chunk cost returns to the pre-3.4 cost (a ring
+ * read) for EVERY deck including armed/awaiting ones. [DesktopAudioEngine.publish] hands committed
+ * tempos to the producer via [DeckSource.stretchTargetTempo] and owns the decode-ring read-cursor
+ * handoff ([DeckSource.writerReadingDecodeRing]). A per-deck gain envelope from the same snapshot is
  * evaluated per output frame inside [mixDeckChunk] - the transition envelope lives exactly where
  * AD-21 places it, on each deck's own signal before the mixer sum.
  */
@@ -260,6 +301,7 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
     private var line: SourceDataLine? = null
     private var writerThread: Thread? = null
     private var underrunWatcherThread: Thread? = null
+    private var stretchProducerThread: Thread? = null
 
     /** True if the resolved line uses PCM_FLOAT; false if it fell back to 16-bit PCM at the sink boundary only. */
     var usingFloatFormat: Boolean = false
@@ -289,8 +331,8 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             // resets on start() AND in clearDecodedTrackSource; Android mirrors both.
             it.completedScheduleTargets.set(0)
             // Story 3.4, Task 4: a full engine stop/restart also releases each deck's native
-            // SoundTouch processor and its backlog - safe here because no writer thread exists
-            // yet (the previous one was joined by stop()).
+            // SoundTouch processor and its post-stretch state - safe here because no writer or
+            // producer thread exists yet (the previous ones were joined by stop()).
             it.performStretcherRetire()
         }
 
@@ -322,6 +364,14 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             watcher.isDaemon = true
             underrunWatcherThread = watcher
             watcher.start()
+
+            // Stretch producer (underrun fix): the ONLY thread that ever calls SoundTouchPort.
+            // Started once per engine run, joined in stop() before any deck's native handle is
+            // retired, daemon so it can never pin the process.
+            val producer = Thread(::stretchProducerLoop, "ocbp-desktop-stretch-producer")
+            producer.isDaemon = true
+            stretchProducerThread = producer
+            producer.start()
         } catch (e: Exception) {
             // Never leave `running=true` with no line/thread - a later stop()
             // must not silently no-op after a failed start().
@@ -338,6 +388,11 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         writerThread = null
         underrunWatcherThread?.join(JOIN_TIMEOUT_MS)
         underrunWatcherThread = null
+        // Stretch producer first (underrun fix): exiting on `running` == false, and joined before
+        // any deck's native stretcher is retired below, so no process() can race the control-side
+        // close.
+        stretchProducerThread?.join(JOIN_TIMEOUT_MS)
+        stretchProducerThread = null
         line?.apply {
             stop()
             close()
@@ -345,8 +400,8 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         line = null
         // Story 3.4 review fix (stretcher teardown race): the writer thread is joined above, so
         // no process()/close race exists anymore and control can retire every deck's native
-        // stretcher directly here. Single-owner discipline preserved: the WRITER owns the handle
-        // while running (via the retire handshake), CONTROL owns it once stopped.
+        // stretcher directly here. Single-owner discipline preserved: the producer owns the
+        // native process() while running; control owns it once stopped.
         deckSources.values.forEach { it.performStretcherRetire() }
     }
 
@@ -357,9 +412,24 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         // needs it, so first-touch native-library init can never land inside a render chunk.
         // Genuinely-non-identity means positive AND outside IDENTITY_TEMPO_EPSILON - the exact
         // predicate the render side uses, so identity decks still never construct a processor.
-        for ((deckId, tempo) in snapshot.tempos) {
-            if (tempo > 0f && abs(tempo - 1f) >= IDENTITY_TEMPO_EPSILON) {
-                ensureStretcher(deckId)
+        //
+        // Underrun-fix redesign: also (dis)engages each deck's stretch producer and hands the
+        // committed tempo over. A deck leaving non-identity (crossing back toward identity) has
+        // its producer disengaged; the writer's identity branch then drains whatever
+        // pre-stretched output is still queued before resuming direct ring reads (FIFO order).
+        for (deckId in DeckId.entries) {
+            val source = deckSources[deckId] ?: continue
+            val tempo = snapshot.tempos[deckId]
+            val nonIdentity = tempo != null && tempo > 0f && abs(tempo - 1f) >= IDENTITY_TEMPO_EPSILON
+            if (nonIdentity) ensureStretcher(deckId)
+            val wasEngaged = source.stretchProducerEngaged
+            source.stretchTargetTempo = if (nonIdentity) tempo else Float.NaN
+            source.stretchProducerEngaged = nonIdentity
+            if (nonIdentity && !wasEngaged) {
+                // Rising edge of engagement: reset the pacing accumulator so the producer repays
+                // one lookahead FIFO fill, never the whole track.
+                source.stretchProducerEngagedNanos = System.nanoTime()
+                source.stretchProducerConsumedInput = 0L
             }
         }
     }
@@ -422,11 +492,12 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         // real-DJ-mixer behavior where EQ knobs stay put regardless of what's loaded).
         source.resetEq()
         // Story 3.4, Task 4: a fresh load must never inherit the previous track's native
-        // stretcher, its applied tempo or its unclaimed output backlog. Story 3.4 review fix
-        // (teardown race): while the engine runs, the native handle is closed BY THE WRITER on
-        // its next pass (retire handshake - single-owner close); when stopped there is no
-        // concurrent chunk and control retires it immediately (also the deterministic unit-test
-        // path, since tests drive chunks without start()).
+        // stretcher, its applied tempo or its unclaimed pre-stretched output. Story 3.4 review
+        // fix (teardown race): while the engine runs, the native handle is closed BY THE WRITER on
+        // its next pass (retire handshake - single-owner close; the producer is stopped via the
+        // retire-pending gate before that close); when stopped there is no concurrent chunk and
+        // control retires it immediately (also the deterministic unit-test path, since tests drive
+        // chunks without start()).
         if (running.get()) {
             source.stretchRetirePending.set(true)
         } else {
@@ -448,12 +519,14 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
     // thread calls mixDeckChunk directly otherwise - never shared concurrently.
     private val mixScratch = FloatArray(CHUNK_FRAMES * CHANNELS)
 
-    // Story 3.4, Task 4: fixed pre-allocated scratch receiving SoundTouch output before it is
-    // accounted into the producing deck's backlog - same single-thread ownership as [mixScratch].
+    // Story 3.4, Task 4 redesign (underrun fix): fixed pre-allocated scratch receiving SoundTouch
+    // output before it is written into the producing deck's post-stretch ring. Owned by the
+    // SINGLE stretch-producer thread (the only thread that ever calls SoundTouchPort.process) -
+    // never the writer.
     private val stretchScratch = FloatArray(STRETCH_SCRATCH_FRAMES * CHANNELS)
 
-    // Story 3.4 review fix (demand-fed stretch): fixed pre-allocated scratch holding the input
-    // frames handed to process() each demand-loop iteration - same single-thread ownership.
+    // Story 3.4 review fix: fixed pre-allocated scratch holding the input frames handed to
+    // process() each producer step - owned by the stretch-producer thread, never the writer.
     private val stretchInputScratch = FloatArray(STRETCH_INPUT_CHUNK_FRAMES * CHANNELS)
 
     /**
@@ -485,25 +558,28 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         val eqCoefficientsByDeck = snapshot.eqCoefficients
         for (deckId in DeckId.entries) {
             val source = deckSources[deckId] ?: continue
+            // Story 3.4 review fix (teardown race): honor a pending retire BEFORE this deck's
+            // chunk runs - and before the engaged/paused gates, so a deck that was cleared while
+            // stretched still closes its native handle on the writer's next pass (single-owner
+            // close, never on the control thread). Defers while the stretch producer is mid-call.
+            if (source.stretchRetirePending.get() && !source.stretchProducerInFlight) {
+                source.performStretcherRetire()
+            }
             if (!source.usingDecodedTrackSource) continue
             if (source.decodedSourcePaused) continue
-            // Story 3.4 review fix (teardown race): honor a pending retire BEFORE this deck's
-            // chunk runs - the writer thread owns the native handle while the engine runs, so
-            // the close happens HERE, never on the control thread.
-            if (source.stretchRetirePending.get()) source.performStretcherRetire()
             val target = if (anySounding) mixScratch else stereo
             anySounding = true
             // Story 3.4: the OUTPUT-timeline position of this chunk's first frame. Envelopes are
             // indexed against post-stretch audible positions - what is actually heard.
             val chunkStartAudible = source.audibleFramesConsumed.get()
 
-            // Story 3.4 review rework: routeThroughStretcher now owns the ring read END-TO-END.
-            // In stretch mode it demands input proportional to the output still needed (so a
-            // sustained sub-unity tempo produces full chunks forever, backlog steady at ~0);
-            // in identity mode it is a pure passthrough read - bit-exact with the pre-3.4
-            // behavior - after first draining any backlog stranded by a stretch that just
-            // crossed back to identity (no stale replay, no dropped frames). Sets
-            // [lastChunkRingDry] as the honest starvation signal for underrun accounting.
+            // Story 3.4 redesign (underrun fix): routeThroughStretcher reads END-TO-END but now
+            // performs ZERO native work. In stretch mode it drains the deck's PRE-STRETCHED
+            // [postStretchRing] (filled by the producer thread); in identity mode it is a pure
+            // passthrough read of the decode ring - bit-exact with the pre-3.4 behavior - after
+            // first draining any pre-stretched output stranded by a stretch that just crossed back
+            // to identity (no stale replay, no dropped frames). Sets [lastChunkRingDry] as the
+            // honest starvation signal for underrun accounting.
             val outFrames = routeThroughStretcher(source, temposByDeck[deckId], target, frames)
 
             // --- Story 2.19: real per-deck 3-band EQ (AD-2 chain order: stretch -> EQ -> gain) ---
@@ -593,33 +669,132 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             }
         }
         if (anyPartialRead) underrunCounter.incrementAndGet()
+        if (anyPartialRead) deckUnderruns++
         return anySounding
     }
 
-    // --- desktopTest-only introspection seams: same-module test source sets assert writer-thread
-    // stretch state without needing an audio device. Production code never calls these. ---
+    // --- desktopTest-only seams: same-module test source sets drive the stretch producer and writer
+    // chunks deterministically without a native processor or an audio device. Production code
+    // never calls these. ---
 
-    /** This deck's pending post-stretch backlog, in output frames. */
-    internal fun stretchBacklogFramesForTest(deckId: DeckId): Int =
-        deckSources.getValue(deckId).stretchBacklogFrames
+    /** This deck's queued PRE-STRETCHED output, in frames (what the writer has not yet drained). */
+    internal fun postStretchRingFramesForTest(deckId: DeckId): Int =
+        deckSources.getValue(deckId).postStretchRing.availableToRead()
 
-    /** Last tempo applied to this deck's stretcher (NaN = none applied yet). */
-    internal fun appliedStretchTempoForTest(deckId: DeckId): Float =
-        deckSources.getValue(deckId).appliedStretchTempo
+    /** This deck's decode-ahead still queued, in frames (the producer-cursor pacing proof). */
+    internal fun decodeRingFramesForTest(deckId: DeckId): Int =
+        deckSources.getValue(deckId).decodeRingBuffer.availableToRead()
+
+    /** Test choreographer: hands the decode-ring read cursor to the stretch producer for
+     *  [deckId], exactly as a writer stretch chunk would via [routeThroughStretcher]. Lets tests
+     *  pump [stretchProducerPass] before the first writer chunk exists (the production producer
+     *  waits for this handoff). */
+    internal fun yieldDecodeRingForTest(deckId: DeckId) {
+        deckSources.getValue(deckId).writerReadingDecodeRing = false
+    }
+
+    /** One bounded unit of stretch-producer work for [deckId]: applies the committed tempo if it
+     *  changed, then consumes decode input through [SoundTouchPort.process] into the deck's
+     *  [DeckSource.postStretchRing] - but ONLY what real time has made owed (`elapsed × SAMPLE_RATE ×
+     *  tempo` plus the one-time [STRETCH_LOOKAHEAD_FRAMES] FIFO fill, minus what this engagement
+     *  already consumed). This pacing is the underrun fix's core: an unpaced producer drains the
+     *  deck's decode-ahead (fed at ~real-time) and starves the writer on every chunk. Returns true
+     *  when input was actually consumed this step - a progress signal the loop uses to decide
+     *  whether to sleep. This is the exact body the background [stretchProducerLoop] threads; tests
+     *  call it on the test thread so the fake's deterministic output is synchronously available
+     *  before the next writer chunk. */
+    internal fun stretchProducerStep(deckId: DeckId): Boolean {
+        val source = deckSources[deckId] ?: return false
+        val port = source.soundTouch ?: return false
+        if (source.stretchRetirePending.get() || source.stretchProducerInFlight) return false
+        val target = source.stretchTargetTempo
+        if (target.isNaN()) return false
+        if (source.postStretchRing.availableToWrite() < STRETCH_SCRATCH_FRAMES) return false
+
+        if (source.appliedStretchTempo != target) {
+            port.setTempo(target)
+            source.appliedStretchTempo = target
+        }
+
+        val nowNanos = System.nanoTime()
+        val elapsedSec = (nowNanos - source.stretchProducerEngagedNanos) / 1_000_000_000.0
+        val inputOwedFrames = elapsedSec * SAMPLE_RATE * target + STRETCH_LOOKAHEAD_FRAMES
+        val allowed = (inputOwedFrames - source.stretchProducerConsumedInput).toInt().coerceIn(0, STRETCH_INPUT_CHUNK_FRAMES)
+        if (allowed <= 0) return false // paced: nothing owed yet, nothing to consume
+        source.stretchProducerInFlight = true
+        try {
+            val got = source.decodeRingBuffer.tryRead(stretchInputScratch, allowed)
+            if (got == 0) {
+                // Decode-ahead genuinely empty despite being owed - the writer's starvation signal,
+                // which real-time pacing now makes honest: it can only mean the decoder fell behind.
+                source.stretchProducerDecodeStarvation = true
+                return false
+            }
+            source.stretchProducerDecodeStarvation = false
+            source.stretchProducerConsumedInput += got
+            val emitted = port.process(stretchInputScratch, got, stretchScratch, STRETCH_SCRATCH_FRAMES)
+                .coerceIn(0, STRETCH_SCRATCH_FRAMES)
+            if (emitted > 0) {
+                val written = source.postStretchRing.tryWrite(stretchScratch, emitted)
+                // The space gate above guarantees a full emission always fits; a short write would
+                // indicate a violated invariant, not something to silently paper over.
+                check(written == emitted) { "stretch producer emission must fit the post-stretch ring" }
+            }
+            return true
+        } finally {
+            source.stretchProducerInFlight = false
+        }
+    }
+
+    /**
+     * One pass over every deck, gating each on engaged / using / paused / pending retire /
+     * decode-read-cursor handoff before running one [stretchProducerStep]. Returns true if any deck
+     * actually CONSUMED decode input this pass - so the loop sleeps whenever everyone is paced out
+     * (an unpaced loop would spin at full speed and drain every deck's decode-ahead). This is the
+     * production loop body as a seam: the background [stretchProducerLoop] calls it in a loop, and
+     * `desktopTest` drives it deterministically on the test thread - including asserting the
+     * cursor-handoff gate (writer still owning the decode ring means NO consumption).
+     */
+    internal fun stretchProducerPass(): Boolean {
+        var consumed = false
+        for (deckId in DeckId.entries) {
+            val source = deckSources[deckId] ?: continue
+            if (!source.stretchProducerEngaged) continue
+            if (!source.usingDecodedTrackSource) continue
+            if (source.decodedSourcePaused) continue // mirror the writer's pause: paused decks advance nothing
+            if (source.stretchRetirePending.get()) continue
+            if (source.writerReadingDecodeRing) continue // writer still owns the decode-ring read cursor
+            if (stretchProducerStep(deckId)) consumed = true
+        }
+        return consumed
+    }
+
+    /**
+     * Background loop for the stretch producer (underrun fix): the ONLY place [SoundTouchPort]
+     * is ever called while the engine runs. Runs [stretchProducerPass] until no deck wants work,
+     * then sleeps briefly. Daemon, so it can never pin the process; joined by [stop] before any
+     * native handle is retired.
+     */
+    private fun stretchProducerLoop() {
+        while (running.get()) {
+            if (!stretchProducerPass()) {
+                try {
+                    Thread.sleep(STRETCH_PRODUCER_IDLE_SLEEP_MS)
+                } catch (_: InterruptedException) {
+                    return
+                }
+            }
+        }
+    }
 
     /**
      * Writer-thread scratch flag (same single-thread ownership as [mixScratch]): set by
-     * [routeThroughStretcher] to report whether THIS chunk ended in genuine ring starvation -
-     * the demand loop needed more input but the decode-ahead ring was empty. FIFO-priming
-     * silence (input consumed, no emission yet) does NOT count. Drives underrun accounting.
+     * [routeThroughStretcher] to report whether THIS chunk ended in genuine ring starvation. In
+     * stretch mode that means the producer reported the DECODE ring empty (real starvation);
+     * a still-priming or empty pre-stretch ring is FIFO latency (AD-16) and does NOT count.
+     * Drives underrun accounting.
      */
     private var lastChunkRingDry = false
-
-    // Story 3.4 review fix: overflow drops from [DeckSource.appendBacklog] are accumulated here
-    // by the writer thread and REPORTED by the underrun watcher - never println'd inline on the
-    // real-time-adjacent writer path (AD-14). Structurally unreachable at current capacities;
-    // kept as a fail-safe tripwire.
-    private val stretchOverflowCounter = AtomicLong(0)
 
     /**
      * Story 2.19: applies one EQ band's biquad filter to `target[0 until outFrames*CHANNELS)`,
@@ -648,37 +823,39 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
     }
 
     /**
-     * Story 3.4, Task 4 (review rework): routes this deck's chunk through its SoundTouch
-     * stretcher when [tempo] is genuinely non-identity, or passes the ring straight through when
-     * it is not. OWNS THE RING READ end-to-end and returns OUTPUT frames present at the head of
+     * Story 3.4, Task 4 (underrun-fix redesign): routes this deck's chunk through its time-stretch
+     * pipeline when [tempo] is genuinely non-identity, or passes the ring straight through when it
+     * is not. OWNS THE RING READ end-to-end and returns OUTPUT frames present at the head of
      * [target] (capped at [maxFrames]); the caller silence-fills anything past that.
      *
-     * Stretch mode is DEMAND-FED: each iteration drains the backlog, then feeds input scaled by
-     * the output still needed (`ceil(remaining * tempo)` + slack), so a sustained sub-unity tempo
-     * keeps producing full chunks with the backlog steady near zero - the old feed-once-per-chunk
-     * math could only emit what one fixed ring read produced and structurally broke after about
-     * two seconds of sub-unity playback.
+     * Stretch mode performs ZERO native work on this thread: the deck's dedicated stretch producer
+     * already consumed the decode ring off-thread and wrote PRE-STRETCHED output into
+     * [DeckSource.postStretchRing]; this method only drains that ring - the same O(1) cost as an
+     * ordinary ring read, for every deck including armed/awaiting ones. The producer's last
+     * decode-ring observation ([DeckSource.stretchProducerDecodeStarvation]) splits the two cases
+     * when the drain comes up short: a genuinely empty decode-ahead is starvation (counted); a
+     * still-priming FIFO is the ~100ms fixed processing latency AD-16 schedules around (never an
+     * underrun).
      *
-     * Identity mode first flushes any backlog stranded by a stretch that just crossed back to
-     * identity (FIFO order preserved - no stale replay, no dropped audio), then performs the
-     * exact pre-3.4 direct read: bit-for-bit identical whenever no stretch ever ran.
+     * Identity mode first drains any pre-stretched output stranded by a stretch that just crossed
+     * back to identity (FIFO order preserved - no stale replay, no dropped audio), then performs
+     * the exact pre-3.4 direct read: bit-for-bit identical whenever no stretch ever ran. The
+     * decode-ring read cursor is handed back to the writer here
+     * ([DeckSource.writerReadingDecodeRing]); it belongs to the producer while in stretch mode.
      */
     private fun routeThroughStretcher(source: DeckSource, tempo: Float?, target: FloatArray, maxFrames: Int): Int {
         // The identity predicate doubles as the port-boundary guard: NaN fails `> 0f`, so a
         // garbage tempo can never reach setTempo/process - parity with Android's OboeEngine check.
         val stretchTempo: Float? = tempo?.takeIf { it > 0f && abs(it - 1f) >= IDENTITY_TEMPO_EPSILON }
-        val stretcher = if (stretchTempo != null) {
-            source.soundTouch
-        } else {
-            null
-        }
 
-        if (stretcher == null) {
-            // Identity / bypassed path: no committed tempo, ~unity tempo, non-positive/NaN
-            // tempo, or a deck degraded to passthrough after a factory failure. Construction
-            // deliberately does NOT happen here - ensureStretcher() built the port on the
-            // control thread at publish time, so a null here means "genuinely unavailable".
-            var produced = source.drainBacklogInto(target, 0, maxFrames)
+        if (stretchTempo == null) {
+            // Identity / bypassed path: no committed tempo, ~unity tempo, non-positive/NaN tempo,
+            // or a deck degraded to passthrough after a factory failure. The producer is
+            // (dis)engaged by publish; the read cursor is ours again. Drain any pre-stretched
+            // output the producer left behind BEFORE touching the decode ring (FIFO order), then
+            // the exact pre-3.4 direct read.
+            source.writerReadingDecodeRing = true
+            var produced = source.postStretchRing.tryRead(target, 0, maxFrames)
             var dry = false
             if (produced < maxFrames) {
                 val got = source.decodeRingBuffer.tryRead(target, produced, maxFrames - produced)
@@ -689,39 +866,19 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             return produced
         }
 
-        if (source.appliedStretchTempo != stretchTempo) {
-            stretcher.setTempo(stretchTempo!!)
-            source.appliedStretchTempo = stretchTempo
+        // Stretch path: the decode-ring read cursor belongs to the producer now - this thread may
+        // not touch the decode ring again until it crosses back to identity.
+        source.writerReadingDecodeRing = false
+        val produced = source.postStretchRing.tryRead(target, 0, maxFrames)
+        if (produced < maxFrames) {
+            // A short drain is starvation ONLY when the producer observed a dry decode-ahead.
+            // While it is still priming (or simply between steps) this is AD-16 latency - the
+            // caller silence-fills but must not count it.
+            lastChunkRingDry = source.stretchProducerEngaged && source.stretchProducerDecodeStarvation
+        } else {
+            lastChunkRingDry = false
         }
-
-        var outFrames = source.drainBacklogInto(target, 0, maxFrames)
-        var ringDry = false
-        var iterations = 0
-        while (outFrames < maxFrames && iterations++ < MAX_STRETCH_LOOP_ITERATIONS) {
-            val remainingOut = maxFrames - outFrames
-            val wantInput = minOf(
-                STRETCH_INPUT_CHUNK_FRAMES,
-                kotlin.math.ceil(remainingOut * stretchTempo!!).toInt() + STRETCH_INPUT_SLACK_FRAMES,
-            )
-            val got = source.decodeRingBuffer.tryRead(stretchInputScratch, wantInput)
-            if (got == 0) {
-                // Ring genuinely empty while output is still owed - real starvation, not FIFO
-                // latency. Count it; silence-fill happens in the caller as for any short read.
-                ringDry = true
-                break
-            }
-            // SoundTouch buffers internally: emission may lag input (FIFO priming) - that is
-            // latency, never starvation, and the loop simply keeps feeding next iteration.
-            val emitted = stretcher.process(stretchInputScratch, got, stretchScratch, STRETCH_SCRATCH_FRAMES)
-                .coerceIn(0, STRETCH_SCRATCH_FRAMES)
-            if (emitted > 0) {
-                val dropped = source.appendBacklog(stretchScratch, emitted)
-                if (dropped > 0) stretchOverflowCounter.addAndGet(dropped.toLong())
-                outFrames += source.drainBacklogInto(target, outFrames, maxFrames - outFrames)
-            }
-        }
-        lastChunkRingDry = ringDry
-        return outFrames
+        return produced
     }
 
     /** Opens a fixed-buffer [SourceDataLine] at 48 kHz stereo, preferring PCM_FLOAT and
@@ -786,26 +943,46 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         }
     }
 
-    /** AC-4: control-side underrun logging, polled off the real-time writer thread entirely.
-     *  Story 3.4 review fix: also reports stretch-backlog overflow drops the same way - the
+    /** AC-4: control-side underrun logging, polled off the real-time writer thread entirely - the
      *  writer thread only increments an atomic, never logs inline (AD-14). */
     private fun underrunWatcherLoop() {
         var lastLogged = 0L
-        var lastOverflowLogged = 0L
         while (running.get()) {
             val current = underrunCounter.get()
             if (current != lastLogged) {
                 println("[DesktopAudioEngine] underrun count is now $current (+${current - lastLogged})")
                 lastLogged = current
             }
-            val overflow = stretchOverflowCounter.get()
-            if (overflow != lastOverflowLogged) {
-                println("[DesktopAudioEngine] stretch backlog overflow drops now $overflow (+${overflow - lastOverflowLogged})")
-                lastOverflowLogged = overflow
+            line?.let { l ->
+                val chunks = writerChunks
+                if (chunks > 0) {
+                    val d1 = deckSources[DeckId.DECK_1]
+                    val d2 = deckSources[DeckId.DECK_2]
+                    println(
+                        "[DesktopAudioEngine] writer diag: avgMs=${"%.2f".format(writerSumNanos / chunks / 1_000_000.0)} " +
+                            "maxMs=${"%.2f".format(writerMaxNanos / 1_000_000.0)} avail=${l.available()} " +
+                            "deckUr=$deckUnderruns lineUr=$lineUnderruns " +
+                            "d1grown=${d1?.decodeRingBuffer?.availableToRead()} d1post=${d1?.postStretchRing?.availableToRead()} d1using=${d1?.usingDecodedTrackSource} d1eng=${d1?.stretchProducerEngaged} " +
+                            "d1starve=${d1?.stretchProducerDecodeStarvation} " +
+                            "d2grown=${d2?.decodeRingBuffer?.availableToRead()} d2post=${d2?.postStretchRing?.availableToRead()} d2using=${d2?.usingDecodedTrackSource} d2eng=${d2?.stretchProducerEngaged} " +
+                            "d2starve=${d2?.stretchProducerDecodeStarvation}",
+                    )
+                }
             }
             Thread.sleep(UNDERRUN_WATCH_INTERVAL_MS)
         }
     }
+
+    /** Writer-thread timing + cadence diagnostics (volatile delivery to the watcher thread - the
+     *  writer itself only increments). Never allocated in the loop, AD-14 clean. */
+    @Volatile private var writerChunks = 0L
+    @Volatile private var writerSumNanos = 0L
+    @Volatile private var writerMaxNanos = 0L
+    @Volatile internal var deckUnderruns = 0L
+    @Volatile internal var lineUnderruns = 0L
+    @Volatile internal var lastDecodeRingFrames = 0
+    @Volatile internal var lastStretchRingFrames = 0
+    @Volatile internal var lastProducerStarvation = false
 
     private fun renderLoop() {
         val currentLine = line ?: return
@@ -816,6 +993,7 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         // below always operate on the same shape regardless of which source fed it.
         val stereo = FloatArray(CHUNK_FRAMES * CHANNELS)
         var firstIteration = true
+        var iterStartNanos = System.nanoTime()
 
         while (running.get()) {
             // Underrun heuristic (AD-13): javax.sound.sampled has no direct xRun
@@ -824,6 +1002,7 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             // behind real-time playback at least once during that gap.
             if (!firstIteration && currentLine.available() >= bufferCapacityBytes) {
                 underrunCounter.incrementAndGet()
+                lineUnderruns++
             }
             firstIteration = false
 
@@ -875,6 +1054,13 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
 
             // Master frame clock (AD-20): the ONLY place this counter advances.
             frameCounter.addAndGet(CHUNK_FRAMES.toLong())
+
+            val nowNanos = System.nanoTime()
+            val dt = nowNanos - iterStartNanos
+            if (dt > writerMaxNanos) writerMaxNanos = dt
+            writerSumNanos += dt
+            writerChunks++
+            iterStartNanos = nowNanos
         }
     }
 

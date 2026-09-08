@@ -168,6 +168,14 @@ class MixCycleEngine(
             if (autoplay) {
                 audioEnginePort.setDecodedSourcePaused(freedDeckId, false)
                 freedDeck.play()
+            } else {
+                // handoff/teardown-fix 2026-09-09: a deferred-start (held) candidate is loaded and
+                // engaged in the render graph but NOT yet playing — it sits STOPPED until the armed
+                // transition's startHeldDeck unpauses it at the bar boundary. Without engine-pausing
+                // it now, the writer reads the never-filled decode ring as an active (not-paused)
+                // source and underruns every 10 ms chunk for the entire hold (~a bar). Engine-pause
+                // mirrors the deck's silent hold; startHeldDeck sets it back to false at the boundary.
+                audioEnginePort.setDecodedSourcePaused(freedDeckId, true)
             }
             val commitFrame = audioEnginePort.currentFrame()
             noRepeatPoolRepository.markPlayed(trackId = forceTrackId, frame = commitFrame, sessionId = sessionId)
@@ -247,6 +255,11 @@ class MixCycleEngine(
             if (autoplay) {
                 audioEnginePort.setDecodedSourcePaused(freedDeckId, false)
                 freedDeck.play()
+            } else {
+                // handoff/teardown-fix 2026-09-09: same as the force-track block — a held candidate
+                // must be engine-paused during its silent STOPPED hold or the writer underruns on
+                // the empty, never-filled decode ring every chunk until startHeldDeck unpauses it.
+                audioEnginePort.setDecodedSourcePaused(freedDeckId, true)
             }
 
             val commitFrame = audioEnginePort.currentFrame()

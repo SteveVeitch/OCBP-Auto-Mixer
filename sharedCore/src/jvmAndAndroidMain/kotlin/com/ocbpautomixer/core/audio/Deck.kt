@@ -85,7 +85,13 @@ class Deck(
         private set
 
     private val running = AtomicBoolean(false)
-    private var ioThread: Thread? = null
+
+    /**
+     * sprint-change 2026-09-09 (follow-up): made `internal` so the naive decode-ahead thread
+     * priority discipline (see [DECODE_AHEAD_THREAD_PRIORITY]) is assertable in `jvmTest` —
+     * the same test seam pattern `DesktopAudioEngine` uses for its render-graph stages.
+     */
+    internal var ioThread: Thread? = null
 
     /**
      * Story 2.12 (Prep C): incremented on every [load] and every [stop] (regardless of whether a
@@ -177,6 +183,7 @@ class Deck(
             }
         }, "ocbp-deck-open")
         openThread.isDaemon = true
+        openThread.priority = DECODE_AHEAD_THREAD_PRIORITY
         openThread.start()
         try {
             openThread.join(loadTimeoutMs)
@@ -207,6 +214,16 @@ class Deck(
         if (running.compareAndSet(false, true)) {
             val thread = Thread(::decodeAheadLoop, "ocbp-deck-decode-io")
             thread.isDaemon = true
+            // sprint-change 2026-09-09 (follow-up): decode-ahead must never time-slice the
+            // real-time writer thread (ocbp-desktop-audio-writer / the Oboe callback). On desktop,
+            // an auto-DJ that works means a second deck is preloaded/armed and decoding ahead
+            // _permanently_; two normal-priority decode loops continuously descheduled the
+            // writer, fully draining the 80 ms line between writes and counting an underrun
+            // every 10 ms chunk (the "storm" the failed run showed, still present after the
+            // analysis-lane fix). The decode loop feeds a ring with ~2-3 s of headroom, so its
+            // latency is never audible; running it at MIN_PRIORITY (mirroring ANALYSIS_DISPATCHER),
+            // the writer always wins its slot while decode still saturates the box's idle cores.
+            thread.priority = DECODE_AHEAD_THREAD_PRIORITY
             ioThread = thread
             thread.start()
         }
@@ -307,5 +324,18 @@ class Deck(
         const val JOIN_TIMEOUT_MS = 2_000L
         const val IDLE_POLL_MS = 20L
         const val BACKOFF_MS = 5L
+
+        /**
+         * sprint-change 2026-09-09 (follow-up): decode-ahead (and the bounded decoder-open) run
+         * at MIN_PRIORITY on both targets. The real-time writer thread (`ocbp-desktop-audio-writer`
+         * / the Oboe callback) must never be time-sliced by decode: two normal-priority decode
+         * loops — the natural state once auto-DJ preloads the freed deck for the next transition —
+         * persistently descheduled the writer on Windows and fully drained the 80 ms line between
+         * writes, counting an underrun every 10 ms chunk. The decode loop feeds a ring with ~2-3 s
+         * of headroom, so its own latency tail is never audible; the writer owns the strict real-
+         * time slot. Mirrors [com.ocbpautomixer.core.core.ANALYSIS_DISPATCHER]'s thread policy
+         * (same scheduled-priority rationale, AD-13's "never starve the writer").
+         */
+        const val DECODE_AHEAD_THREAD_PRIORITY = Thread.MIN_PRIORITY
     }
 }
