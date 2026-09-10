@@ -23,6 +23,10 @@ data class AnalysisResult(
     val rawBpm: Float? = null,
 ) {
     companion object {
-        const val CURRENT_VERSION = 1
+        // Bumped 1 -> 2 by the Story 3.10 code review (2026-09-10, decision D1): Story 3.10 F1/F4
+        // changed the detection algorithm AND its output semantics (fractional-lag BPM + a measured
+        // on-beat grid anchor), so pre-bump rows are stale and must re-analyze lazily — the
+        // TrackAnalysisResolver CURRENT_VERSION gate serves cached rows only at the current version.
+        const val CURRENT_VERSION = 2
     }
 }

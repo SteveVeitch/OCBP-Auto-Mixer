@@ -1212,6 +1212,20 @@ class MixerController(
         }
         publishScheduleIfDue(freedDeckId)
 
+        // Story 3.10 F3 (phase-roll): the committed candidate's measured grid anchor — read via the
+        // single BarPhaseMath lane as the first bar boundary at/after incoming frame 0 — is how far
+        // into the track the music actually grooves, TEMPO-SCALED into this deck's audible space
+        // (round(startFrame / incomingCommittedTempo); = startFrame at identity, code review
+        // 2026-09-10 decision D2 so the anchor rides the same tempo division as the spacing).
+        // To be bar-ALIGNED exactly at the mix boundary, the deck must start that many frames
+        // EARLY (the render graph has no seek, AD-5 spirit); it is silent the whole pre-roll under
+        // the shifted fade-in (GainRamp holds startGain 0 below its startFrame). Degenerate/absent
+        // grids and fail-closed cases give preRoll = 0 -> legacy byte-identical.
+        val incomingCommittedTempo = store.state.value.decks[freedDeckId]?.tempo?.takeIf { it > 0f } ?: 1f
+        val preRollFrames = analysis?.beatGrid
+            ?.let { BarPhaseMath.nextBarBoundaries(it, incomingCommittedTempo, fromFrameInclusive = 0L, count = 1).firstOrNull() }
+            ?: 0L
+
         var armed = false
         val generation = armedGeneration // story 3.4 review fix: capture before arming
         try {
@@ -1262,15 +1276,23 @@ class MixerController(
             coroutineContext.ensureActive() // cooperative checkpoints: an interrupted arm never half-commits ramps
             publishEnvelopeChange(playingDeckId, transitionPlan.outgoing)
             coroutineContext.ensureActive()
-            publishEnvelopeChange(freedDeckId, transitionPlan.incoming)
+            // Story 3.10 F3: shift the incoming fade-in by the pre-roll so it spans
+            // [preRoll, preRoll + window) in the incoming deck's OWN audible space (the deck is
+            // started preRoll frames before the boundary). At preRoll == 0 shiftedBy returns the
+            // legacy ramp byte-identical (GainRamp(0, window, 0, 1)).
+            publishEnvelopeChange(freedDeckId, transitionPlan.incoming.shiftedBy(preRollFrames))
             // Story 2.24: the persistent "Next track in N bars." line is intentionally NOT
             // dispatched — the always-on scheduling message was removed per the project owner's
             // request (W6). Other transient status messages still flow via DeckMessage below.
 
             // DEFERRED START: hold the committed candidate silent until the playing deck's TRUE
             // render-side position crosses the planned bar boundary (Story 2.13's position -
-            // never the decode-ahead proxy).
-            awaitAudibleBoundary(playingDeckId, transitionPlan.startBoundaryFrame)
+            // never the decode-ahead proxy). Story 3.10 F3: when phase-rolling, the deck starts
+            // (silent) preRoll frames EARLY so it is on-bar at the boundary; the cross-point is
+            // clamped at 0 (a candidate whose grid anchor exceeds the remaining runway starts
+            // immediately — rare, and strictly better than today's sample-0 misalignment).
+            val startAt = if (preRollFrames > 0L) (transitionPlan.startBoundaryFrame - preRollFrames).coerceAtLeast(0L) else transitionPlan.startBoundaryFrame
+            awaitAudibleBoundary(playingDeckId, startAt)
             coroutineContext.ensureActive()
             startHeldDeck(freedDeckId)
 

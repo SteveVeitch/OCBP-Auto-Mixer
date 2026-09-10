@@ -13,13 +13,16 @@ package com.ocbpautomixer.core.analysis
 class Analyzer(private val detectionPort: DetectionPort) {
     /**
      * [minBpm]/[maxBpm] bound the detection search band (Story 2.23, AC-3), forwarded unchanged
-     * into [DetectionPort.detectBpm] — defaulted to 60-200 so every existing 2-arg caller keeps
-     * today's behavior.
+     * into [DetectionPort.detectBpmWithGridPhase] — defaulted to 60-200 so every existing 2-arg
+     * caller keeps today's behavior. Detection runs ONCE through the phase-carrying lane (Story
+     * 3.10 F1); the measured [BpmGridPhase.startFrame] flows into [DetectionPort.computeBeatGrid]
+     * so the persisted grid carries the real on-beat anchor, never a sample-head metronome.
      */
     fun analyze(samples: FloatArray, sampleRate: Int, minBpm: Double = 60.0, maxBpm: Double = 200.0): AnalysisResult {
-        val bpm = detectionPort.detectBpm(samples, sampleRate, minBpm, maxBpm).takeIf { it > 0f }
+        val gridDetection = detectionPort.detectBpmWithGridPhase(samples, sampleRate, minBpm, maxBpm).takeIf { it.bpm > 0f }
+        val bpm = gridDetection?.bpm
         val key = detectionPort.detectKey(samples, sampleRate)
-        val beatGrid = bpm?.let { detectionPort.computeBeatGrid(it, sampleRate) }
+        val beatGrid = gridDetection?.let { detectionPort.computeBeatGrid(it.bpm, sampleRate, it.startFrame) }
         return AnalysisResult(
             analysisVersion = AnalysisResult.CURRENT_VERSION,
             bpm = bpm,

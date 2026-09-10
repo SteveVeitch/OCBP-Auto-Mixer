@@ -44,6 +44,22 @@ object BarPhaseMath {
     }
 
     /**
+     * The grid's measured phase anchor ([BeatGrid.startFrame], SOURCE-frame space — Story 2.11 keeps
+     * the grid on the track's native axis) expressed in AUDIBLE master-clock frames at the committed
+     * [tempo]: consuming S source frames yields S/t output frames, so the on-beat anchor sits at
+     * `startFrame / tempo`. Identity (returns [BeatGrid.startFrame] exactly) when there is no phase
+     * to scale (`startFrame <= 0`), [tempo] is degenerate, or [tempo] is exactly `1f` (the division
+     * is then exact anyway). Code review 2026-09-10 (decision D2): the anchor must ride the SAME
+     * tempo division as [effectiveBeatIntervalFrames] — an unscaled source anchor amid tempo-scaled
+     * spacings was, at locked-tempo != 1, a `startFrame·(t−1)/t`-frame audible misalignment of every
+     * boundary that flows through this lane.
+     */
+    fun audibleAnchorFrames(grid: BeatGrid, tempo: Float): Long {
+        if (grid.startFrame <= 0L || !(tempo > 0f) || tempo == 1f) return grid.startFrame
+        return round(grid.startFrame.toDouble() / tempo).toLong()
+    }
+
+    /**
      * The next [count] bar-boundary frames at or after [fromFrameInclusive], anchored to the
      * grid's phase ([BeatGrid.startFrame] plus whole multiples of one bar).
      *
@@ -60,12 +76,15 @@ object BarPhaseMath {
         // producing decreasing "boundaries" instead of the empty-list contract.
         if (beatInterval <= 0L || beatInterval > Long.MAX_VALUE / BEATS_PER_BAR || count <= 0) return emptyList()
         val barFrames = beatInterval * BEATS_PER_BAR
-        // Smallest k >= 0 with startFrame + k*barFrames >= fromFrameInclusive. ceil-div over
+        // The ANCHOR is tempo-scaled into audible space too ([audibleAnchorFrames]) so k=0 sits
+        // at the audible downbeat, matching the tempo-scaled spacing (single lane).
+        val anchor = audibleAnchorFrames(grid, tempo)
+        // Smallest k >= 0 with anchor + k*barFrames >= fromFrameInclusive. ceil-div over
         // non-negative values only (offset <= 0 means the anchor itself is the first boundary),
         // so plain integer arithmetic is exact with no floating point involved.
-        val offset = fromFrameInclusive - grid.startFrame
+        val offset = fromFrameInclusive - anchor
         val firstK = if (offset <= 0L) 0L else (offset + barFrames - 1) / barFrames
-        return List(count) { i -> grid.startFrame + (firstK + i) * barFrames }
+        return List(count) { i -> anchor + (firstK + i) * barFrames }
     }
 
     /**
@@ -78,9 +97,12 @@ object BarPhaseMath {
         val beatInterval = effectiveBeatIntervalFrames(grid, tempo)
         // Same overflow guard as [nextBarBoundaries]: a saturated interval would make barFrames
         // wrap negative and the modulo yield an out-of-contract (negative) phase.
-        if (beatInterval <= 0L || beatInterval > Long.MAX_VALUE / BEATS_PER_BAR || frame < grid.startFrame) return null
+        if (beatInterval <= 0L || beatInterval > Long.MAX_VALUE / BEATS_PER_BAR) return null
         val barFrames = beatInterval * BEATS_PER_BAR
-        val withinBar = (frame - grid.startFrame) % barFrames
+        // Same tempo-scaled audible anchor as [nextBarBoundaries] — before it there is no phase.
+        val anchor = audibleAnchorFrames(grid, tempo)
+        if (frame < anchor) return null
+        val withinBar = (frame - anchor) % barFrames
         return (withinBar.toDouble() / barFrames).toFloat()
     }
 }

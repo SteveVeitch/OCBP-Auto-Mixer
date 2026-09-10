@@ -1,7 +1,9 @@
 package com.ocbpautomixer.audio.detect
 
+import com.ocbpautomixer.core.analysis.BpmGridPhase
 import kotlin.math.abs
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class BpmDetectorTest {
@@ -110,10 +112,96 @@ class BpmDetectorTest {
     @Test
     fun `empty input returns zero`() {
         assertTrue(BpmDetector.detectBpm(FloatArray(0), 44_100) == 0f)
+        assertEquals(BpmGridPhase(0f, 0L), BpmDetector.detectBpmAndGridPhase(FloatArray(0), 44_100))
     }
 
     @Test
     fun `non-positive sample rate returns zero`() {
         assertTrue(BpmDetector.detectBpm(FloatArray(1_000), 0) == 0f)
+        assertEquals(BpmGridPhase(0f, 0L), BpmDetector.detectBpmAndGridPhase(FloatArray(1_000), 0))
+    }
+
+    @Test
+    fun `detectBpm is the delegate of detectBpmAndGridPhase - Story 3_10 F1`() {
+        val (sampleRate, bpm) = 48_000 to 128.0
+        val samples = clickTrack(sampleRate, bpm, offsetFrames = 0L)
+        val detected = BpmDetector.detectBpmAndGridPhase(samples, sampleRate)
+        assertEquals(detected.bpm, BpmDetector.detectBpm(samples, sampleRate), "the bpm lane is the .bpm of the phase-carrying lane")
+        assertTrue(detected.startFrame >= 0L)
+    }
+
+    @Test
+    fun `comb alignment - a phase-offset click track yields the true onset offset - Story 3_10 F1`() {
+        // Clicks at 128 BPM at 48 kHz sit one beat = 22500 samples apart; offsetting the whole
+        // grid by half a beat (11250 samples) must be reported as startFrame = that onset's
+        // analysis-frame cell (floor in 10 ms cells = 480 frames). The measured phase has cell
+        // resolution PLUS the comb's drift-tie ambiguity (period 46.875 cells vs the integer 47
+        // alignment splits the dominant residue class across two neighboring cells), so the guard
+        // is two cells each way — still 16x closer than the pre-3.10 sample-0 anchor, and a <3%
+        // beat error that the bar gating tolerates.
+        val sampleRate = 48_000
+        val offsetFrames = 11_250L
+        val samples = clickTrack(sampleRate, 128.0, offsetFrames = offsetFrames)
+        val gridPhase = BpmDetector.detectBpmAndGridPhase(samples, sampleRate)
+        val frameSize = (sampleRate * 0.01).toInt()
+        assertTrue(
+            gridPhase.startFrame in (offsetFrames - 2 * frameSize)..(offsetFrames + 2 * frameSize),
+            "expected startFrame within two 10 ms analysis frames of the true onset ($offsetFrames), got ${gridPhase.startFrame}",
+        )
+    }
+
+    @Test
+    fun `F4 - refined BPM beats integer-lag quantization accuracy - Story 3_10 F4`() {
+        // 174 BPM at 48 kHz -> true period 34.48 analysis cells. The integer-lag search locks to
+        // 34 (6000/34 = 176.47 BPM, a 2.47 BPM error); the parabolic refinement must land strictly
+        // closer to 174 than that quantized value would.
+        val sampleRate = 48_000
+        val samples = clickTrack(sampleRate, 174.0, offsetFrames = 0L)
+        val refined = BpmDetector.detectBpmAndGridPhase(samples, sampleRate).bpm
+        val quantizedError = kotlin.math.abs(60.0 / 34.0 * 100.0 - 174.0)
+        assertTrue(refined > 0f)
+        assertTrue(
+            kotlin.math.abs(refined - 174.0) < quantizedError,
+            "expected the refined BPM (got $refined) to beat the integer-lag error ($quantizedError)",
+        )
+    }
+
+    @Test
+    fun `non-finite samples fail closed - code review 2026-09-10 patch`() {
+        // Regression for the review finding: Float.NaN/POSITIVE_INFINITY samples could flow into
+        // the lag scores, where the parabolic denominator and octave ratio turn NaN and a NaN
+        // period slips past a `periodSeconds <= 0.0` gate (NaN comparisons are false) into the
+        // returned bpm — violating the "bpm <= 0f means no estimate" contract. Both lanes must
+        // fail closed to BpmGridPhase(0f, 0L). A mid-buffer all-NaN burst is the maximal-propagation
+        // case; an Inf burst is the path that saturates the spectral-flux difference to +Inf.
+        val sampleRate = 48_000
+        val frameSize = (sampleRate * 0.01).toInt()
+        for (bad in listOf(Float.NaN, Float.POSITIVE_INFINITY)) {
+            val samples = FloatArray(frameSize * 4) { i -> if (i >= frameSize && i < frameSize * 2) bad else 0.0f }
+
+            val detected = BpmDetector.detectBpm(samples, sampleRate)
+            val gridPhase = BpmDetector.detectBpmAndGridPhase(samples, sampleRate)
+
+            assertTrue(detected == 0f, "input=$bad: the bpm lane must fail closed to 0, got $detected")
+            assertEquals(BpmGridPhase(0f, 0L), gridPhase, "input=$bad: the phase-carrying lane must fail closed")
+        }
+    }
+
+    private fun clickTrack(sampleRate: Int, bpm: Double, offsetFrames: Long): FloatArray {
+        val intervalSeconds = 60.0 / bpm
+        val durationSeconds = 8.0
+        val totalSamples = (sampleRate * durationSeconds).toInt()
+        val clickLength = (sampleRate * 0.005).toInt() // 5 ms click
+
+        val samples = FloatArray(totalSamples)
+        var nextClickSample = offsetFrames.toInt()
+        while (nextClickSample < totalSamples) {
+            for (i in 0 until clickLength) {
+                val idx = nextClickSample + i
+                if (idx in samples.indices) samples[idx] = 1.0f
+            }
+            nextClickSample += (sampleRate * intervalSeconds).toInt()
+        }
+        return samples
     }
 }

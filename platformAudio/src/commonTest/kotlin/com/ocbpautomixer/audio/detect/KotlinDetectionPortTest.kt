@@ -3,6 +3,7 @@ package com.ocbpautomixer.audio.detect
 import com.ocbpautomixer.core.analysis.BeatGrid
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * Story 2.11 (Prep B), Task 1 delegation seam: pins that `KotlinDetectionPort.computeBeatGrid`
@@ -28,5 +29,43 @@ class KotlinDetectionPortTest {
     fun `computeBeatGrid inherits the fail-closed guard via the delegation`() {
         assertEquals(BeatGrid.fromBpm(bpm = 0f, sampleRate = 48_000), port.computeBeatGrid(0f, 48_000, 0L))
         assertEquals(BeatGrid.fromBpm(bpm = Float.NaN, sampleRate = 48_000), port.computeBeatGrid(Float.NaN, 48_000, 0L))
+    }
+
+    @Test
+    fun `detectBpmWithGridPhase measures the on-beat phase - Story 3_10 F1`() {
+        // A phase-offset click track must yield a non-zero startFrame via the phase-carrying port
+        // lane, and the port's BPM must match the plain lane's BPM (single detection behind both).
+        // Guard = two analysis frames: cell quantization plus the split-residue drift-tie of the
+        // comb (period 46.875 cells vs the integer 47 alignment) — see BpmDetectorTest for the
+        // same analysis.
+        val sampleRate = 48_000
+        val offsetFrames = 11_250L
+        val samples = clickTrack(sampleRate, 128.0, offsetFrames)
+        val withPhase = port.detectBpmWithGridPhase(samples, sampleRate)
+        assertEquals(port.detectBpm(samples, sampleRate), withPhase.bpm, "both port lanes report the same BPM")
+        assertTrue(withPhase.startFrame > 0L, "a phase-offset track must carry a measured grid phase, got ${withPhase.startFrame}")
+        val frameSize = (sampleRate * 0.01).toInt()
+        assertTrue(
+            withPhase.startFrame in (offsetFrames - 2 * frameSize)..(offsetFrames + 2 * frameSize),
+            "expected startFrame within two 10 ms analysis frames of the true onset ($offsetFrames), got ${withPhase.startFrame}",
+        )
+    }
+
+    private fun clickTrack(sampleRate: Int, bpm: Double, offsetFrames: Long): FloatArray {
+        val intervalSeconds = 60.0 / bpm
+        val durationSeconds = 8.0
+        val totalSamples = (sampleRate * durationSeconds).toInt()
+        val clickLength = (sampleRate * 0.005).toInt() // 5 ms click
+
+        val samples = FloatArray(totalSamples)
+        var nextClickSample = offsetFrames.toInt()
+        while (nextClickSample < totalSamples) {
+            for (i in 0 until clickLength) {
+                val idx = nextClickSample + i
+                if (idx in samples.indices) samples[idx] = 1.0f
+            }
+            nextClickSample += (sampleRate * intervalSeconds).toInt()
+        }
+        return samples
     }
 }

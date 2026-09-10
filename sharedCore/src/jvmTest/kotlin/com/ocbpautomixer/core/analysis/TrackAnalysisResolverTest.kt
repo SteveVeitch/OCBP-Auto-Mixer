@@ -626,7 +626,14 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
 
         assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
         assertEquals(160f, resolution.result.bpm, "re-corrected from the persisted rawBpm=160, not re-derived from the stale bpm=80")
-        assertEquals(BeatGrid.fromBpm(160f, 48_000), resolution.result.beatGrid)
+        // Story 3.10 F2: the sentinel 999-phase grid is now PRESERVED and rescaled to the corrected
+        // interval, not dropped to sample 0 — round(999 * 18000/999) = 18000 (the sentinel's
+        // absurd interval ratio makes the "recomputed, phase preserved" unambiguously visible).
+        assertEquals(
+            BeatGrid.fromBpm(160f, 48_000, startFrame = 18_000L),
+            resolution.result.beatGrid,
+            "the range re-correction must rescale the grid phase, never reset it to 0",
+        )
         assertEquals(160f, analysisRepository.loadAnalysis(trackId)?.bpm, "the sidecar must hold the re-corrected value")
         assertEquals(1, tagWriter.writes.size, "the re-correction must also write back to the tag, matching the tag-hit/detect paths")
         assertEquals(160f, tagWriter.writes.first().second)
@@ -663,6 +670,45 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
         assertEquals(156f, resolution.result.bpm)
         assertTrue(tagWriter.writes.isEmpty(), "an unchanged range must not trigger a redundant tag write")
+    }
+
+    @Test
+    fun `Story 3_10 F2 - a range re-correction rescales the cached grid's measured phase, never re-anchors to sample 0`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // Row corrected under RANGE_0_100 (raw 160 -> halved to 80); its grid carries the REAL
+        // measured phase collected at detection time — 45000 frames in at 80 BPM (interval 36000).
+        analysisRepository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                AnalysisResult.CURRENT_VERSION,
+                bpm = 80f,
+                musicalKey = "8A",
+                beatGrid = BeatGrid(startFrame = 45_000L, intervalFrames = 36_000L),
+                rawBpm = 160f,
+            ),
+        )
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(999f, "1A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+            // The user switched to RANGE_100_200: 160 -> interval 18000 (halved), so the phase
+            // must halve too: 45000 * 18000/36000 = 22500 — the same musical offset, new grid.
+            analysisRangeProvider = { AnalysisRange.RANGE_100_200 },
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        assertEquals(160f, resolution.result.bpm)
+        assertEquals(
+            BeatGrid.fromBpm(160f, 48_000, startFrame = 22_500L),
+            resolution.result.beatGrid,
+            "the measured phase must survive the range switch, rescaled to the corrected interval",
+        )
     }
 
     @Test

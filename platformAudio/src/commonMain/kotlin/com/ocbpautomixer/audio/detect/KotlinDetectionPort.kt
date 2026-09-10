@@ -1,6 +1,7 @@
 package com.ocbpautomixer.audio.detect
 
 import com.ocbpautomixer.core.analysis.BeatGrid
+import com.ocbpautomixer.core.analysis.BpmGridPhase
 import com.ocbpautomixer.core.analysis.DetectionPort
 
 /**
@@ -15,6 +16,12 @@ class KotlinDetectionPort : DetectionPort {
     // forbids redeclaring them; BpmDetector supplies its own defaults).
     override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float =
         BpmDetector.detectBpm(samples, sampleRate, minBpm, maxBpm)
+
+    // Story 3.10 F1: THE single detector lane now also measures the on-beat grid phase; Analyzer
+    // consumes THIS method (never detectBpm again), so the measured startFrame reaches
+    // computeBeatGrid exactly once — no second, ad-hoc detection pipeline.
+    override fun detectBpmWithGridPhase(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): BpmGridPhase =
+        BpmDetector.detectBpmAndGridPhase(samples, sampleRate, minBpm, maxBpm)
 
     override fun detectKey(samples: FloatArray, sampleRate: Int): String? =
         KeyDetector.detectKey(samples, sampleRate)

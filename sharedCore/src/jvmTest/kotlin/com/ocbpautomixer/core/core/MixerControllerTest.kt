@@ -2001,6 +2001,140 @@ class MixerControllerTest {
         assertEquals(GainRamp(0L, 2_880_000L, 0f, 1f), envelopes.getValue(DeckId.DECK_1))
     }
 
+    @Test
+    fun `Story 3_10 F3 - a phase-anchored candidate arms a pre-rolled fade-in and starts early, silent through the pre-roll`() {
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        // The committed candidate's measured grid phase sits half a beat into the track
+        // (11_250 frames = 22_500/2 @128 BPM/48 kHz): the music grooves THERE, so the deck must
+        // start 11_250 frames BEFORE the mix boundary to be bar-aligned exactly at it.
+        val preRollFrames = 11_250L
+        val candidateId = insertTrack(fx.database, "file:///c.wav")
+        saveAnalysisRow(fx, candidateId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000, startFrame = preRollFrames))
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        waitUntil(timeoutMs = 8_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true &&
+                fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == candidateId
+        }
+
+        // Same committed boundary + 16-bar window as the Story 3.9 fixture math; the OUTGOING ramp
+        // is untouched, and the INCOMING fade-in is shifted by the pre-roll so it spans
+        // [preRoll, preRoll + window) in the incoming deck's OWN audible space — the deck is
+        // silent below 11_250 (GainRamp holds startGain 0 before its startFrame, AC-4).
+        assertEquals(GainRamp(3_510_000L, 4_950_000L, 1f, 0f), fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1))
+        assertEquals(
+            GainRamp(preRollFrames, 1_440_000L + preRollFrames, 0f, 1f),
+            fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_2),
+        )
+
+        // The start gate is moved EARLY by exactly the pre-roll: crossing 3_510_000 - 11_250
+        // starts the held deck (still silent under the shifted ramp's pre-roll region) so it is
+        // bar-aligned at the real boundary, not started there (which would land half a beat late).
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 3_510_000L - preRollFrames + 1L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+        assertEquals(
+            DeckTransportState.PLAYING,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState,
+"crossing the early start gate plays the phase-rolled candidate",
+        )
+    }
+
+    @Test
+    fun `Story 3_10 F3 - skip during the pre-roll stays clean`() {
+        // AC-5: a skip between arming and the held deck's start must cancel exactly today's way —
+        // envelopes revoked, the not-yet-started held deck never orphaned playing, and a fresh
+        // re-pick from the playing deck. Modeled on `onSkip clears the freed deck before re-picking`
+        // but with a measured-phase candidate whose START GATE sits ahead of the current position.
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val preRollFrames = 11_250L
+        val candidateId = insertTrack(fx.database, "file:///c.wav")
+        saveAnalysisRow(fx, candidateId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000, startFrame = preRollFrames))
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+        waitUntil(timeoutMs = 8_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true &&
+                fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == candidateId
+        }
+
+        // Stay BELOW the early start gate (3_510_000 - 11_250 = 3_498_750): the deck is held stopped.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 3_510_000L - preRollFrames - 50L)
+        fx.controller.onSkip()
+
+        // Envelopes revoked (interruptArmedTransition), the not-yet-started held deck cleared to STOPPED.
+        waitUntil(timeoutMs = 4_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isEmpty() == true
+        }
+        waitUntil(timeoutMs = 4_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.STOPPED
+        }
+        // A fresh cycle fires from the playing deck; the sole candidate was skipped, so exhaustion surfaces.
+        waitUntil(timeoutMs = 8_000) {
+            val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+            deck2.statusMessage == Command.POOL_EXHAUSTED_MESSAGE || deck2.nowPlayingTrackId != null
+        }
+    }
+
+    @Test
+    fun `Story 3_10 F3 - the pre-roll scales by the locked tempo into audible space - code review D2`() {
+        // Decision D2 (2026-09-10): the measured grid anchor is SOURCE frames; audible frames =
+        // source/lockedTempo. A committed 118 BPM under a 128 BPM deck locks at 128/118 ≈ 1.0847
+        // raw, coerced by the reducer to TEMPO_MAX 1.08 — so the 11_250-frame source anchor becomes
+        // round(11_250 / 1.08) = 10_417 audible frames of pre-roll, never the unscaled 11_250.
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val sourceAnchorFrames = 11_250L
+        val candidateId = insertTrack(fx.database, "file:///c.wav")
+        saveAnalysisRow(fx, candidateId, bpm = 118f, key = "8A", grid = BeatGrid.fromBpm(118f, 48_000, startFrame = sourceAnchorFrames))
+        val preRollFrames = 10_417L // round(11_250 / 1.08)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        waitUntil(timeoutMs = 8_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true &&
+                fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == candidateId
+        }
+        assertEquals(1.08f, fx.controller.state.value.decks.getValue(DeckId.DECK_2).tempo, "the freed deck locks the coerced tempo")
+
+        // Same committed boundary + 16-bar window as the Story 3.9 fixture math (the PLAYING deck's
+        // grid/tempo are unchanged, so the outgoing ramp is byte-identical); only the INCOMING
+        // fade-in shifts by the tempo-scaled pre-roll.
+        assertEquals(GainRamp(3_510_000L, 4_950_000L, 1f, 0f), fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1))
+        assertEquals(
+            GainRamp(preRollFrames, 1_440_000L + preRollFrames, 0f, 1f),
+            fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_2),
+        )
+
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 3_510_000L - preRollFrames + 1L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+        assertEquals(
+            DeckTransportState.PLAYING,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState,
+"crossing the tempo-scaled early start gate plays the phase-rolled candidate",
+        )
+    }
+
     // --- Story 3.5: Continuous auto-DJ loop ---
 
     @Test

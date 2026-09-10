@@ -128,6 +128,38 @@ class BarPhaseMathTest {
     }
 
     @Test
+    fun `nextBarBoundaries scale the grid anchor into audible space at non-unit tempo - code review D2`() {
+        // 96_000 / 2 = 48_000 audible anchor; 20_000 / 2 = 10_000 beat interval (bar 40_000).
+        val grid = BeatGrid(startFrame = 96_000L, intervalFrames = 20_000L)
+        val boundaries = BarPhaseMath.nextBarBoundaries(grid, tempo = 2f, fromFrameInclusive = 0L, count = 3)
+        assertEquals(listOf(48_000L, 88_000L, 128_000L), boundaries)
+    }
+
+    @Test
+    fun `barPhase uses the tempo-scaled anchor as the bar start - code review D2`() {
+        val grid = BeatGrid(startFrame = 96_000L, intervalFrames = 20_000L)
+        assertEquals(0f, BarPhaseMath.barPhase(grid, tempo = 2f, frame = 48_000L), "scaled anchor starts a bar at phase 0")
+        assertEquals(0.25f, BarPhaseMath.barPhase(grid, tempo = 2f, frame = 58_000L), "quarter bar after the scaled anchor")
+        assertNull(BarPhaseMath.barPhase(grid, tempo = 2f, frame = 47_999L), "before the scaled anchor there is no phase")
+    }
+
+    @Test
+    fun `nextBarBoundaries keep the anchor unscaled and exact at identity tempo and startFrame zero - code review D2`() {
+        // Identity: round(96_000 / 1) is exactly 96_000 — no drift for the unit-tempo default.
+        val grid = BeatGrid(startFrame = 96_000L, intervalFrames = 20_000L)
+        assertEquals(
+            listOf(96_000L, 176_000L, 256_000L),
+            BarPhaseMath.nextBarBoundaries(grid, tempo = 1f, fromFrameInclusive = 96_000L, count = 3),
+        )
+        // A sample-head grid (startFrame 0) has nothing to scale — stays 0 at any tempo.
+        val zeroAnchor = BeatGrid(startFrame = 0L, intervalFrames = 20_000L)
+        assertEquals(
+            listOf(0L, 40_000L, 80_000L),
+            BarPhaseMath.nextBarBoundaries(zeroAnchor, tempo = 2f, fromFrameInclusive = 0L, count = 3),
+        )
+    }
+
+    @Test
     fun `a degenerate tiny positive tempo fails closed instead of overflowing the bar multiplication`() {
         val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
         // 1000 / 1e-30f saturates the division toward Long.MAX_VALUE; barFrames = interval * 4

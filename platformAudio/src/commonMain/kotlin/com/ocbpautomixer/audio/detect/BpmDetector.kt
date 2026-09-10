@@ -1,6 +1,8 @@
 package com.ocbpautomixer.audio.detect
 
+import com.ocbpautomixer.core.analysis.BpmGridPhase
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sqrt
 
@@ -52,12 +54,29 @@ object BpmDetector {
      */
     private const val OCTAVE_PREFER_THRESHOLD = 0.5
 
-    fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double = MIN_BPM, maxBpm: Double = MAX_BPM): Float {
-        if (samples.isEmpty() || sampleRate <= 0) return 0f
+    fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double = MIN_BPM, maxBpm: Double = MAX_BPM): Float =
+        detectBpmAndGridPhase(samples, sampleRate, minBpm, maxBpm).bpm
+
+    /**
+     * F4 + F1 (Story 3.10): as [detectBpm], but also returns the measured phase of the winning
+     * periodicity — the on-beat grid anchor — as [BpmGridPhase.startFrame] in [sampleRate]'s frame
+     * space (the same space the grid's interval lives in). Returns `BpmGridPhase(0f, 0L)` in every
+     * fail-closed case where [detectBpm] returns 0f.
+     *
+     * F4: the winning lag is refined parabolically between its neighbors so the reported BPM is a
+     * fractional-period exact value, never an integer-10 ms quantization of it (fixes the drift
+     * C2: the old integer lag made 174 BPM read as 176.5 and skewed boundary spacing).
+     *
+     * F1: the comb-aligned phase is the argmax over `p in [0, winnerLag)` of the total onset
+     * strength of the cells `f ≡ p (mod winnerLag)` — the analysis-frame offset that best
+     * explains the periodic onsets. `startFrame = phase * frameSize` (one 10 ms cell).
+     */
+    fun detectBpmAndGridPhase(samples: FloatArray, sampleRate: Int, minBpm: Double = MIN_BPM, maxBpm: Double = MAX_BPM): BpmGridPhase {
+        if (samples.isEmpty() || sampleRate <= 0) return BpmGridPhase(0f, 0L)
 
         val frameSize = (sampleRate * FRAME_SECONDS).toInt().coerceAtLeast(1)
         val frameCount = samples.size / frameSize
-        if (frameCount < 2) return 0f
+        if (frameCount < 2) return BpmGridPhase(0f, 0L)
 
         // Spectral flux onset detection: more robust than RMS energy for complex music
         // because it emphasizes broadband energy changes (note onsets) while being
@@ -65,17 +84,27 @@ object BpmDetector {
         // can create spurious periodicities in the RMS-based onset envelope.
         val onset = computeSpectralFlux(samples, frameSize, frameCount)
 
+        // Code review 2026-09-10 (patch): a non-finite onset (e.g. Float.POSITIVE_INFINITY input
+        // saturates the flux difference) would otherwise flow into the lag scores, where the F4
+        // parabolic denominator and the octave ratio turn NaN and a NaN period slips past the
+        // `periodSeconds <= 0.0` gate (NaN comparisons are false) into the returned bpm — violating
+        // the KDoc "bpm <= 0f means no estimate" contract. Fail closed BEFORE the arithmetic.
+        if (onset.any { !it.isFinite() }) return BpmGridPhase(0f, 0L)
+
         // A genuinely silent/flat input (e.g. a track's lead-in) has zero onset strength
         // everywhere - every lag would tie at score 0.0 and the loop below would arbitrarily
         // "detect" whichever lag happens to be tried first. Report no detection instead
         // (review, code review 2026-08-15).
-        if (onset.all { it == 0.0 }) return 0f
+        if (onset.all { it == 0.0 }) return BpmGridPhase(0f, 0L)
 
         val framesPerSecond = 1.0 / FRAME_SECONDS
         val minLagFrames = (framesPerSecond * 60.0 / maxBpm).toInt().coerceAtLeast(1)
         val maxLagFrames = (framesPerSecond * 60.0 / minBpm).toInt().coerceAtMost(frameCount - 1)
-        if (maxLagFrames <= minLagFrames) return 0f
+        if (maxLagFrames <= minLagFrames) return BpmGridPhase(0f, 0L)
 
+        // Keep EVERY normalized lag score (index = lag): the F4 refinement needs its neighbors and
+        // the octave step reuses the half-lag score — ONE search pass, no second ad-hoc loop.
+        val scores = DoubleArray(maxLagFrames + 1)
         var bestLag = minLagFrames
         var bestScore = Double.NEGATIVE_INFINITY
         for (lag in minLagFrames..maxLagFrames) {
@@ -89,24 +118,12 @@ object BpmDetector {
             // structurally biases the score toward short lags/higher BPMs (a tempo-doubling
             // risk) independent of the signal's actual periodicity strength.
             val normalizedScore = if (termCount > 0) score / termCount else 0.0
+            scores[lag] = normalizedScore
             if (normalizedScore > bestScore) {
                 bestScore = normalizedScore
                 bestLag = lag
             }
         }
-
-        val periodSeconds = bestLag * FRAME_SECONDS
-        if (periodSeconds <= 0.0) return 0f
-        // Code review 2026-09-02 (Edge Case Hunter + Acceptance Auditor): `minLagFrames`/
-        // `maxLagFrames` bound the *search window*, but integer-lag quantization means the BPM
-        // implied by a boundary lag can land a hair outside [minBpm, maxBpm] (e.g. for the app's own
-        // default 80-180 band, minLagFrames = floor(6000/180) = 33, whose implied BPM is 6000/33 =
-        // 181.818 - just over the 180 ceiling). Without this clamp, AC-3's "mathematically guaranteed
-        // to fall within [minBpm, maxBpm]" was not actually true, and a downstream caller applying a
-        // half/double correction loop to that raw 181.8 would incorrectly halve a legitimate
-        // near-ceiling tempo to ~90.9. Clamping here - once, at the source - makes the guarantee
-        // genuinely hold for every caller, not just tolerated downstream.
-        var bpm = (60.0 / periodSeconds).toFloat().coerceIn(minBpm.toFloat(), maxBpm.toFloat())
 
         // Octave correction: check whether 2× the detected BPM (half the lag) has a
         // *significant* autocorrelation score (>= OCTAVE_PREFER_THRESHOLD of the best),
@@ -116,24 +133,61 @@ object BpmDetector {
         // of the lag-69 (87 BPM) score (integer-lag quantization makes the double-lag
         // alignment perfect while the true lag misaligns by half a frame), so we correct
         // upward. Only checked when the half-lag is within the search window so we never
-        // fabricate a score from an unexamined lag.
+        // fabricate a score from an unexamined lag. Decision logic UNCHANGED (Story 3.10
+        // keeps it on the raw integer scores); it now reads the half-lag score from the
+        // search array instead of recomputing it (the main loop normalized this exact lag).
+        var winner = bestLag
         val halfLag = bestLag / 2
-        if (halfLag >= minLagFrames) {
-            var halfScore = 0.0
-            val halfTermCount = frameCount - halfLag
-            for (f in 0 until halfTermCount) {
-                halfScore += onset[f] * onset[f + halfLag]
-            }
-            val normalizedHalfScore = if (halfTermCount > 0) halfScore / halfTermCount else 0.0
-            if (normalizedHalfScore >= OCTAVE_PREFER_THRESHOLD * bestScore) {
-                val halfPeriodSeconds = halfLag * FRAME_SECONDS
-                if (halfPeriodSeconds > 0.0) {
-                    bpm = (60.0 / halfPeriodSeconds).toFloat().coerceIn(minBpm.toFloat(), maxBpm.toFloat())
-                }
+        if (halfLag >= minLagFrames && scores[halfLag] >= OCTAVE_PREFER_THRESHOLD * bestScore) winner = halfLag
+
+        // F4: parabolic refinement around the WINNER (the tempo actually reported, after the
+        // octave decision). Both neighbors must exist and the denominator must be non-degenerate;
+        // the correction is clamped to ±0.5 of the peak so it can never leave the winning region.
+        val delta = when {
+            winner <= minLagFrames || winner >= maxLagFrames -> 0.0
+            else -> {
+                val denom = scores[winner - 1] - 2.0 * scores[winner] + scores[winner + 1]
+                if (abs(denom) < 1e-12) 0.0
+                else (0.5 * (scores[winner - 1] - scores[winner + 1]) / denom).coerceIn(-0.5, 0.5)
             }
         }
+        val refinedLag = winner + delta
+        val periodSeconds = refinedLag * FRAME_SECONDS
+        // NaN-tightened fail-closed gate: `periodSeconds <= 0.0` alone lets a NaN slip (NaN < any
+        // comparison), and the F4 clamp below is NaN-transparent — so `bpm` must never be NaN.
+        if (!(periodSeconds > 0.0)) return BpmGridPhase(0f, 0L)
+        // Code review 2026-09-02 (Edge Case Hunter + Acceptance Auditor): `minLagFrames`/
+        // `maxLagFrames` bound the *search window*, but integer-lag quantization means the BPM
+        // implied by a boundary lag can land a hair outside [minBpm, maxBpm] (e.g. for the app's own
+        // default 80-180 band, minLagFrames = floor(6000/180) = 33, whose implied BPM is 6000/33 =
+        // 181.818 - just over the 180 ceiling). Without this clamp, AC-3's "mathematically guaranteed
+        // to fall within [minBpm, maxBpm]" was not actually true, and a downstream caller applying a
+        // half/double correction loop to that raw 181.8 would incorrectly halve a legitimate
+        // near-ceiling tempo to ~90.9. Clamping here - once, at the source - makes the guarantee
+        // genuinely hold for every caller. Story 3.10: the clamp applies AFTER the F4 refinement.
+        val bpm = (60.0 / periodSeconds).toFloat().coerceIn(minBpm.toFloat(), maxBpm.toFloat())
 
-        return bpm
+        // F1: comb-align the phase at the WINNER's period (the tempo actually reported, after the
+        // octave decision) — never the pre-decision bestLag alone. p in [0, winner), summing the
+        // onset cells that sit on each phase class. Every cell belongs to exactly one phase class,
+        // and onset has at least one non-zero cell (guaranteed above), so the argmax is
+        // well-defined. This is THE measured grid anchor the downstream beat grid persists.
+        var bestPhase = 0
+        var bestPhaseSum = Double.NEGATIVE_INFINITY
+        for (p in 0 until winner) {
+            var sum = 0.0
+            var f = p
+            while (f < frameCount) {
+                sum += onset[f]
+                f += winner
+            }
+            if (sum > bestPhaseSum) {
+                bestPhaseSum = sum
+                bestPhase = p
+            }
+        }
+        val startFrame = bestPhase.toLong() * frameSize
+        return BpmGridPhase(bpm = bpm, startFrame = startFrame)
     }
 
     /**

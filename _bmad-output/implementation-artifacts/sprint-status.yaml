@@ -1,5 +1,5 @@
 # generated: 2026-08-13
-# last_updated: 2026-08-30
+# last_updated: 2026-09-10
 # project: OCBP Auto Mixer
 # project_key: NOKEY
 # tracking_system: file-system
@@ -137,7 +137,7 @@ development_status:
   # untouched). Human visual pass deferred to the batch parity spot-check.
   2-25-sync-bpm-numeral-size-parity: done
 
-  epic-3: in-progress
+  epic-3: completed
   3-1-harmonic-bpm-picker: done
   3-2-beat-grid-bar-phase-scheduling: done
   3-3-mixplan-commit-gating-survival: done
@@ -163,6 +163,11 @@ development_status:
   # replacing 4/8/16 default 8) - resolves the PRD's own flagged-open "mix-window fine-tuning"
   # item now that a real session has run.
   3-9-mix-window-bar-range-widened: done
+  # Sprint Change Proposal 2026-09-09 (sprint-change-proposal-2026-09-09-phase-alignment.md):
+  # beat-grid phase measurement (F1/F2/F4) + incoming-deck phase-roll (F3) — the C1/C2/C3
+  # sample-head-metronome alignment defects. Filed backlog; the proposal pins scope and the
+  # carry-over exclusions.
+  3-10-grid-phase-measurement-and-phase-roll: done
   epic-3-retrospective: optional
 
   epic-4: in-progress

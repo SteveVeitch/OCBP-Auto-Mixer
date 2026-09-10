@@ -1,6 +1,13 @@
 package com.ocbpautomixer.core.analysis
 
 /**
+ * A detected BPM plus the measured phase of its beat grid, in [sampleRate]'s frame space
+ * (Story 3.10 F1): [startFrame] is the on-beat grid anchor that `computeBeatGrid`/`BeatGrid`
+ * persistence carries. A `bpm <= 0f` means no reliable estimate (startFrame is then 0).
+ */
+data class BpmGridPhase(val bpm: Float, val startFrame: Long)
+
+/**
  * Pure port (AD-18 dependency-inversion pattern, established Story 2.1 for
  * `AudioEnginePort`): sharedCore defines the shape, `platformAudio`'s `detect/`
  * package implements the concrete detection kernels. No platform types appear
@@ -16,6 +23,19 @@ interface DetectionPort {
      * not merely post-filtered).
      */
     fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double = 60.0, maxBpm: Double = 200.0): Float
+
+    /**
+     * Story 3.10 F1 (FR-1.4/AD-9 groundwork): as [detectBpm], plus the measured on-beat grid phase.
+     * DEFAULT = BPM via [detectBpm] with an unmeasured phase (startFrame 0) — implementations and
+     * test fakes that do not override it keep today's exact behavior; the phase measurement is an
+     * OPT-IN refinement (only the concrete detector implements it for MVP).
+     */
+    fun detectBpmWithGridPhase(
+        samples: FloatArray,
+        sampleRate: Int,
+        minBpm: Double = 60.0,
+        maxBpm: Double = 200.0,
+    ): BpmGridPhase = BpmGridPhase(bpm = detectBpm(samples, sampleRate, minBpm, maxBpm), startFrame = 0L)
 
     /** Camelot-notation musical key (e.g. `"8A"`), or null if no reliable estimate could be made. */
     fun detectKey(samples: FloatArray, sampleRate: Int): String?

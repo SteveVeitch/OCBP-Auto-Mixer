@@ -551,14 +551,14 @@ class DesktopAudioEngineTest {
     }
 
     @Test
-    fun `an envelope holds its endGain after the ramp end and is identity before the start`() {
+    fun `an envelope holds its endGain after the ramp end and its startGain before the start`() {
         val engine = DesktopAudioEngine()
         engine.useDecodedTrackSource(DeckId.DECK_1)
         pushStereo(engine, DeckId.DECK_1, 0.4f, 0.4f, 0.4f, 0.4f, 0.4f, 0.4f)
         // Fade OUT over [1..3): gain holds startGain at startFrame, falls linearly to endGain
         // just before endFrame, and holds endGain from endFrame onward:
-        // pos<1 -> identity (no attenuation), pos1 -> 1f, pos2 -> 0.5f, pos>=3 -> 0f held.
-        // pos1 -> 1f (t=0), pos2 -> 0.5f (t=0.5), pos>=3 -> 0f held.
+        // pos<1 -> startGain (= identity for a fade-out, Story 3.10), pos1 -> 1f,
+        // pos2 -> 0.5f, pos>=3 -> 0f held.
         engine.publish(
             RenderSnapshot(envelopes = mapOf(DeckId.DECK_1 to GainRamp(startFrame = 1L, endFrame = 3L, startGain = 1f, endGain = 0f))),
         )
@@ -568,13 +568,42 @@ class DesktopAudioEngineTest {
         assertEquals(
             listOf(0.4f, 0.4f, 0.4f * 1f, 0.4f * 1f, 0.4f * 0.5f, 0.4f * 0.5f),
             out.toList(),
-            "before start: identity (both channels of frame 0); ramp start: full gain; mid-ramp: linear",
+            "before start: hold startGain (= identity); ramp start: full gain; mid-ramp: linear",
         )
         assertTrue(engine.mixDeckChunk(out, 3))
         assertEquals(
             listOf(0f, 0f, 0f, 0f, 0f, 0f),
             out.toList(),
             "past the end: HOLD endGain - the outgoing deck stays silent until stopped",
+        )
+    }
+
+    @Test
+    fun `a phase-rolled fade-in is silent through its pre-roll - Story 3_10 AC-4`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        // Fade-IN ramp shifted to start at frame 3 (incoming deck started a preRoll of 3 frames
+        // before the boundary): positions 0-2 must be SILENT (hold startGain 0), not identity.
+        // Push 6 full frames (12 samples) so frames 3-5 actually have source PCM to evaluate.
+        pushStereo(engine, DeckId.DECK_1, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f)
+        engine.publish(
+            RenderSnapshot(envelopes = mapOf(DeckId.DECK_1 to GainRamp(startFrame = 3L, endFrame = 7L, startGain = 0f, endGain = 1f))),
+        )
+
+        val out = FloatArray(6)
+        assertTrue(engine.mixDeckChunk(out, 3))
+        assertEquals(
+            listOf(0f, 0f, 0f, 0f, 0f, 0f),
+            out.toList(),
+            "pre-roll positions 0..2 hold startGain 0 (the ramp's startFrame is 3)",
+        )
+        // Second chunk mixes the NEXT three frames (positions 3,4,5): gain 0 at the ramp head,
+        // then 0.25, then 0.5 — 0.5 (stereo) * gain per frame.
+        assertTrue(engine.mixDeckChunk(out, 3))
+        assertEquals(
+            listOf(0f, 0f, 0.5f * 0.25f, 0.5f * 0.25f, 0.5f * 0.5f, 0.5f * 0.5f),
+            out.toList(),
+            "positions 3..5 ramp linearly from the head toward parity across the window",
         )
     }
 

@@ -1,5 +1,14 @@
 # Deferred Work
 
+## Deferred from: code review of 3-10-grid-phase-measurement-and-phase-roll (2026-09-10)
+
+- Skip/stop/force during the silent pre-roll (after `startHeldDeck`): `interruptArmedTransition` revokes envelopes (→ identity) before `completeStopDeckCore` stops the deck, so a brief full-gain pop of the intro is possible. F3 widens an existing interrupt-order pattern (mid-transition skip already had the same revoke-then-stop shape); short + user-triggered. (MixerController.kt:993-1001, 1502-1507)
+- `setDeckEnvelope` lacks the `isfinite` NaN guard the other commit setters have; std::clamp is NaN-transparent so NaN could reach the audio buffer. Pre-existing parity inconsistency, not introduced by this diff. (OboeEngine.cpp:328-329)
+- F4-clamp corner: refined BPM clamped to maxBpm makes the grid interval diverge from the F1 anchor's integer-lag lattice (160 vs 15840-frame example) → up to ~200 ms beat drift over 16 bars for range-edge tracks. (BpmDetector.kt:147-166)
+- `shiftedBy` Long-overflow on a hostile persisted `grid.startFrame` throws uncaught inside `armCommittedTransition` (unwrapped by runCatching) — corrupt-DB-only; the Story 1.5 hostile-persistence hardening theme. (GainRamp.kt:59-60)
+- `OboeEngine::envelopeGainAt` below-startFrame mirror is unverified — neither `:sharedCore:jvmTest` nor `:platformAudio:desktopTest` builds `androidMain/cpp`; the Change Log admits no OboeEngine compile run. NFR-1 parity to be checked in a future Android-instrumented session. (OboeEngine.cpp:445)
+- AC-5 names skip/stop/force during the pre-roll; only skip has a test. Stop/force ride the same interrupt path — optional extra coverage, kept out of the story's Task 6.7 scope. (MixerControllerTest.kt:2052)
+
 ## Deferred from: code review of 1-1-app-skeleton-boots-on-both-targets (2026-08-14)
 
 - JVM target name asymmetry: `jvm("desktop")` in composeApp/platformAudio vs default `jvm()` in sharedCore — legal today; verify variant resolution when Epic 2 wires `project(":sharedCore")` from `desktopMain`.

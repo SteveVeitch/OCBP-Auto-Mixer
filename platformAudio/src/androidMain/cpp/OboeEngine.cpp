@@ -442,9 +442,9 @@ int32_t OboeEngine::stretchDeck(int32_t deckIndex, float *target, int32_t frames
 }
 
 float OboeEngine::envelopeGainAt(int64_t position, int64_t startFrame, int64_t endFrame, float startGain, float endGain) {
-    if (position < startFrame) return 1.0f;     // before the ramp: identity (desktop GainRamp parity)
-    if (position >= endFrame) return endGain;   // hold endGain - outgoing stays silent until stopped
-    if (endFrame <= startFrame) return endGain; // degenerate span guard (commit side validates too)
+    if (position < startFrame) return startGain;    // before the ramp: hold startGain (desktop GainRamp parity, Story 3.10)
+    if (position >= endFrame) return endGain;       // hold endGain - outgoing stays silent until stopped
+    if (endFrame <= startFrame) return endGain;     // degenerate span guard (commit side validates too)
     const double t = static_cast<double>(position - startFrame) / static_cast<double>(endFrame - startFrame);
     return startGain + (endGain - startGain) * static_cast<float>(t);
 }

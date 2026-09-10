@@ -207,16 +207,19 @@ class TransitionPlannerTest {
     }
 
     @Test
-    fun `gainAt interpolates linearly holds after the end and is identity before the start`() {
+    fun `gainAt interpolates linearly holds after the end and holds startGain before the start`() {
+        // Story 3.10 AC-4: below startFrame a ramp now holds ITS OWN startGain — a fade-out
+        // (startGain = 1) is value-identical to the old identity behavior, while a phase-rolled
+        // fade-in (startGain = 0, startFrame = preRoll > 0) is silent through its pre-roll.
         val fadeIn = GainRamp(startFrame = 100L, endFrame = 300L, startGain = 0f, endGain = 1f)
-        assertEquals(1f, fadeIn.gainAt(99L), "before the ramp: untouched")
+        assertEquals(0f, fadeIn.gainAt(99L), "before the ramp: hold startGain (silent pre-roll for a fade-in)")
         assertEquals(0f, fadeIn.gainAt(100L), "ramp head")
         assertEquals(0.5f, fadeIn.gainAt(200L), "midpoint")
         assertEquals(1f, fadeIn.gainAt(300L), "ramp tail")
         assertEquals(1f, fadeIn.gainAt(999L), "after the end: HOLD endGain")
 
         val fadeOut = GainRamp(startFrame = 100L, endFrame = 300L, startGain = 1f, endGain = 0f)
-        assertEquals(1f, fadeOut.gainAt(99L))
+        assertEquals(1f, fadeOut.gainAt(99L), "fade-out: startGain is identity, unchanged")
         assertEquals(0.25f, fadeOut.gainAt(250L))
         assertEquals(0f, fadeOut.gainAt(300L))
         assertEquals(0f, fadeOut.gainAt(999L), "an outgoing deck stays silent until stopped")

@@ -72,6 +72,25 @@ class TrackAnalysisResolver(
     }
 
     /**
+     * Story 3.10 F2: a grid regenerated for a range-correction that CHANGED the BPM, preserving the
+     * measured phase. [BeatGrid.startFrame] marks the same musical point in its own frame space;
+     * when the beat interval changes that point scales by the interval ratio — it is NEVER reset to
+     * 0 (a reset is exactly the sample-head metronome error Story 3.10 C1 eliminates). Pure
+     * function, single-lane: the interval always comes from [BeatGrid.fromBpm] (the one AD-10 grid
+     * derivation), never an ad-hoc `60/bpm·sr`. When the prior grid has no measured phase
+     * (startFrame 0) or either interval is degenerate, the phase is kept as-is inside the freshly
+     * derived grid.
+     */
+    private fun rescaleGridPhase(prior: BeatGrid, newBpm: Float): BeatGrid {
+        val freshInterval = BeatGrid.fromBpm(newBpm, OUTPUT_SAMPLE_RATE).intervalFrames
+        val scaledStart = when {
+            prior.startFrame <= 0L || prior.intervalFrames <= 0L || freshInterval <= 0L -> prior.startFrame
+            else -> kotlin.math.round(prior.startFrame.toDouble() * freshInterval / prior.intervalFrames).toLong()
+        }
+        return BeatGrid.fromBpm(newBpm, OUTPUT_SAMPLE_RATE, scaledStart)
+    }
+
+    /**
      * Fast, synchronous path (AC-1/AC-4) — safe to call inline (no decode, no background thread
      * needed) since it never opens a decoder or runs detection: at most one tag read (a
      * local/cached-copy jaudiotagger read — the same cost the existing ingest-time tag read
@@ -101,7 +120,14 @@ class TrackAnalysisResolver(
             val rangeCorrected = if (rawBpm != null && rawBpm.isPlausibleBpm()) {
                 val corrected = rawBpm.correctedIntoRange(range)
                 if (corrected != cached.bpm) {
-                    cached.copy(bpm = corrected, beatGrid = BeatGrid.fromBpm(corrected, OUTPUT_SAMPLE_RATE))
+                    // Story 3.10 F2: the regenerated grid keeps the cached grid's measured phase
+                    // (rescaled to the corrected interval) — a tag- or detector-derived phase must
+                    // survive a Settings range switch, never re-anchor to the sample head.
+                    cached.copy(
+                        bpm = corrected,
+                        beatGrid = cached.beatGrid?.let { rescaleGridPhase(it, corrected) }
+                            ?: BeatGrid.fromBpm(corrected, OUTPUT_SAMPLE_RATE),
+                    )
                 } else {
                     cached
                 }
@@ -210,7 +236,10 @@ class TrackAnalysisResolver(
                 if (correctedBpm != bpm) {
                     raw.copy(
                         bpm = correctedBpm,
-                        beatGrid = BeatGrid.fromBpm(correctedBpm, OUTPUT_SAMPLE_RATE),
+                        // Story 3.10 F2: preserve the measured phase the analyzer just produced,
+                        // rescaled to the corrected interval — same rescue as the sidecar-hit path.
+                        beatGrid = raw.beatGrid?.let { rescaleGridPhase(it, correctedBpm) }
+                            ?: BeatGrid.fromBpm(correctedBpm, OUTPUT_SAMPLE_RATE),
                         // Story 2.23 code review (AC-8 decision resolution): record the ground-truth
                         // pre-correction detected value so a future range switch can recompute from
                         // here (see resolve()'s sidecar-hit branch).

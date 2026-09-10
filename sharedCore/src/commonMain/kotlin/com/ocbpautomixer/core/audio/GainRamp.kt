@@ -9,8 +9,11 @@ package com.ocbpautomixer.core.audio
  *
  * **Render-side evaluation semantics** ([gainAt] is the canonical formula; the desktop engine
  * calls it directly and the Android native engine mirrors it in C++):
- * - `frame < startFrame`: identity ([IDENTITY_GAIN]) — before its fade begins an engaged deck is
- *   untouched (the incoming deck has not sounded yet anyway).
+ * - `frame < startFrame`: HOLD [startGain] — Story 3.10 F3's phase-roll makes an incoming deck's
+ *   fade-in begin at `preRoll > 0` (the deck is started early so it is bar-aligned at the mix
+ *   boundary); before its ramp it must sit at its OWN start level, never at [IDENTITY_GAIN]
+ *   (startGain 0 = silent through the pre-roll). For the outgoing fade (startGain = identity)
+ *   this is value-identical to the pre-3.10 behavior.
  * - `startFrame <= frame < endFrame`: linear interpolation from [startGain] to [endGain].
  * - `frame >= endFrame`: HOLD [endGain] — an outgoing deck must stay silent after its fade until
  *   the controller stops and revokes the ramp; holding (not reverting) is what makes that true.
@@ -38,13 +41,23 @@ data class GainRamp(
 
     /** The canonical per-frame evaluation — see the class KDoc for the exact semantics. */
     fun gainAt(frame: Long): Float = when {
-        frame < startFrame -> IDENTITY_GAIN
+        frame < startFrame -> startGain
         frame >= endFrame -> endGain
         else -> {
             val t = (frame - startFrame).toDouble() / (endFrame - startFrame).toDouble()
             (startGain + t * (endGain - startGain)).toFloat()
         }
     }
+
+    /**
+     * Story 3.10 F3: a copy of this ramp shifted [offsetFrames] LATER in its own timeline (>= 0).
+     * Used for the phase-rolled incoming fade-in: its deck starts [offsetFrames] before the mix
+     * boundary, so its ramp spans `[offsetFrames, offsetFrames + window)` in incoming-frame space.
+     * Returns `this` for offset <= 0. Invariance-preserving: both frames move by the same amount,
+     * so `endFrame > startFrame` still holds for a valid input ramp.
+     */
+    fun shiftedBy(offsetFrames: Long): GainRamp =
+        if (offsetFrames <= 0L) this else GainRamp(startFrame + offsetFrames, endFrame + offsetFrames, startGain, endGain)
 
     companion object {
         /** Gain applied outside/before a ramp — "this deck's level is not being automated right now". */

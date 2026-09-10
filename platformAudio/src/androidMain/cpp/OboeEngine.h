@@ -123,9 +123,11 @@ public:
     // stretch gate - identity playback, processor untouched. Otherwise opens it; onAudioReady
     // applies setTempo lazily and routes ring reads through the processor.
     void setDeckTempo(int32_t deckIndex, float tempo);
-    // Commits one deck's linear gain ramp (desktop GainRamp parity: before startFrame = identity,
-    // past endFrame = hold endGain). Gains clamped to [0,1]; payload stored before the release-
-    // store gate so an active==true observer sees consistent values.
+    // Commits one deck's linear gain ramp (desktop GainRamp parity: before startFrame = hold
+    // startGain, past endFrame = hold endGain — Story 3.10: a phase-rolled incoming fade-in must
+    // sit at its own start gain (0, silent) through its pre-roll, never at identity). Gains clamped
+    // to [0,1]; payload stored before the release-store gate so an active==true observer sees
+    // consistent values.
     void setDeckEnvelope(int32_t deckIndex, int64_t startFrame, int64_t endFrame, float startGain, float endGain);
     // Revokes [deckIndex]'s envelope (identity gain again). Absent-map-entry revocation from
     // publish() lands here.
@@ -294,9 +296,9 @@ private:
     /** Story 3.4: routes one chunk through the deck's processor; returns OUTPUT frames written
      *  to [target] (<= maxFrames). A short receive is FIFO latency, not starvation. */
     int32_t stretchDeck(int32_t deckIndex, float *target, int32_t framesIn, int32_t maxFrames);
-    /** Story 3.4: desktop GainRamp.gainAt parity (identity before startFrame, linear between,
-     *  hold endGain past endFrame; degenerate span falls back to endGain). Static + pure so the
-     *  callback does pure index math only (AD-14). */
+    /** Story 3.4 / Story 3.10: desktop GainRamp.gainAt parity (hold startGain before startFrame,
+     *  linear between, hold endGain past endFrame; degenerate span falls back to endGain). Static +
+     *  pure so the callback does pure index math only (AD-14). */
     static float envelopeGainAt(int64_t position, int64_t startFrame, int64_t endFrame, float startGain, float endGain);
 };
 
