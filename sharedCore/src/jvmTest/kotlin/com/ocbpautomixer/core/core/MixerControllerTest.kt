@@ -277,6 +277,7 @@ class MixerControllerTest {
     private fun newTwoDeckController(
         totalFrames: Int = 5_000_000,
         tagExtractor: TagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+        automationResumeDelayMs: Long = 3_000L,
     ): TwoDeckFixture {
         val decodePort = FakeDecodePort(totalFrames = totalFrames)
         val deck1 = Deck(decodePort) { _, count -> count }
@@ -296,6 +297,7 @@ class MixerControllerTest {
             audioEnginePort = audioEnginePort,
             trackAnalysisResolver = resolver,
             analysisRepository = analysisRepository,
+            automationResumeDelayMs = automationResumeDelayMs,
         )
         return TwoDeckFixture(controller, audioEnginePort)
     }
@@ -1239,6 +1241,7 @@ class MixerControllerTest {
     private fun newMixCycleController(
         transitionPollIntervalMs: Long = 250L,
         transitionMaxStalledPolls: Int = 12,
+        automationResumeDelayMs: Long = 3_000L,
         tapTagExtractor: TagExtractor = tagAnalyzedExtractor(),
         /**
          * Story 3.5 Task 6: every pre-existing test built on this fixture drives `onTrackTap`
@@ -1300,6 +1303,7 @@ class MixerControllerTest {
             mixCycleEngine = engine,
             transitionPollIntervalMs = transitionPollIntervalMs,
             transitionMaxStalledPolls = transitionMaxStalledPolls,
+            automationResumeDelayMs = automationResumeDelayMs,
             autoDjBootstrapEnabled = autoDjBootstrapEnabled,
             libraryConfigStore = libraryConfigStore,
         )
@@ -2770,6 +2774,125 @@ class MixerControllerTest {
         waitUntil(timeoutMs = 8_000) {
             val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
             deck2.nowPlayingTrackId == forcedId && deck2.transportState == DeckTransportState.PLAYING
+        }
+    }
+
+    // --- Story 2.26: per-deck gain fader (sprint-change-proposal-2026-09-10-gain-fader.md) ---
+
+    @Test
+    fun `arming a transition engages the GAIN flag and mirrors both decks' envelopes`() {
+        // Story 2.26 arm-block wiring (Story 3.4's already-existing arm path, extended): the fader's
+        // readback and glow ride these state mirrors, so arming must engage them exactly like the
+        // render-side envelope commit.
+        val fx = newMixCycleController(transitionMaxStalledPolls = 1_000)
+        armOn(fx)
+        // The arm block publishes the RENDER envelopes first, then the STATE mirrors + GAIN flag
+        // dispatches - wait on the state condition, or a fast read of the render snapshot races
+        // the flag/mirror assertions below.
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).automationEngaged.getValue(ControlId.GAIN)
+        }
+        val deck1 = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
+        val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+        assertTrue(deck1.automationEngaged.getValue(ControlId.GAIN), "arming engages the playing deck's gain automation")
+        assertTrue(deck2.automationEngaged.getValue(ControlId.GAIN), "arming engages the held deck's gain automation")
+        assertEquals(GainRamp(startFrame = 3_510_000L, endFrame = 4_950_000L, startGain = 1f, endGain = 0f), deck1.gainEnvelope)
+        assertEquals(GainRamp(startFrame = 0L, endFrame = 1_440_000L, startGain = 0f, endGain = 1f), deck2.gainEnvelope)
+    }
+
+    @Test
+    fun `a user gain drag publishes a static hold ramp and drops the GAIN flag and mirror - the fader shows absolute deck volume`() {
+        // User wins (AD-4) applied to the gain node: the deck sounds at EXACTLY the dragged value
+        // (the render envelope IS the per-deck gain path, so a flat hold ramp replaces the
+        // automation ramp), the flag drops, and the envelope mirror clears so the readback shows
+        // the held value — not "automation engaged".
+        val fx = newMixCycleController(transitionMaxStalledPolls = 1_000)
+        armOn(fx)
+        // Same race guard as the arming test above: wait for the STATE flag, not the render
+        // snapshot, before the "precondition: armed" assert.
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.GAIN)
+        }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.onGainChanged(DeckId.DECK_1, 0.3f)
+
+        val deck1 = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertFloatEquals(0.3f, deck1.gain)
+        assertEquals(false, deck1.automationEngaged.getValue(ControlId.GAIN), "a user drag must drop the gain automation flag")
+        assertEquals(null, deck1.gainEnvelope, "a user hold is NOT automation - the envelope mirror must clear (the fader draws the held value)")
+        val hold = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1)
+        assertEquals(45_000L, hold.startFrame, "the hold anchors at the deck's audible frame")
+        assertEquals(48_000L * 3_600L, hold.endFrame - hold.startFrame, "the hold is a long static ramp - effectively forever for a drag")
+        assertFloatEquals(0.3f, hold.startGain)
+        assertFloatEquals(0.3f, hold.endGain)
+    }
+
+    @Test
+    fun `after 3s idle the gain fader hands back to identity when no automation envelope is live`() {
+        // The deck is under NO transition: the hand-back returns to 1f, the GAIN flag stays clear
+        // (nothing is automated), and - critically - the RENDER envelope is replaced with a
+        // to-identity ramp so the old static hold cannot keep pinning the deck to the held value.
+        val fx = newTwoDeckController(automationResumeDelayMs = 40L)
+
+        fx.controller.onGainChanged(DeckId.DECK_1, 0.4f)
+        assertFloatEquals(0.4f, fx.controller.state.value.decks.getValue(DeckId.DECK_1).gain)
+
+        waitUntil(timeoutMs = 2_000) {
+            kotlin.math.abs(1f - fx.controller.state.value.decks.getValue(DeckId.DECK_1).gain) < 0.0001f
+        }
+        val deck1 = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals(false, deck1.automationEngaged.getValue(ControlId.GAIN), "identity hand-back must not claim automation")
+        assertEquals(null, deck1.gainEnvelope)
+        val ramp = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1)
+        assertEquals(GainRamp(startFrame = 0L, endFrame = 48_000L, startGain = 0.4f, endGain = 1f), ramp, "the render envelope must follow the hand-back to identity (not hold the user value)")
+    }
+
+    @Test
+    fun `after 3s idle the gain fader re-anchors onto a live automation envelope and hands the render back past the resume window`() {
+        // The arrival-invariant (AD-4): the deck ramps from its held value onto the LIVE envelope,
+        // landing at exactly the envelope's value at the resume window's end frame - then the render
+        // envelope swaps back to the true automation ramp (both agree there by construction) so the
+        // ongoing fade continues instead of a stale ramp-end value pinning the deck.
+        val fx = newMixCycleController(
+            automationResumeDelayMs = 40L,
+            transitionPollIntervalMs = 250L,
+            transitionMaxStalledPolls = 1_000,
+        )
+        armOn(fx)
+        // Same race guard as the tests above: wait for the STATE flag so automationEnvelopes
+        // (written in the same arm-block sequence, just before the flag dispatch) is populated -
+        // the resume hand-back reads it.
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.GAIN)
+        }
+        // armed: DECK_1's TRUE envelope is the outgoing ramp, audible parked at 45_000 (armOn).
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.onGainChanged(DeckId.DECK_1, 0.3f)
+        assertFloatEquals(0.3f, fx.controller.state.value.decks.getValue(DeckId.DECK_1).gain)
+
+        // Hand-back: resume window [45_000, 93_000); the outgoing ramp holds 1f until 3_510_000, so
+        // the deck ramps back toward 1f (NOT the user's 0.3) - re-anchoring onto the mix schedule.
+        waitUntil(timeoutMs = 2_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.GAIN) &&
+                fx.controller.state.value.decks.getValue(DeckId.DECK_1).gainEnvelope != null
+        }
+        val afterResume = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertFloatEquals(1f, afterResume.gain)
+        assertEquals(GainRamp(startFrame = 3_510_000L, endFrame = 4_950_000L, startGain = 1f, endGain = 0f), afterResume.gainEnvelope)
+        assertEquals(
+            GainRamp(startFrame = 45_000L, endFrame = 93_000L, startGain = 0.3f, endGain = 1f),
+            fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1),
+            "while the glide lands the render runs the resume ramp",
+        )
+
+        // Cross the resume window's end frame: the render envelope must hand back to the TRUE
+        // automation ramp (the outgoing fade continues toward 0) - otherwise the ramp-end holds 1f.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 94_000L)
+        waitUntil(timeoutMs = 4_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.get(DeckId.DECK_1) ==
+                GainRamp(startFrame = 3_510_000L, endFrame = 4_950_000L, startGain = 1f, endGain = 0f)
         }
     }
 }

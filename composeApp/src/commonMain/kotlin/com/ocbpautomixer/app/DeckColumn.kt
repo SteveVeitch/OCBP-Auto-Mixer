@@ -51,6 +51,7 @@ import com.ocbpautomixer.core.core.ControlId
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.DeckState
 import com.ocbpautomixer.core.core.EqBand
+import com.ocbpautomixer.core.audio.GainRamp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -130,6 +131,7 @@ fun DeckColumn(
     onSelectTransportDeck: (() -> Unit)? = null,
     onLoad: () -> Unit,
     onEqChanged: (EqBand, Float) -> Unit,
+    onGainChanged: (Float) -> Unit,
     onTempoChanged: (Float) -> Unit,
     onSpeedBump: (Float) -> Unit,
     onJogNudge: (Float) -> Unit,
@@ -156,7 +158,22 @@ fun DeckColumn(
                 onSelect = onSelectTransportDeck,
             )
             NowPlaying(state = state)
-            EqFaderRow(deckLabel = deckLabel, state = state, onEqChanged = onEqChanged)
+            // Story 2.26 (gain fader, sprint-change-proposal-2026-09-10-gain-fader.md): the
+            // per-deck gain fader sits LEFT of the EQ cluster in the SAME row band, double-spaced
+            // (UiSpacing.S4 = 16dp = twice the EqFaderRow-internal S1 = 4dp gaps) so it reads as
+            // the AD-21 gain node, separate from the 3-band EQ, not a fourth band. The EQ trio
+            // recenters in the remaining width. Same full-size in both fold states (the deck
+            // column defines the folded layout too — no per-fold resizing precedent exists).
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(UiSpacing.S4, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GainFader(deckLabel = deckLabel, state = state, onGainChanged = onGainChanged)
+                Box(modifier = Modifier.weight(1f)) {
+                    EqFaderRow(deckLabel = deckLabel, state = state, onEqChanged = onEqChanged)
+                }
+            }
             TempoSlider(deckLabel = deckLabel, state = state, onTempoChanged = onTempoChanged)
             SpeedBumpRow(onSpeedBump = onSpeedBump)
             ProgressLine(state = state)
@@ -390,6 +407,39 @@ private fun EqFaderRow(deckLabel: String, state: DeckState, onEqChanged: (EqBand
             onValueChange = { onEqChanged(EqBand.TREBLE, it) },
             contentDescriptionLabel = "$deckLabel treble EQ",
         )
+    }
+}
+
+/**
+ * Story 2.26 (sprint-change-proposal-2026-09-10-gain-fader.md): the per-deck gain fader — a pure
+ * wrapper over the SAME [EqFader] shell/gesture/glow contract as the EQ bands (tap-to-set +
+ * relative drag, `>=48dp` touch target, `accent-active` automation glow, TalkBack with role and
+ * automation-engaged state — UX-DR7/UX-DR17/UX-DR23), reading the deck's automation envelope.
+ *
+ * The displayed value follows the "whoever is driving it, the surface agrees" rule (AD-3/FR-2.3):
+ * while automation drives (ControlId.GAIN engaged) it reads the LIVE envelope mirror —
+ * `gainEnvelope.gainAt(positionFrames)` (the same honest decode-ahead proxy the progress line
+ * uses; the decode-ahead ring runs measurably ahead of audible, so the knob leads the sounding
+ * level by up to that margin — documented in the proposal); once the user holds, the mirror is
+ * ignored and the held [DeckState.gain] value shows.
+ */
+@Composable
+private fun GainFader(deckLabel: String, state: DeckState, onGainChanged: (Float) -> Unit) {
+    EqFader(
+        value = gainReadback(state),
+        automationEngaged = state.automationEngaged.getValue(ControlId.GAIN),
+        onValueChange = onGainChanged,
+        contentDescriptionLabel = "$deckLabel gain",
+    )
+}
+
+/** Story 2.26: the pure value-readback rule the gain fader displays — unit-testable from `composeApp` desktopTest without a Compose harness. */
+internal fun gainReadback(state: DeckState): Float {
+    val engaged = state.automationEngaged.getValue(ControlId.GAIN)
+    return if (engaged) {
+        state.gainEnvelope?.gainAt(state.positionFrames)?.coerceIn(0f, 1f) ?: GainRamp.IDENTITY_GAIN
+    } else {
+        state.gain.coerceIn(0f, 1f)
     }
 }
 

@@ -47,8 +47,23 @@ object MixerReducer {
             // as selected (MixerScreen.kt's strict bars == selectedBars), breaking AD-3's
             // bidirectional true-state guarantee. Snap through the same normalization
             // MixWindowChanged already trusts, so a restored session is always representable.
-            return command.mixerState.copy(
-                mixWindowBars = Command.nearestAllowedMixWindow(command.mixerState.mixWindowBars),
+            val restored = command.mixerState
+            // Story 2.26: a session persisted before `ControlId.GAIN` existed carries no GAIN key
+            // in its per-deck automationEngaged maps - the UI reads those maps with getValue and
+            // would crash. Normalize every deck's map, defaulting missing ControlIds to false
+            // (Story 2.5's fresh-state default), so a restored session is always readable. A
+            // persisted GAIN-envelope mirror is cleared too: render envelopes are NEVER restored
+            // (only state is — the auto-DJ loop re-arms fresh envelopes on reconnect), so a
+            // saved mid-transition ramp would show a stale value the render side is not playing.
+            val normalizedDecks = restored.decks.mapValues { (_, deck) ->
+                deck.copy(
+                    automationEngaged = ControlId.entries.associateWith { deck.automationEngaged[it] ?: false },
+                    gainEnvelope = null,
+                )
+            }
+            return restored.copy(
+                mixWindowBars = Command.nearestAllowedMixWindow(restored.mixWindowBars),
+                decks = normalizedDecks,
             )
         }
         // Story 2.20 review (deck-switch affordance): aims the shared transport at [deckId] —
@@ -85,7 +100,14 @@ object MixerReducer {
                 // that needs it (auto-commit at MixerController.kt:1068, restore-reconnect
                 // re-applies the persisted lock since 4.4-2026-09-01). Clear the flag with the
                 // identity reset.
-                automationEngaged = deck.automationEngaged + (ControlId.TEMPO to false),
+                automationEngaged = deck.automationEngaged + (ControlId.TEMPO to false) + (ControlId.GAIN to false),
+                // Story 2.26 (gain fader): a load is a hard hand-back of the gain control too.
+                // Any residual deck gain (a held value, a mid-envelope snapshot, a stale resume
+                // glide) resets to identity with the fresh track, the envelope mirror is cleared,
+                // and the GAIN automation flag drops — nothing may claim "gain,
+                // automation engaged" on a deck automation is not (yet) driving.
+                gain = 1.0f,
+                gainEnvelope = null,
             )
 
             is Command.DeckPlaying -> deck.copy(transportState = DeckTransportState.PLAYING)
@@ -101,6 +123,13 @@ object MixerReducer {
                 statusMessage = "",
                 bpm = null,
                 beatGrid = null,
+                // Story 2.26 (gain fader): same hard hand-back as a load — a stopped deck carries
+                // no track to automate, so gain returns to identity, the envelope mirror clears,
+                // and the GAIN flag drops (envelopes are revoked by the controller's stop path,
+                // this is the state-side bookkeeping to match).
+                gain = 1.0f,
+                gainEnvelope = null,
+                automationEngaged = deck.automationEngaged + (ControlId.GAIN to false),
             )
 
             is Command.DeckMessage -> deck.copy(statusMessage = command.message)
@@ -127,6 +156,13 @@ object MixerReducer {
                         // BPM/grid — the deck no longer carries any track.
                         bpm = null,
                         beatGrid = null,
+                        // Story 2.26 (gain fader): EOS empties the deck exactly like a stop, so
+                        // the same gain hand-back applies — identity gain, cleared envelope
+                        // mirror, GAIN flag dropped (the controller's EOS path also revokes the
+                        // published envelope; this is the state-side match).
+                        gain = 1.0f,
+                        gainEnvelope = null,
+                        automationEngaged = next.automationEngaged + (ControlId.GAIN to false),
                     )
                 }
                 if (command.lastError != null) {
@@ -196,6 +232,35 @@ object MixerReducer {
                 automationEngaged = deck.automationEngaged + (ControlId.PHASE to true),
             )
 
+            // Story 2.26 (gain fader): writes DeckState.gain — the user-facing copy of AD-21's
+            // per-deck gain node. Same NaN fail-closed discipline as MasterVolumeChanged (a
+            // corrupt value must never reach the readback/sample path); a non-finite input
+            // reads as identity (1f). isUserInitiated true = user hold (flag false), false =
+            // the resume hand-back / any future automation write (flag true) — the UI renders
+            // the envelope mirror while engaged, else this value.
+            is Command.DeckGainChanged -> deck.copy(
+                gain = if (command.value.isFinite()) command.value.coerceIn(0f, 1f) else 1f,
+                automationEngaged = deck.automationEngaged + (ControlId.GAIN to !command.isUserInitiated),
+                // A user hold (isUserInitiated = true) REPLACES the envelope mirror: the fader must
+                // draw the held absolute value, and a stale automation ramp must never linger in
+                // state (it would serialize into a session and misrepresent what the render is
+                // playing). Automation writes (the glide glossed in AD-3-speaking terms, or any
+                // future real automation write) preserve the live mirror untouched.
+                gainEnvelope = if (command.isUserInitiated) null else deck.gainEnvelope,
+            )
+
+            // Story 2.26: the user's hold went quiet and the controller's hand-back ramp
+            // completed — re-engage the automation flag so the fader resumes reading the
+            // envelope mirror instead of the held value.
+            is Command.GainAutomationResumed -> deck.copy(
+                automationEngaged = deck.automationEngaged + (ControlId.GAIN to true),
+            )
+
+            // Story 2.26: pure controller→UI mirror of the true automation envelope — no value
+            // write, no flag write. A null current envelope honestly clears the mirror (deck
+            // back at identity).
+            is Command.DeckGainEnvelopeChanged -> deck.copy(gainEnvelope = command.ramp)
+
             is Command.CrossfaderChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
 
             is Command.MixWindowChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
@@ -246,6 +311,9 @@ object MixerReducer {
         is Command.TempoAutomationResumed -> deckId
         is Command.DeckJogNudged -> deckId
         is Command.PhaseAutomationResumed -> deckId
+        is Command.DeckGainChanged -> deckId
+        is Command.GainAutomationResumed -> deckId
+        is Command.DeckGainEnvelopeChanged -> deckId
         is Command.SelectTransportDeck -> deckId // unreachable — intercepted by the early return above; kept for exhaustiveness.
         is Command.CrossfaderChanged -> null
         is Command.MixWindowChanged -> null

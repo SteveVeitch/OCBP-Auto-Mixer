@@ -2,6 +2,7 @@ package com.ocbpautomixer.core.core
 
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.audio.GainRamp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -530,6 +531,136 @@ class MixerReducerTest {
         assertEquals(Command.ANALYZING_MESSAGE, deck.statusMessage, "position/total sync must not clobber an unrelated status message")
         assertEquals(1_000L, deck.positionFrames)
         assertEquals(2_000L, deck.totalFrames)
+    }
+
+    @Test
+    fun `user-initiated DeckGainChanged writes gain coerced to 0f-1f and clears only the GAIN flag`() {
+        val state = MixerReducer.reduce(MixerState(), Command.DeckGainChanged(DeckId.DECK_1, 0.25f, isUserInitiated = true))
+        val deck = state.decks.getValue(DeckId.DECK_1)
+        assertEquals(0.25f, deck.gain)
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.GAIN), "a user move must clear the GAIN automation-engaged flag")
+
+        // A user hold REPLACES the envelope mirror (the fader draws the held absolute value; a stale
+        // automation ramp must not linger in state) — but only for user-initiated moves.
+        val withMirror = MixerReducer.reduce(
+            MixerReducer.reduce(MixerState(), Command.GainAutomationResumed(DeckId.DECK_1)),
+            Command.DeckGainEnvelopeChanged(DeckId.DECK_1, GainRamp(0L, 1_000L, 0.5f, 1f)),
+        )
+        val held = MixerReducer.reduce(withMirror, Command.DeckGainChanged(DeckId.DECK_1, 0.25f, isUserInitiated = true))
+        assertEquals(null, held.decks.getValue(DeckId.DECK_1).gainEnvelope, "a user hold must clear the envelope mirror")
+
+        val tooHigh = MixerReducer.reduce(MixerState(), Command.DeckGainChanged(DeckId.DECK_1, 2f, isUserInitiated = true))
+        assertEquals(1f, tooHigh.decks.getValue(DeckId.DECK_1).gain)
+        val tooLow = MixerReducer.reduce(MixerState(), Command.DeckGainChanged(DeckId.DECK_1, -0.5f, isUserInitiated = true))
+        assertEquals(0f, tooLow.decks.getValue(DeckId.DECK_1).gain)
+
+        val other = state.decks.getValue(DeckId.DECK_2)
+        assertEquals(DeckState(id = DeckId.DECK_2), other, "commands for one deck never affect the other deck")
+    }
+
+    @Test
+    fun `DeckGainChanged fails closed to identity on NaN input`() {
+        val state = MixerReducer.reduce(MixerState(), Command.DeckGainChanged(DeckId.DECK_1, Float.NaN, isUserInitiated = true))
+        val deck = state.decks.getValue(DeckId.DECK_1)
+        assertEquals(1f, deck.gain, "NaN must never reach MixerState.gain - the render graph would multiply by it")
+    }
+
+    @Test
+    fun `automation-flag DeckGainChanged engages the GAIN flag (pipeline-level proof - production uses the glide with isUserInitiated true)`() {
+        // The resume glide deliberately dispatches isUserInitiated = true so the flag stays low and the
+        // fader draws its gliding `gain` without the automation glow mid-hand-back; this branch covers
+        // what a real automation write would do (AD-3-consistent, symmetrical with EQ/TEMPO).
+        val state = MixerReducer.reduce(MixerState(), Command.DeckGainChanged(DeckId.DECK_1, 0.6f, isUserInitiated = false))
+        val deck = state.decks.getValue(DeckId.DECK_1)
+        assertEquals(0.6f, deck.gain)
+        assertEquals(true, deck.automationEngaged.getValue(ControlId.GAIN))
+    }
+
+    @Test
+    fun `GainAutomationResumed sets the GAIN flag true without touching gain`() {
+        val userMoved = MixerReducer.reduce(MixerState(), Command.DeckGainChanged(DeckId.DECK_1, 0.2f, isUserInitiated = true))
+        assertEquals(false, userMoved.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.GAIN))
+
+        val resumed = MixerReducer.reduce(userMoved, Command.GainAutomationResumed(DeckId.DECK_1))
+        val deck = resumed.decks.getValue(DeckId.DECK_1)
+        assertEquals(true, deck.automationEngaged.getValue(ControlId.GAIN), "resume means automation drives the gain again - the glow returns")
+        assertEquals(0.2f, deck.gain, "resume is a mirror/flag command for the UI - it never writes a value")
+    }
+
+    @Test
+    fun `DeckGainEnvelopeChanged mirrors the ramp without touching gain or the flag`() {
+        val ramp = GainRamp(startFrame = 48_000L, endFrame = 96_000L, startGain = 0f, endGain = 1f)
+        val armed = MixerReducer.reduce(MixerState(), Command.GainAutomationResumed(DeckId.DECK_1))
+        val mirrored = MixerReducer.reduce(armed, Command.DeckGainEnvelopeChanged(DeckId.DECK_1, ramp))
+        val deck = mirrored.decks.getValue(DeckId.DECK_1)
+        assertEquals(ramp, deck.gainEnvelope)
+        assertEquals(1f, deck.gain, "the envelope mirror must never write the deck's gain value")
+        assertEquals(true, deck.automationEngaged.getValue(ControlId.GAIN), "a mirror must never touch the flag")
+
+        val cleared = MixerReducer.reduce(mirrored, Command.DeckGainEnvelopeChanged(DeckId.DECK_1, null))
+        assertEquals(null, cleared.decks.getValue(DeckId.DECK_1).gainEnvelope, "null clears the mirror (revokeAllEnvelopes hand-back)")
+    }
+
+    @Test
+    fun `DeckTrackLoaded resets a residual gain to identity, clears the envelope mirror and the GAIN flag`() {
+        var state = MixerReducer.reduce(MixerState(), Command.DeckGainChanged(DeckId.DECK_1, 0.3f, isUserInitiated = true))
+        state = MixerReducer.reduce(state, Command.DeckGainEnvelopeChanged(DeckId.DECK_1, GainRamp(0L, 1L, 0.3f, 1f)))
+        val loaded = MixerReducer.reduce(state, Command.DeckTrackLoaded(DeckId.DECK_1, 43L, "T2"))
+        val deck = loaded.decks.getValue(DeckId.DECK_1)
+        assertEquals(1f, deck.gain, "a freshly-loaded track must start at unity gain (parity with DeckStopped/EOS)")
+        assertEquals(null, deck.gainEnvelope, "a load must not carry a stale transition envelope mirror forward")
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.GAIN))
+    }
+
+    @Test
+    fun `DeckStopped resets gain, the envelope mirror and the GAIN flag`() {
+        var state = MixerReducer.reduce(MixerState(), Command.DeckGainChanged(DeckId.DECK_1, 0.4f, isUserInitiated = true))
+        state = MixerReducer.reduce(state, Command.GainAutomationResumed(DeckId.DECK_1))
+        state = MixerReducer.reduce(state, Command.DeckGainEnvelopeChanged(DeckId.DECK_1, GainRamp(0L, 1L, 0.4f, 1f)))
+        val stopped = MixerReducer.reduce(state, Command.DeckStopped(DeckId.DECK_1))
+        val deck = stopped.decks.getValue(DeckId.DECK_1)
+        assertEquals(1f, deck.gain)
+        assertEquals(null, deck.gainEnvelope)
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.GAIN))
+    }
+
+    @Test
+    fun `DeckTransportSynced at end-of-stream resets gain, the envelope mirror and the GAIN flag`() {
+        var state = MixerReducer.reduce(MixerState(), Command.DeckGainChanged(DeckId.DECK_1, 0.5f, isUserInitiated = true))
+        state = MixerReducer.reduce(state, Command.GainAutomationResumed(DeckId.DECK_1))
+        // EOS reset only runs with a loaded track (the `nowPlayingTrackId != null` gate) - mirror
+        // the load first, exactly like the pre-existing EOS identity tests do.
+        state = MixerReducer.reduce(state, Command.DeckTrackLoaded(DeckId.DECK_1, 7L, "Track"))
+        state = MixerReducer.reduce(state, Command.DeckGainEnvelopeChanged(DeckId.DECK_1, GainRamp(0L, 1_000L, 0.5f, 1f)))
+        val eos = MixerReducer.reduce(
+            state,
+            Command.DeckTransportSynced(DeckId.DECK_1, DeckTransportState.STOPPED, lastError = null, isAtEndOfStream = true),
+        )
+        val deck = eos.decks.getValue(DeckId.DECK_1)
+        assertEquals(1f, deck.gain, "end-of-stream must hand the deck back to unity gain like DeckStopped")
+        assertEquals(null, deck.gainEnvelope)
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.GAIN))
+    }
+
+    @Test
+    fun `SessionRestored defaults a missing GAIN automation flag and clears a stale gainEnvelope mirror`() {
+        val restored = MixerState(
+            decks = mapOf(
+                DeckId.DECK_1 to DeckState(
+                    id = DeckId.DECK_1,
+                    gain = 1f,
+                    gainEnvelope = GainRamp(startFrame = 0L, endFrame = 1_000L, startGain = 0.2f, endGain = 1f),
+                ),
+                DeckId.DECK_2 to DeckState(id = DeckId.DECK_2),
+            ),
+        )
+        val state = MixerReducer.reduce(MixerState(), Command.SessionRestored(restored))
+        val deck1 = state.decks.getValue(DeckId.DECK_1)
+        assertEquals(false, deck1.automationEngaged.getValue(ControlId.GAIN), "session restore must never claim automation is engaged - the loop re-arms fresh")
+        assertEquals(null, deck1.gainEnvelope, "render envelopes are never restored - the render graph re-publishes live ramps only")
+
+        val deck2 = state.decks.getValue(DeckId.DECK_2)
+        assertEquals(DeckState(id = DeckId.DECK_2), deck2, "an untouched deck must survive restore normalization intact")
     }
 }
 

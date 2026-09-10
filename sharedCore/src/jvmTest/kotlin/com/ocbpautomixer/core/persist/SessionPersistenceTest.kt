@@ -114,7 +114,21 @@ class SessionPersistenceTest {
         drained.dispatch(Command.SessionRestored(reanchored))
 
         val restoredState = drained.state.value
-        assertEquals(state, restoredState)
+        // Story 2.26 (gain fader): SessionRestored normalizes restored decks — every deck's
+        // automationEngaged map is rebuilt full-ControlId (a pre-GAIN session like `state` here
+        // carries only `{TEMPO: true}`; getValue(ControlId.GAIN) would crash on it) and any
+        // persisted envelope mirror is cleared (render envelopes are never restored — the auto-DJ
+        // loop re-arms fresh). The old raw-equality assertion predates this contract.
+        val expectedDeck1 = state.decks.getValue(DeckId.DECK_1).copy(
+            automationEngaged = ControlId.entries.associateWith { it == ControlId.TEMPO },
+        )
+        val expected = state.copy(
+            decks = mapOf(
+                DeckId.DECK_1 to expectedDeck1,
+                DeckId.DECK_2 to DeckState(id = DeckId.DECK_2),
+            ),
+        )
+        assertEquals(expected, restoredState)
         val deck1 = restoredState.decks.getValue(DeckId.DECK_1)
         assertEquals(DeckTransportState.PLAYING, deck1.transportState)
         assertEquals(10L, deck1.nowPlayingTrackId)

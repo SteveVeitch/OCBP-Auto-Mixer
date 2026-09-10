@@ -2,6 +2,7 @@ package com.ocbpautomixer.core.core
 
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.audio.GainRamp
 
 /**
  * The single, mandatory-exhaustive-`when` command vocabulary flowing through [MixerReducer]
@@ -156,6 +157,54 @@ sealed interface Command {
 
     /** Mirrors [TempoAutomationResumed]/[EqAutomationResumed] for `ControlId.PHASE` — sets the flag back to `true` without touching `jogPhaseOffset`. */
     data class PhaseAutomationResumed(val deckId: DeckId) : Command
+
+    /**
+     * Story 2.26 (sprint-change-proposal-2026-09-10-gain-fader.md): writes `DeckState.gain` —
+     * the user-facing copy of the per-deck gain node AD-21 placed between EQ and the mixer (the
+     * node the render graphs multiply as `gain = envelope · crossfaderGain`). The ONLY command
+     * that writes `gain` (apart from the reducer's load/stop/EOS identity resets, same pattern
+     * as [DeckTrackLoaded]'s tempo reset).
+     *
+     * **Semantics (owner-confirmed absolute deck-volume override):** while the user holds the
+     * fader, the DECK sounds at exactly the dragged value — the controller publishes the held
+     * value as a static hold `GainRamp` in the render envelope map, so the audible gain follows
+     * the hold, not the automation envelope. After the 3 s resume delay (AD-4), the controller
+     * ramps the deck back onto the live automation envelope (arrival-time exact at the ramp's end
+     * frame) and re-engages the [ControlId.GAIN] flag.
+     *
+     * `isUserInitiated = true` clears `ControlId.GAIN`'s automation-engaged flag (user touch
+     * aborts automation for the control, AD-4); `false` sets it (the resume hand-back / a future
+     * automation write — "whoever moves it, the surface shows the result", FR-2.3/AD-3). NaN or
+     * non-finite input fails closed to `1f` (identity), the same discipline as
+     * [MasterVolumeChanged].
+     */
+    data class DeckGainChanged(val deckId: DeckId, val value: Float, val isUserInitiated: Boolean) : Command
+
+    /**
+     * Story 2.26: re-engages the deck's gain automation — sets `ControlId.GAIN → true` so the UI
+     * reads the envelope mirror and lights the automation glow. Dispatched by `MixerController`
+     * in the two places automation (re)takes the deck's gain:
+     * - at ARM time, the moment a transition's fade envelopes are committed (the best moment the
+     *   glow can first light — the mix is shaping the deck's level from here on);
+     * - at HAND-BACK completion, after the 3 s user-hold resume ramp has landed the deck exactly
+     *   on its live envelope (then the mirror update that follows is what switches the readback).
+     * Unlike [EqAutomationResumed]/[TempoAutomationResumed] (degenerate no-op-value resumes — no
+     * automation engine target exists yet), gain's re-engagement HAS a real target: the
+     * controller has already ramped the render envelope back onto the live schedule or will do so
+     * right beside this dispatch.
+     */
+    data class GainAutomationResumed(val deckId: DeckId) : Command
+
+    /**
+     * Story 2.26: controller→UI mirror of the deck's TRUE automation envelope (the one the arm
+     * path committed to the render graphs). Written on every envelope publish/revoke so the UI
+     * can show the live envelope value even while automation (not the user) drives the deck and
+     * so the fader's readback never needs the render side directly. `null` = no envelope active
+     * (deck at identity, `gain = 1f`). NEVER dispatched by the user hold path — a hold is a
+     * static publish, not a new envelope — so the UI can distinguish
+     * "automation envelope active" from "user holding" via [DeckGainChanged]'s flag.
+     */
+    data class DeckGainEnvelopeChanged(val deckId: DeckId, val ramp: GainRamp?) : Command
 
     /**
      * Story 2.20 review (deck-switch affordance): aims the shared Play/Pause/Stop transport

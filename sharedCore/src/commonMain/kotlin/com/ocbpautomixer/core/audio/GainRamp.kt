@@ -1,11 +1,17 @@
 package com.ocbpautomixer.core.audio
 
+import kotlinx.serialization.Serializable
+
 /**
  * One deck's committed gain envelope segment (Story 3.4, Task 1): a linear gain ramp the render
  * side evaluates per frame, expressed in THAT DECK'S OWN audible-position timeline — the same
  * space discipline as [DeckSchedule.barTargetFrames]/[AudioEnginePort.audiblePositionFrames]
  * (Story 3.2's resolution #2). The control side correlates two decks' ramps; the ramps themselves
  * never need a shared timeline.
+ *
+ * **Story 2.26 (gain fader):** now `@Serializable` because the UI pipeline carries a
+ * controller-mirrored copy of the live envelope into [com.ocbpautomixer.core.core.DeckState]
+ * (`DeckState.gainEnvelope`), which is itself serialized into sessions (AD-5).
  *
  * **Render-side evaluation semantics** ([gainAt] is the canonical formula; the desktop engine
  * calls it directly and the Android native engine mirrors it in C++):
@@ -25,6 +31,7 @@ package com.ocbpautomixer.core.audio
  * Instances are never mutated after publish (Story 3.2's MixSchedule rule applies verbatim:
  * republishes swap whole snapshots through the lock-free atomic, AD-14).
  */
+@Serializable
 data class GainRamp(
     val startFrame: Long,
     val endFrame: Long,

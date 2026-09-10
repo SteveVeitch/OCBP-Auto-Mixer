@@ -2,16 +2,22 @@ package com.ocbpautomixer.core.core
 
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.audio.GainRamp
 import kotlinx.serialization.Serializable
 
 /**
  * One deck's full authoritative state (Story 2.5, AD-3/AD-4/AD-21). Reuses the existing
  * [DeckTransportState] enum from Story 2.3 rather than redefining it.
  *
- * [gain] (AD-21's per-deck gain node), [tempo], and [jogPhaseOffset] (Story 2.8's controls) are
- * seeded fields only — no [com.ocbpautomixer.core.core.Command] in this story ever changes them;
- * they exist purely so this shape is final and Stories 2.7/2.8/2.9/3.4 don't need to reshape it
- * later. [automationEngaged] defaults every [ControlId] to `false` — no automation exists yet.
+ * [volume], [tempo], and [jogPhaseOffset] were seeded in Story 2.5 — no [Command] in that story
+ * ever changed them; they existed purely so the shape was final.
+ * [gain]'s seed doc at Story 2.5 promised it would stay render-side-only until Epic 3's
+ * automation ran on it; **Story 2.26 (gain fader) made it a real, user-writable per-deck control**
+ * (sprint-change-proposal-2026-09-10-gain-fader.md) — [Command.DeckGainChanged] writes it, it is
+ * reset to identity by the load/stop/EOS resets, and [gainEnvelope] mirrors the live automation
+ * envelope so the UI can read the automation-driven value.
+ *
+ * [automationEngaged] defaults every [ControlId] to `false` — no automation exists yet.
  */
 @Serializable
 data class DeckState(
@@ -25,6 +31,15 @@ data class DeckState(
     val eq: EqState = EqState(),
     val volume: Float = 1.0f,
     val gain: Float = 1.0f,
+    /**
+     * Story 2.26 (gain fader): the controller→UI mirror of this deck's TRUE automation
+     * envelope ([Command.DeckGainEnvelopeChanged]), written on every envelope publish/revoke.
+     * The fader's readback is `gainEnvelope.gainAt(positionFrames)` while automation drives
+     * (ControlId.GAIN engaged), else the held/resumed [gain] — so the surface always shows the
+     * level that is actually sounding. `null` = no envelope active (deck at identity, gain 1f).
+     * Cleared with the deck by the load/stop/EOS resets. Never written by the user hold path.
+     */
+    val gainEnvelope: GainRamp? = null,
     val tempo: Float = 1.0f,
     val jogPhaseOffset: Float = 0f,
     val automationEngaged: Map<ControlId, Boolean> = ControlId.entries.associateWith { false },
