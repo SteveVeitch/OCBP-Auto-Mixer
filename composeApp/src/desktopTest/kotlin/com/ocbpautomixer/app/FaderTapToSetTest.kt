@@ -272,4 +272,78 @@ class FaderTapToSetTest {
         assertTrue("EQ drag must never deliver the raw touch-down position",
             values.none { kotlin.math.abs(it - touchDownPosition) < 0.001f })
     }
+
+    // Story 2.26 review patch: the gain fader is an EqFader-shell (same dual-gesture contract as
+    // the EQ bands) — tap-to-set and relative-drag are asserted explicitly so the gesture
+    // contract is covered, not just assumed by construction (blind-hunter finding).
+    @Test
+    fun gainFader_tapUnderSlop_setsAbsolutePosition() {
+        val values = mutableListOf<Float>()
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = DeckState(id = DeckId.DECK_1, gain = 0.5f),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { _, _ -> },
+                    onGainChanged = { values.add(it) },
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                )
+            }
+        }
+        var expected = -1f
+        rule.onNodeWithContentDescription("Deck 1 gain, 50 percent")
+            .performTouchInput {
+                // Gain fader shell uses the same 120dp-tall track. Tap at 90dp down from the top
+                // => value = 1 - (90/120) = 0.25.
+                val tapY = 90f * density
+                expected = 1f - tapY / (120f * density)
+                down(Offset(center.x, tapY))
+                up()
+            }
+        rule.waitForIdle()
+        assertEquals("Gain tap must deliver a value exactly once", 1, values.size)
+        assertEquals("Gain tap-to-set jumps to the tapped absolute position", expected, values[0], 0.02f)
+    }
+
+    @Test
+    fun gainFader_dragPastSlop_movesRelativeToPreDragValue() {
+        val values = mutableListOf<Float>()
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = DeckState(id = DeckId.DECK_1, gain = 0f),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { _, _ -> },
+                    onGainChanged = { values.add(it) },
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Deck 1 gain, 0 percent")
+            .performTouchInput {
+                // Down at 100dp down from the top (a tap there would give 1 - 100/120 = 0.1667).
+                // Drag UP: -30dp then -20dp (past the 8dp slop) => value = 0 + 50/120 = 0.4167.
+                down(Offset(center.x, 100f * density))
+                moveBy(Offset(0f, -30f * density))
+                moveBy(Offset(0f, -20f * density))
+                up()
+            }
+        rule.waitForIdle()
+        assertTrue("Gain drag past slop must deliver at least one value", values.isNotEmpty())
+        assertEquals("Gain drag moves relative to the pre-drag value",
+            50f / 120f, values.last(), 0.05f)
+        // AC-2: none of the delivered values may equal the tap-down position, proving the drag is
+        // relative to the pre-drag value and never re-snaps to the touch point.
+        val touchDownPosition = 1f - 100f / 120f
+        assertTrue("Gain drag must never deliver the raw touch-down position",
+            values.none { kotlin.math.abs(it - touchDownPosition) < 0.001f })
+    }
 }

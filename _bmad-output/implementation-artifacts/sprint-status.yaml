@@ -135,7 +135,7 @@ development_status:
   # size parity with the deck label. Closed to done 2026-09-04: SyncIndicator's 'SYNC nnn' now uses
   # UiType.ControlLabel, matching the adjacent deck-id label (style-only; semantics/accessibility
   # untouched). Human visual pass deferred to the batch parity spot-check.
-2-25-sync-bpm-numeral-size-parity: done
+  2-25-sync-bpm-numeral-size-parity: done
   # Sprint Change Proposal 2026-09-10 (sprint-change-proposal-2026-09-10-gain-fader.md):
   # deliberate AD-21 deviation (owner-approved) - a per-deck gain fader surfacing the auto-mix
   # volume automation (crossfader stays centered during transitions by design; the actual mix
@@ -144,9 +144,12 @@ development_status:
   # hold ramp, zero platformAudio diff), 3s idle re-anchors onto the live envelope (AD-4 arrival
   # invariant); load/stop/EOS resets; SessionRestored normalizes pre-GAIN sessions' automationEngaged.
   # Full regression green (:sharedCore:jvmTest, :platformAudio:desktopTest, :composeApp:desktopTest
-  # incl. new GainReadbackTest). Closed to REVIEW - code review pass pending against the story's own
-  # commit (carry-over tree excluded from the commit).
-  2-26-per-deck-gain-fader: review
+  # incl. new GainReadbackTest). Code review 2026-09-10 (commit e5e0414): 8 patch findings applied
+  # (resume-vs-arm clobber, paced glide + crossing-gated glow/mirror, stalled-clock guard, NaN
+  # fail-closed hold, revoke cancels gain-resume jobs, SessionRestored forces GAIN=false, YAML
+  # indent fix, gain fader gesture tests) + 1 defer (deferred-work.md); all suites re-verified green.
+  # Closed to DONE 2026-09-10 (carry-over tree excluded from the commit).
+  2-26-per-deck-gain-fader: done
 
   epic-3: completed
   3-1-harmonic-bpm-picker: done

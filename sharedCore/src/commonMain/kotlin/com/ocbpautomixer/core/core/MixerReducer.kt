@@ -57,7 +57,15 @@ object MixerReducer {
             // saved mid-transition ramp would show a stale value the render side is not playing.
             val normalizedDecks = restored.decks.mapValues { (_, deck) ->
                 deck.copy(
-                    automationEngaged = ControlId.entries.associateWith { deck.automationEngaged[it] ?: false },
+                    automationEngaged = ControlId.entries.associateWith {
+                        // Story 2.26 review patch: a persisted GAIN=true can never restore — render
+                        // envelopes are not persisted, so nothing would actually be automated after
+                        // restore; force GAIN back to false (identity, no glow) rather than light the
+                        // automation glow on nothing. Every OTHER control keeps its persisted
+                        // automation state — their automation IS state-driven and restores
+                        // meaningfully.
+                        if (it == ControlId.GAIN) false else (deck.automationEngaged[it] ?: false)
+                    },
                     gainEnvelope = null,
                 )
             }

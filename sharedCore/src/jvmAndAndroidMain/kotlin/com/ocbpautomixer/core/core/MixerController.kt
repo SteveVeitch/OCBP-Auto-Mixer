@@ -349,15 +349,48 @@ class MixerController(
      * Story 3.4, Task 3: commits/revokes one deck's transition envelope ([GainRamp]) under the
      * same [publishLock]-serialized, read-modify-write, whole-snapshot-swap discipline as
      * [publishScheduleIfDue]. `null` ramp = revoke (removed from the map — absent means identity
-     * gain, never a committed degenerate ramp).
+     * gain, never a committed degenerate ramp). RENDER-ONLY: the true-envelope record
+     * ([automationEnvelopes]) is untouched — [resumeGainAutomation] publishes resume ramps here
+     * (render-only, the record must keep the TRUE schedule ramp), while [armCommittedTransition]
+     * commits BOTH through [publishEnvelopeChangeAndRecord] so the record can never drift from
+     * what the render runs.
      */
     private fun publishEnvelopeChange(deckId: DeckId, ramp: GainRamp?) {
         synchronized(publishLock) {
-            val merged = lastPublishedSnapshot.envelopes.toMutableMap()
-            if (ramp == null) merged.remove(deckId) else merged[deckId] = ramp
-            val snapshot = lastPublishedSnapshot.copy(envelopes = merged)
-            audioEnginePort.publish(snapshot)
-            lastPublishedSnapshot = snapshot
+            publishEnvelopeChangeLocked(deckId, ramp)
+        }
+    }
+
+    /** Must be called while holding [publishLock]. */
+    private fun publishEnvelopeChangeLocked(deckId: DeckId, ramp: GainRamp?) {
+        val merged = lastPublishedSnapshot.envelopes.toMutableMap()
+        if (ramp == null) merged.remove(deckId) else merged[deckId] = ramp
+        val snapshot = lastPublishedSnapshot.copy(envelopes = merged)
+        audioEnginePort.publish(snapshot)
+        lastPublishedSnapshot = snapshot
+    }
+
+    /**
+     * Story 2.26 review patch (resume-vs-arm clobber): commits a render envelope AND the
+     * true-envelope record in ONE critical section. `record = false` publishes render-only (the
+     * resume hand-back's resume ramp — the record must keep the TRUE schedule ramp);
+     * [onlyIfCurrent], when set, is evaluated INSIDE the lock and aborts the commit when the
+     * true-envelope record no longer matches — so a stale gain-resume publish can never land over
+     * a concurrently armed ramp or a revoke (the old publish-then-record split let a torn
+     * intermediate state decide a "loser" that then overwrote the winner's envelope with its own).
+     */
+    private fun publishEnvelopeChangeAndRecord(
+        deckId: DeckId,
+        ramp: GainRamp?,
+        record: Boolean = true,
+        onlyIfCurrent: (() -> Boolean)? = null,
+    ) {
+        synchronized(publishLock) {
+            if (onlyIfCurrent?.invoke() == false) return
+            publishEnvelopeChangeLocked(deckId, ramp)
+            if (record) {
+                if (ramp == null) automationEnvelopes.remove(deckId) else automationEnvelopes[deckId] = ramp
+            }
         }
     }
 
@@ -1137,13 +1170,17 @@ class MixerController(
         }
     }
 
-    /** Story 2.26: publishes a static hold ramp at [value] from the deck's current audible frame. */
+    /** Story 2.26: publishes a static hold ramp at [value] from the deck's current audible frame.
+     *  Review patch: fail-closed on NaN — a non-finite drag value must never reach `GainRamp`'s
+     *  require (it would throw on the control thread); the same NaN → 1f policy the reducer's
+     *  `MasterVolumeChanged`/`DeckGainChanged` branches already enforce. */
     private fun publishHoldEnvelope(deckId: DeckId, value: Float) {
         val start = audioEnginePort.audiblePositionFrames(deckId)
         if (start < 0L) return // never hold on a nonsense frame (defensive; the port returns >= 0)
+        val safe = value.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f
         publishEnvelopeChange(
             deckId,
-            GainRamp(start, start + GAIN_HOLD_RAMP_FRAMES, value.coerceIn(0f, 1f), value.coerceIn(0f, 1f)),
+            GainRamp(start, start + GAIN_HOLD_RAMP_FRAMES, safe, safe),
         )
     }
 
@@ -1181,36 +1218,53 @@ class MixerController(
             // stays clear (nothing is automated). The render envelope MUST follow — the static
             // user hold replaced the (absent) automation ramp, so leave a to-identity ramp in
             // its place, or the render would keep pinning the deck to the held value for the
-            // hold ramp's full ~1h window.
+            // hold ramp's full ~1h window. The whole to-identity burst is guarded on the true
+            // record staying empty: a concurrently armed transition publishes+records ITS ramp
+            // under the same lock, so this hand-back sees it and aborts instead of pinning the
+            // deck to identity over a fresh fade.
             val target = GainRamp.IDENTITY_GAIN
-            publishEnvelopeChange(deckId, GainRamp(start, end, held, target))
+            publishEnvelopeChangeAndRecord(deckId, GainRamp(start, end, held, target), record = false) {
+                automationEnvelopes[deckId] == null
+            }
+            if (automationEnvelopes[deckId] != null) return
             glideGainValue(deckId, held, target)
+            if (automationEnvelopes[deckId] != null) return
             store.dispatch(Command.DeckGainEnvelopeChanged(deckId, null))
             return
         }
         val target = automationRamp.gainAt(end).coerceIn(0f, 1f)
-        publishEnvelopeChange(deckId, GainRamp(start, end, held, target))
+        publishEnvelopeChangeAndRecord(deckId, GainRamp(start, end, held, target), record = false) {
+            automationEnvelopes[deckId] == automationRamp
+        }
+        if (automationEnvelopes[deckId] != automationRamp) return
+        // The glide paces across the ~1 s resume window in [GAIN_GLIDE_STEPS] `isUserInitiated`
+        // dispatches so the fader visibly follows the ramp — never an instant 1-frame snap.
         glideGainValue(deckId, held, target)
-        store.dispatch(Command.GainAutomationResumed(deckId))
-        // The true envelope re-takes the render path at `end` (gainAt(end) == target by
-        // construction); mirror it so the fader's readback continues from the automation value.
-        store.dispatch(Command.DeckGainEnvelopeChanged(deckId, automationRamp))
         // The render can only hold ONE ramp per deck, so the resume ramp is the render envelope
-        // through `end` — but past `end`, `GainRamp` holds `target` forever, and the TRUE
-        // automation ramp keeps moving (e.g. the outgoing fade continues toward 0). Hand the
-        // render envelope back to the true ramp once the deck's audible position crosses `end` —
-        // at exactly `end` both ramps agree by construction, so the swap is seamless. Bounded by
-        // the same stalled-poll budget as the transition awaits (a frozen clock acts now rather
-        // than hang); gated on the true ramp still being current (a re-touch/revoke cancels this
-        // whole job or clears the map, so the swap never resurrects a stale envelope over a
-        // user's new hold).
+        // until the deck's audible position crosses `end` (gainAt(end) == target by construction).
+        // Only once it HAS crossed do we swap the TRUE automation ramp back in and re-engage the
+        // glow + envelope mirror — before that the fader keeps drawing the glide (AD-3: the
+        // surface shows what the deck actually sounds, not an envelope the render is not yet
+        // running). Bounded by the same stalled-poll budget as the transition awaits: if the clock
+        // froze and `end` was never reached, we act now (never hang) but SKIP the swap —
+        // re-publishing mid-window would snap to a different line than the render is holding
+        // (AD-4); a frozen clock is already a degraded-output condition and the next
+        // arm/hold/revoke cleans up. Every step re-checks the true record: a re-touch, arm, or
+        // revoke cancels this whole job (or clears/overwrites the map), so the swap never
+        // resurrects a stale envelope over a user's new hold.
         awaitAudibleBoundary(deckId, end)
-        if (automationEnvelopes[deckId] == automationRamp) publishEnvelopeChange(deckId, automationRamp)
+        if (automationEnvelopes[deckId] != automationRamp) return
+        if (audioEnginePort.audiblePositionFrames(deckId) < end) return
+        publishEnvelopeChangeAndRecord(deckId, automationRamp)
+        store.dispatch(Command.GainAutomationResumed(deckId))
+        store.dispatch(Command.DeckGainEnvelopeChanged(deckId, automationRamp))
     }
 
-    /** Story 2.26: stepwise identity-flag glide of [Command.DeckGainChanged] over the resume window. */
+    /** Story 2.26: stepwise identity-flag glide of [Command.DeckGainChanged] over the resume window,
+     *  paced across ~1 s (review patch: a real-time pacing so the fader visibly follows). */
     private suspend fun glideGainValue(deckId: DeckId, from: Float, to: Float) {
         val steps = GAIN_GLIDE_STEPS
+        val stepDelayMs = GAIN_GLIDE_STEP_DELAY_MS
         for (step in 1..steps) {
             // A re-touch during the hand-back cancels this resume job (onGainChanged cancels
             // before restarting its timer) — the glide must abort at the next step, never keep
@@ -1218,6 +1272,7 @@ class MixerController(
             coroutineContext.ensureActive()
             val t = step.toFloat() / steps.toFloat()
             store.dispatch(Command.DeckGainChanged(deckId, from + t * (to - from), isUserInitiated = true))
+            if (step < steps) delay(stepDelayMs)
         }
     }
 
@@ -1417,21 +1472,23 @@ class MixerController(
             }
             armed = true
             coroutineContext.ensureActive() // cooperative checkpoints: an interrupted arm never half-commits ramps
-            publishEnvelopeChange(playingDeckId, transitionPlan.outgoing)
+            // Story 2.26 review patch: each envelope commit now records its TRUE ramp into
+            // [automationEnvelopes] atomically with the render publish (same critical section) —
+            // a concurrent gain-resume hand-back can no longer observe a torn publish-without-record
+            // and overwrite a freshly armed ramp with its own.
+            publishEnvelopeChangeAndRecord(playingDeckId, transitionPlan.outgoing)
             coroutineContext.ensureActive()
             // Story 3.10 F3: shift the incoming fade-in by the pre-roll so it spans
             // [preRoll, preRoll + window) in the incoming deck's OWN audible space (the deck is
             // started preRoll frames before the boundary). At preRoll == 0 shiftedBy returns the
             // legacy ramp byte-identical (GainRamp(0, window, 0, 1)).
-            publishEnvelopeChange(freedDeckId, transitionPlan.incoming.shiftedBy(preRollFrames))
-            // Story 2.26 (gain fader): record BOTH decks' TRUE automation envelopes and mirror
-            // them into state (Command.DeckGainEnvelopeChanged) — the fader's readback rides the
-            // live envelope value while automation drives, and the 3 s hand-back ramps toward
-            // these recorded ramps. The GAIN flag engages now so the glow lights with the fade;
-            // a later user drag drops it (AD-4) and the take-over is superseding by design
-            // (resume timers were cancelled above).
-            automationEnvelopes[playingDeckId] = transitionPlan.outgoing
-            automationEnvelopes[freedDeckId] = transitionPlan.incoming.shiftedBy(preRollFrames)
+            publishEnvelopeChangeAndRecord(freedDeckId, transitionPlan.incoming.shiftedBy(preRollFrames))
+            // Story 2.26 (gain fader): mirror BOTH decks' TRUE automation envelopes into state
+            // (Command.DeckGainEnvelopeChanged) — the fader's readback rides the live envelope
+            // value while automation drives, and the 3 s hand-back ramps toward these recorded
+            // ramps. The GAIN flag engages now so the glow lights with the fade; a later user drag
+            // drops it (AD-4) and the take-over is superseding by design (resume timers were
+            // cancelled above).
             store.dispatch(Command.DeckGainEnvelopeChanged(playingDeckId, transitionPlan.outgoing))
             store.dispatch(Command.DeckGainEnvelopeChanged(freedDeckId, transitionPlan.incoming.shiftedBy(preRollFrames)))
             store.dispatch(Command.GainAutomationResumed(playingDeckId))
@@ -1658,6 +1715,11 @@ class MixerController(
             // when a transition completed has its hold replaced by the revoke (audible snap back
             // to identity, bounded by the 3 s hand-back window).
             for (deckId in revoked) {
+                // Story 2.26 review patch: the deck is handing back — a pending gain resume timer
+                // on it must not fire later and publish over a subsequent hold or armed ramp (the
+                // earlier cancel list covered only the cycle's in-flight decks; a stale timer here
+                // can outlive the transition).
+                cancelGainResumeJobs(deckId)
                 automationEnvelopes.remove(deckId)
                 store.dispatch(Command.DeckGainChanged(deckId, 1f, isUserInitiated = true))
                 store.dispatch(Command.DeckGainEnvelopeChanged(deckId, null))
@@ -1732,5 +1794,9 @@ class MixerController(
 
         /** Story 2.26: the fader-value glide steps across [GAIN_RESUME_RAMP_FRAMES]. */
         const val GAIN_GLIDE_STEPS = 6
+
+        /** Story 2.26 review patch: per-glide-step pacing so the fader visibly follows the ~1 s
+         *  resume ramp instead of snapping the value in a single frame. */
+        const val GAIN_GLIDE_STEP_DELAY_MS = GAIN_RESUME_RAMP_FRAMES / AUDIO_SAMPLE_RATE_HZ * 1000L / GAIN_GLIDE_STEPS
     }
 }

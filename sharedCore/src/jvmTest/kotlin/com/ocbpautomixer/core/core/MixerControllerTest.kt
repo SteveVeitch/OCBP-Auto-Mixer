@@ -2838,7 +2838,7 @@ class MixerControllerTest {
         fx.controller.onGainChanged(DeckId.DECK_1, 0.4f)
         assertFloatEquals(0.4f, fx.controller.state.value.decks.getValue(DeckId.DECK_1).gain)
 
-        waitUntil(timeoutMs = 2_000) {
+        waitUntil(timeoutMs = 4_000) {
             kotlin.math.abs(1f - fx.controller.state.value.decks.getValue(DeckId.DECK_1).gain) < 0.0001f
         }
         val deck1 = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
@@ -2854,6 +2854,10 @@ class MixerControllerTest {
         // landing at exactly the envelope's value at the resume window's end frame - then the render
         // envelope swaps back to the true automation ramp (both agree there by construction) so the
         // ongoing fade continues instead of a stale ramp-end value pinning the deck.
+        // Review patch (2026-09-10): the glow + envelope mirror now re-engage ONLY once the audible
+        // frame has actually crossed the resume window's end - until then the fader keeps drawing
+        // the glided state gain (AD-3: the surface shows what the deck actually sounds like, not an
+        // envelope the render is not yet running).
         val fx = newMixCycleController(
             automationResumeDelayMs = 40L,
             transitionPollIntervalMs = 250L,
@@ -2861,7 +2865,7 @@ class MixerControllerTest {
         )
         armOn(fx)
         // Same race guard as the tests above: wait for the STATE flag so automationEnvelopes
-        // (written in the same arm-block sequence, just before the flag dispatch) is populated -
+        // (recorded in the same arm-block sequence, just before the flag dispatch) is populated -
         // the resume hand-back reads it.
         waitUntil(timeoutMs = 8_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.GAIN)
@@ -2874,13 +2878,19 @@ class MixerControllerTest {
 
         // Hand-back: resume window [45_000, 93_000); the outgoing ramp holds 1f until 3_510_000, so
         // the deck ramps back toward 1f (NOT the user's 0.3) - re-anchoring onto the mix schedule.
-        waitUntil(timeoutMs = 2_000) {
-            fx.controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.GAIN) &&
-                fx.controller.state.value.decks.getValue(DeckId.DECK_1).gainEnvelope != null
+        // WHILE the audible frame is still inside the window, the fader follows the paced glide:
+        // flag clear (no glow), envelope mirror null (not yet re-engaged), render rides the resume
+        // ramp.
+        waitUntil(timeoutMs = 4_000) {
+            kotlin.math.abs(1f - fx.controller.state.value.decks.getValue(DeckId.DECK_1).gain) < 0.0001f
         }
-        val afterResume = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
-        assertFloatEquals(1f, afterResume.gain)
-        assertEquals(GainRamp(startFrame = 3_510_000L, endFrame = 4_950_000L, startGain = 1f, endGain = 0f), afterResume.gainEnvelope)
+        val midResume = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertFloatEquals(1f, midResume.gain)
+        assertEquals(
+            false, midResume.automationEngaged.getValue(ControlId.GAIN),
+            "the glow must not light mid-hand-back - the render is still on the resume ramp",
+        )
+        assertEquals(null, midResume.gainEnvelope, "the fader reads the glide, not the envelope, until the crossing")
         assertEquals(
             GainRamp(startFrame = 45_000L, endFrame = 93_000L, startGain = 0.3f, endGain = 1f),
             fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1),
@@ -2888,8 +2898,16 @@ class MixerControllerTest {
         )
 
         // Cross the resume window's end frame: the render envelope must hand back to the TRUE
-        // automation ramp (the outgoing fade continues toward 0) - otherwise the ramp-end holds 1f.
+        // automation ramp (the outgoing fade continues toward 0) - otherwise the ramp-end holds 1f -
+        // and the glow + envelope mirror re-engage together so the fader reads the envelope again.
         fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 94_000L)
+        waitUntil(timeoutMs = 4_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.GAIN) &&
+                fx.controller.state.value.decks.getValue(DeckId.DECK_1).gainEnvelope != null
+        }
+        val afterResume = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertFloatEquals(1f, afterResume.gain)
+        assertEquals(GainRamp(startFrame = 3_510_000L, endFrame = 4_950_000L, startGain = 1f, endGain = 0f), afterResume.gainEnvelope)
         waitUntil(timeoutMs = 4_000) {
             fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.get(DeckId.DECK_1) ==
                 GainRamp(startFrame = 3_510_000L, endFrame = 4_950_000L, startGain = 1f, endGain = 0f)

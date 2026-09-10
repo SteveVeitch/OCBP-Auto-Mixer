@@ -4,7 +4,7 @@ baseline_commit: c708d62
 
 # Story 2.26: Per-deck gain fader revealing the mix automation (AD-21 deviation)
 
-Status: review
+Status: done
 
 ## Story
 
@@ -221,3 +221,18 @@ opencode (big-pickle) — dev-story pass, 2026-09-10.
 ## Change Log
 
 - 2026-09-10: story created + implemented + self-reviewed + verification green; closed to review.
+- 2026-09-10: `bmad-code-review` full pass over commit `e5e0414` — 8 patch findings applied (resume-vs-arm clobber closed by atomic publish+record under the publish lock, glide paced + glow/mirror re-engage only after the audible crossing, stalled-clock swap guard, NaN fail-closed hold, revoke cancels gain resume jobs, SessionRestored forces GAIN=false, sprint-status YAML indent fix, gain fader gesture tests) + 1 defer appended to `deferred-work.md`; all three suites re-verified green; closed to done.
+
+## Review Findings
+
+Review pass: `bmad-code-review` full, commit `e5e0414`, 2026-09-10. Diff source `git diff c708d62 e5e0414`.
+
+- [x] [Review][Patch] Resume-in-flight clobber — a stale gain-resume burst (publish/glide/flag/mirror) can land over a concurrently committed arm or revoke: the arm writes `automationEnvelopes` and the resume publishes/glides/mirrors are not mutually guarded, so the deck can be pinned to a stale envelope or the flag/mirror wiped. [MixerController.kt:1174-1230]
+- [x] [Review][Patch] Glide not paced + flag/mirror dispatched before the audible crossing — the fader shows the true envelope while the render still rides the resume ramp (visible mismatch, AD-3). [MixerController.kt:1194-1208]
+- [x] [Review][Patch] Resume re-publish lacks the stalled-clock budget guard — when the audible frame never crosses the resume window's end, the true-envelope re-publish snaps mid-window. [MixerController.kt:1207-1208]
+- [x] [Review][Patch] `publishHoldEnvelope` does not fail-closed on NaN — a `GainRamp` require would throw on a non-finite drag value. [MixerController.kt:1141-1146]
+- [x] [Review][Patch] `revokeAllEnvelopes` does not cancel the deck's gain resume job — a freed deck's stale resume timer can publish over a later fresh hold. [MixerController.kt:1660-1681]
+- [x] [Review][Patch] `SessionRestored` preserves a persisted GAIN=true with no restoreable envelope — the glow can light on nothing after restore. [MixerReducer.kt:43-67]
+- [x] [Review][Patch] sprint-status.yaml — the `2-25-sync-bpm-numeral-size-parity` entry lost its 2-space indent, breaking the YAML nesting of the map. [sprint-status.yaml:138]
+- [x] [Review][Patch] The gain fader's tap-to-set / drag gesture contract has no automated coverage. [DeckColumn.kt gain fader / FaderTapToSetTest.kt]
+- [x] [Review][Defer] Restored mid-hold gain silently dropped on reconnect / state-flag desync when reconnect fails — deferred, pre-existing edge. [MixerController.kt]
