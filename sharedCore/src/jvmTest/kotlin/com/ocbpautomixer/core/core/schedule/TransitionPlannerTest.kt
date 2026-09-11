@@ -233,4 +233,56 @@ class TransitionPlannerTest {
         assertFailsWith<IllegalArgumentException> { GainRamp(100L, 300L, 0f, 1.5f) }
         assertFailsWith<IllegalArgumentException> { GainRamp(100L, 300L, -0.1f, 1f) }
     }
+
+    @Test
+    fun `previewMixStartFrame at identity tempo matches planTransition's own now-0 latest-viable search`() {
+        val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
+        // Same fixture shape as the class's first test (codaLimit 58000, mixWindowBars 8, window
+        // 32000) but with "now" pinned to 0 (matching this function's own documented contract:
+        // armCommittedTransition always plans a fresh track's transition from near-zero audible
+        // position) - hand-computed: candidates from 0 are 0,4000,8000,...; the LATEST one whose
+        // start+32000 <= 58000 is 24000 (24000+32000=56000<=58000; 28000+32000=60000>58000 fails).
+        val mixStart = TransitionPlanner.previewMixStartFrame(
+            grid = grid,
+            tempo = 1f,
+            totalSourceFrames = 58_000L,
+            mixWindowBars = 8,
+        )
+        assertEquals(24_000L, mixStart)
+    }
+
+    @Test
+    fun `previewMixStartFrame converts between source and audible frame space through the committed tempo`() {
+        val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
+        // Double tempo halves BOTH the audible-space duration AND the grid's own effective beat
+        // spacing (BarPhaseMath.effectiveBeatIntervalFrames divides by tempo too): 116_000 source
+        // frames / 2.0 = 58_000 audible frames; effective interval 1000/2.0=500, bar=2000.
+        // Candidates from 0: 0,2000,4000,...; window = 8*2000=16000; latest start with
+        // start+16000<=58000 is 42000 (42000+16000=58000<=58000; 44000+16000=60000>58000 fails).
+        // Converted back to SOURCE space (* tempo): 42000*2.0=84000.
+        val mixStart = TransitionPlanner.previewMixStartFrame(
+            grid = grid,
+            tempo = 2f,
+            totalSourceFrames = 116_000L,
+            mixWindowBars = 8,
+        )
+        assertEquals(84_000L, mixStart)
+    }
+
+    @Test
+    fun `previewMixStartFrame returns null for non-positive totalSourceFrames or degenerate tempo`() {
+        val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
+        assertNull(TransitionPlanner.previewMixStartFrame(grid, 1f, 0L, 8), "zero total frames")
+        assertNull(TransitionPlanner.previewMixStartFrame(grid, 1f, -1L, 8), "negative total frames")
+        assertNull(TransitionPlanner.previewMixStartFrame(grid, 0f, 58_000L, 8), "zero tempo")
+        assertNull(TransitionPlanner.previewMixStartFrame(grid, Float.NaN, 58_000L, 8), "NaN tempo")
+    }
+
+    @Test
+    fun `previewMixStartFrame returns null when planTransition itself fails closed (no window fits)`() {
+        val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
+        // mixWindowBars <= 0 is planTransition's own fail-closed guard (line 74) - propagated
+        // through unchanged.
+        assertNull(TransitionPlanner.previewMixStartFrame(grid, 1f, 58_000L, 0))
+    }
 }

@@ -59,6 +59,11 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
 
     override fun totalFrames(): Long = totalFrames.toLong()
 
+    /** Story 5.1: repositions [delivered] so seek tests can assert resumed decode position. */
+    override fun seekTo(outputFrame: Long) {
+        delivered = outputFrame.toInt().coerceIn(0, totalFrames)
+    }
+
     override fun close() = Unit
 }
 
@@ -136,6 +141,11 @@ private class FakeAudioEnginePort : AudioEnginePort {
     override fun setDecodedSourcePaused(deckId: DeckId, paused: Boolean) {
         calls.add("setDecodedSourcePaused($deckId, $paused)")
         if (paused) pausedDecks.add(deckId) else pausedDecks.remove(deckId)
+    }
+
+    /** Story 5.1: records the call (with the tempo-converted audible target) so seek tests can assert the ring/position flush happened. */
+    override fun seekResetDeckPosition(deckId: DeckId, audibleTargetFrame: Long) {
+        calls.add("seekResetDeckPosition($deckId, $audibleTargetFrame)")
     }
 }
 
@@ -278,10 +288,21 @@ class MixerControllerTest {
         totalFrames: Int = 5_000_000,
         tagExtractor: TagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
         automationResumeDelayMs: Long = 3_000L,
+        /** Story 5.1 review: same backpressure seam as [newController]'s own `sinkCapacityFrames` - unbounded by default (unchanged for every existing caller); a finite value keeps BOTH decks deterministically PLAYING instead of racing to end-of-stream. */
+        sinkCapacityFrames: Long = Long.MAX_VALUE,
     ): TwoDeckFixture {
         val decodePort = FakeDecodePort(totalFrames = totalFrames)
-        val deck1 = Deck(decodePort) { _, count -> count }
-        val deck2 = Deck(decodePort) { _, count -> count }
+        var acceptedFrames = 0L
+        val pushFrames: (FloatArray, Int) -> Int = { _, count ->
+            if (acceptedFrames >= sinkCapacityFrames) {
+                0
+            } else {
+                acceptedFrames += count
+                count
+            }
+        }
+        val deck1 = Deck(decodePort, pushFrames = pushFrames)
+        val deck2 = Deck(decodePort, pushFrames = pushFrames)
         val audioEnginePort = FakeAudioEnginePort()
         val database = inMemoryDatabase()
         val analysisRepository = AnalysisRepository(database)
@@ -319,9 +340,24 @@ class MixerControllerTest {
     private fun newScheduleController(
         tagExtractor: TagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
         totalFrames: Int = 5_000_000,
+        /**
+         * Story 5.1: same backpressure seam as [newController]'s own `sinkCapacityFrames` — the
+         * default (`Long.MAX_VALUE`, unbounded) is UNCHANGED for every existing caller of this
+         * fixture; a finite value parks the decode-ahead at ring-full so the deck stays PLAYING
+         * deterministically instead of racing to end-of-stream before a test's own assertions run.
+         */
+        sinkCapacityFrames: Long = Long.MAX_VALUE,
     ): ScheduleFixture {
         val decodePort = FakeDecodePort(totalFrames = totalFrames)
-        val deck = Deck(decodePort) { _, count -> count }
+        var acceptedFrames = 0L
+        val deck = Deck(decodePort) { _, count ->
+            if (acceptedFrames >= sinkCapacityFrames) {
+                0
+            } else {
+                acceptedFrames += count
+                count
+            }
+        }
         val audioEnginePort = FakeAudioEnginePort()
         val database = inMemoryDatabase()
         val analysisRepository = AnalysisRepository(database)
@@ -912,6 +948,94 @@ class MixerControllerTest {
         val deck = controller.state.value.decks.getValue(DeckId.DECK_1)
         assertEquals(false, deck.automationEngaged.getValue(ControlId.TEMPO), "a cancelled tempo timer must never fire onto the newly-loaded track")
         assertEquals(false, deck.automationEngaged.getValue(ControlId.PHASE), "a cancelled phase timer must never fire onto the newly-loaded track")
+    }
+
+    @Test
+    fun `onSeekRequested repositions the deck and flushes the render-side position (Story 5_1)`() {
+        // Bounded sink capacity (same seam newController's own tests use) - keeps the deck
+        // deterministically PLAYING instead of racing to end-of-stream before onSeekRequested runs.
+        // tagAnalyzedExtractor (Story 5.1 review): a tag hit takes the Instant path - onTrackTap
+        // never queues a background detection job onto the shared single-thread
+        // ANALYSIS_DISPATCHER, so this test can never starve/delay other tests sharing that lane.
+        val (controller, deck, _) = newController(sinkCapacityFrames = 10_000L, tagExtractor = tagAnalyzedExtractor())
+        controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
+        Thread.sleep(100)
+
+        controller.onSeekRequested(DeckId.DECK_1, 200_000L)
+
+        assertEquals(200_000L, deck.positionFrames, "the real Deck must be repositioned to the requested frame")
+        // Story 5.1 review: a ring-full-parked deck's decode-ahead thread never reaches EOS on
+        // its own - explicitly stop it so this test doesn't leave a permanently-spinning daemon
+        // thread behind for the rest of the suite (the ANALYSIS_DISPATCHER-contention regression
+        // this exact leak caused, found via `git stash` bisection during this story's own review).
+        deck.stop()
+    }
+
+    @Test
+    fun `onSeekRequested calls seekResetDeckPosition on the audio engine for the correct deck (Story 5_1)`() {
+        // tagAnalyzedExtractor (Story 5.1 review): see the sibling test above for why this must
+        // never let onTrackTap queue a background analysis job.
+        val fx = newScheduleController(sinkCapacityFrames = 10_000L, tagExtractor = tagAnalyzedExtractor())
+        fx.controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
+        Thread.sleep(100)
+        fx.audioEnginePort.resetRecording()
+
+        fx.controller.onSeekRequested(DeckId.DECK_1, 50_000L)
+
+        assertTrue(
+            fx.audioEnginePort.recordedCalls().contains("seekResetDeckPosition(${DeckId.DECK_1}, 50000)"),
+            "onSeekRequested must flush this deck's ring/audible position via the audio engine port, converted through the deck's identity (1.0) tempo",
+        )
+        // Story 5.1 review: same cleanup as the sibling test above - never leave a ring-full-parked
+        // decode-ahead thread spinning past this test's own scope.
+        fx.deck.stop()
+    }
+
+    @Test
+    fun `onSeekRequested is a no-op when nothing is loaded on the deck (Story 5_1)`() {
+        val (controller, deck, _) = newController()
+
+        controller.onSeekRequested(DeckId.DECK_1, 1_000L)
+
+        assertEquals(0L, deck.positionFrames, "an empty deck must never be seeked")
+    }
+
+    @Test
+    fun `onSeekRequested never touches the OTHER deck's loaded candidate (Story 5_1 post-ship regression)`() {
+        // Regression test for a real on-device report ("the next track doesn't load ready for
+        // mix" after seeking): an earlier fix called interruptArmedTransition() then, if auto-DJ
+        // was engaged, unconditionally discarded whatever was already loaded on the OTHER deck
+        // and forced a brand-new pick from scratch - meaning a fully-loaded/primed candidate got
+        // thrown away on every single seek. This asserts the corrected behavior: seeking DECK_1
+        // must never dispatch DeckStopped / clear the decoded source / touch anything on DECK_2,
+        // whether or not auto-DJ is engaged.
+        val fx = newTwoDeckController(sinkCapacityFrames = 20_000L, tagExtractor = tagAnalyzedExtractor())
+        fx.controller.onTrackTap(DeckId.DECK_1, 1L, "Track One", source("a"))
+        fx.controller.onTrackTap(DeckId.DECK_2, 2L, "Track Two", source("b"))
+        Thread.sleep(100)
+        val deck2BeforeSeek = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+        assertEquals(2L, deck2BeforeSeek.nowPlayingTrackId, "precondition: DECK_2 has a track loaded")
+
+        fx.controller.onAutoDjEngagedChanged(true)
+        fx.audioEnginePort.resetRecording()
+
+        fx.controller.onSeekRequested(DeckId.DECK_1, 100_000L)
+
+        val deck2AfterSeek = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+        assertEquals(
+            deck2BeforeSeek.nowPlayingTrackId,
+            deck2AfterSeek.nowPlayingTrackId,
+            "seeking DECK_1 must never discard DECK_2's already-loaded candidate",
+        )
+        assertEquals(
+            deck2BeforeSeek.transportState,
+            deck2AfterSeek.transportState,
+            "seeking DECK_1 must never change DECK_2's transport state",
+        )
+        assertFalse(
+            fx.audioEnginePort.recordedCalls().any { it.contains("clearDecodedTrackSource(${DeckId.DECK_2})") },
+            "seeking DECK_1 must never clear DECK_2's decoded source",
+        )
     }
 
     @Test

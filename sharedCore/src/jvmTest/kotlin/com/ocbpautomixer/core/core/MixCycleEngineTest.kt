@@ -33,6 +33,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -52,6 +53,11 @@ private class EngineFakeTrackDecoder(private val totalFrames: Int) : TrackDecode
     }
 
     override fun totalFrames(): Long = totalFrames.toLong()
+
+    /** Story 5.1: repositions [delivered] so seek tests can assert resumed decode position. */
+    override fun seekTo(outputFrame: Long) {
+        delivered = outputFrame.toInt().coerceIn(0, totalFrames)
+    }
 
     override fun close() = Unit
 }
@@ -113,6 +119,10 @@ private class EngineFakeAudioEnginePort : AudioEnginePort {
 
     override fun setDecodedSourcePaused(deckId: DeckId, paused: Boolean) {
         calls.add("setDecodedSourcePaused($deckId, $paused)")
+    }
+
+    override fun seekResetDeckPosition(deckId: DeckId, audibleTargetFrame: Long) {
+        calls.add("seekResetDeckPosition($deckId, $audibleTargetFrame)")
     }
 }
 
@@ -310,15 +320,20 @@ class MixCycleEngineTest {
         assertEquals(
             listOf(
                 "clearDecodedTrackSource(DECK_2)",
-                "useDecodedTrackSource(DECK_2)",
-                // teardown-fix 2026-09-09: a held (deferred-start) candidate is loaded-but-stopped;
-                // engine-pause it so the writer never underruns on the still-empty decode ring
-                // during the hold (startHeldDeck unpauses at the bar boundary).
+                // teardown-fix 2026-09-09 + engagement ordering (sprint-change 2026-09-09): PAUSE
+                // before ENGAGE — the writer must never see an engaged-but-empty just-cleared ring
+                // in the window between useDecodedTrackSource and the pause landing (the per-commit
+                // 2-underrun burst the [d1Ur/d2Ur] attribution surfaced).
                 "setDecodedSourcePaused(DECK_2, true)",
+                "useDecodedTrackSource(DECK_2)",
             ),
             fx.audioEnginePort.recordedCalls(),
             "autoplay=false holds the candidate engine-paused — no unpause/play calls may fire",
         )
+        // deck-hold pre-decode (sprint-change 2026-09-09): the held candidate must also be primed,
+        // i.e. its decode-ahead thread running so the ring fills during the hold — startHeldDeck's
+        // play() then lands on a full ring instead of underrunning on a dry one.
+        assertNotNull(fx.deck2.ioThread, "a held (deferred-start) candidate must be primed so its decode ring fills during the hold")
         assertTrue(
             fx.noRepeatPoolRepository.excludedTrackIds("s1").contains(committedId),
             "an armed candidate is still a real commit — no-repeat must be marked",

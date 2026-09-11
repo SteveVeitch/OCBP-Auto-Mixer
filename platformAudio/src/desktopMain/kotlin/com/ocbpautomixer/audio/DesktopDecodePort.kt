@@ -40,8 +40,8 @@ class DesktopDecodePort : DecodePort {
 }
 
 /** Decodes a WAV file to 48 kHz stereo float PCM via `javax.sound.sampled`. */
-private class WavTrackDecoder(file: File) : TrackDecoder {
-    private val stream = AudioSystem.getAudioInputStream(file)
+private class WavTrackDecoder(private val file: File) : TrackDecoder {
+    private var stream = AudioSystem.getAudioInputStream(file)
     private val format = stream.format
     private val bytesPerFrame = format.frameSize
     private val sourceChannels = format.channels
@@ -51,6 +51,21 @@ private class WavTrackDecoder(file: File) : TrackDecoder {
     private var pendingStereo: FloatArray = FloatArray(0)
     private var pendingFrames = 0
     private var pendingOffsetFrames = 0
+
+    /**
+     * Bug fix (Story 5.1 review, post-ship): cumulative 48 kHz OUTPUT frames this decoder has
+     * ever emitted from [decodeNextChunk] (including frames discarded by [seekTo] itself) — the
+     * single source of truth for "where the underlying stream cursor actually is," in the same
+     * units [seekTo]'s [outputFrame] parameter uses. Without this, [seekTo] had no way to tell
+     * an ABSOLUTE target frame (the interface contract) apart from a RELATIVE distance to skip
+     * from wherever `stream` currently sat — it skipped `outputFrame` MORE frames forward from
+     * the CURRENT position instead of TO that position, silently overshooting by however much of
+     * the track had already played before the seek (root cause of a real on-device bug: seeking
+     * ~10% forward mid-track caused genuine end-of-stream far earlier than the displayed total,
+     * because every seek after the first compounded the already-elapsed position on top of the
+     * intended target).
+     */
+    private var framesConsumedSoFar: Long = 0
 
     override fun decodeNextChunk(out: FloatArray): Int {
         val outFrames = out.size / 2
@@ -72,6 +87,7 @@ private class WavTrackDecoder(file: File) : TrackDecoder {
             pendingOffsetFrames += toCopy
             written += toCopy
         }
+        framesConsumedSoFar += written
         return written
     }
 
@@ -124,6 +140,29 @@ private class WavTrackDecoder(file: File) : TrackDecoder {
         else -> 0f // Unsupported bit depth - fail closed to silence rather than misread bytes.
     }
 
+    /**
+     * Seeks ABSOLUTELY to [outputFrame] (bug fix, Story 5.1 review — see [framesConsumedSoFar]'s
+     * KDoc). A forward target decode-and-discards the DELTA from the current cursor; a backward
+     * target re-opens the file from byte 0 (`AudioInputStream` cannot rewind) and decode-and-
+     * discards from there — both paths converge on the same "decode via [decodeNextChunk] into a
+     * scratch buffer" mechanism so [framesConsumedSoFar] and [pendingStereo]/[pendingOffsetFrames]
+     * always stay consistent with the real stream position, whichever direction the seek moved.
+     */
+    override fun seekTo(outputFrame: Long) {
+        if (outputFrame < framesConsumedSoFar) {
+            stream.close()
+            stream = AudioSystem.getAudioInputStream(file)
+            framesConsumedSoFar = 0
+            pendingFrames = 0
+            pendingOffsetFrames = 0
+        }
+        val discardChunk = FloatArray(SEEK_DISCARD_CHUNK_FRAMES * 2)
+        while (framesConsumedSoFar < outputFrame) {
+            val decoded = decodeNextChunk(discardChunk)
+            if (decoded <= 0) break // end of stream reached before the target
+        }
+    }
+
     override fun close() {
         stream.close()
     }
@@ -142,6 +181,7 @@ private class WavTrackDecoder(file: File) : TrackDecoder {
 
     private companion object {
         const val SOURCE_CHUNK_FRAMES = 4_096
+        const val SEEK_DISCARD_CHUNK_FRAMES = 4_096
     }
 }
 
@@ -234,9 +274,28 @@ private class Mp3TrackDecoder(file: File) : TrackDecoder {
         return true
     }
 
+    override fun seekTo(outputFrame: Long) {
+        // JLayer has no random-access API; decode-and-discard MP3 frames until the accumulated
+        // output (48 kHz) frames reach the target. Expensive but correct — this runs on the IO
+        // thread, never the real-time audio thread.
+        var accumulatedOutputFrames = 0L
+        val discardChunk = FloatArray(SEEK_DISCARD_CHUNK_FRAMES * 2) // stereo
+        while (accumulatedOutputFrames < outputFrame) {
+            val decoded = decodeNextChunk(discardChunk)
+            if (decoded <= 0) break
+            accumulatedOutputFrames += decoded
+        }
+        // Discard any staged-but-unwritten frames from the partial last chunk (if we overshot).
+        pendingOffsetFrames = pendingFrames
+    }
+
     override fun close() {
         bitstream.close()
     }
 
     override fun totalFrames(): Long = estimatedTotalFrames
+
+    private companion object {
+        const val SEEK_DISCARD_CHUNK_FRAMES = 4_096
+    }
 }

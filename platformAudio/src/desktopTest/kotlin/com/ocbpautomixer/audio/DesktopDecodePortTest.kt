@@ -140,4 +140,100 @@ class DesktopDecodePortTest {
     // test time (the identical, already-accepted limitation Story 2.3's own Dev Notes documented
     // for Mp3TrackDecoder's decode-output coverage; manual/narrative on-device verification only,
     // see this story's Task 9).
+
+    /**
+     * Bug regression (Story 5.1, post-ship review): [WavTrackDecoder.seekTo] originally treated
+     * its `outputFrame` argument as a RELATIVE distance to skip forward from wherever the stream
+     * cursor already was, not an ABSOLUTE target — a `seekTo(N)` called after M frames had
+     * already been consumed landed the decoder at frame `M + N`, not `N`. On a real deck that had
+     * already been playing for a while before the user sought, this silently overshot the file by
+     * however much had already elapsed, causing genuine end-of-stream far earlier than the
+     * progress line's displayed total implied. This test decodes a known amount first (simulating
+     * "the deck already played some of the track"), then seeks to an ABSOLUTE target that is
+     * SMALLER than the amount already consumed plus the target — i.e. a target the buggy
+     * implementation could only reach by overshooting - and asserts the remaining decodable
+     * content matches `totalFrames - target`, not the overshot `totalFrames - (alreadyConsumed +
+     * target)`.
+     */
+    @Test
+    fun `seekTo repositions ABSOLUTELY even after frames were already consumed (Story 5_1 bug fix)`() {
+        val port = DesktopDecodePort()
+        val wav = generateWavFixture(sampleRate = 44_100, channels = 2, seconds = 2.0, frequencyHz = 440.0)
+        val decoder = port.openDecoder(source(wav))
+        val totalFrames = decoder.totalFrames()
+        assertTrue(totalFrames > 0)
+
+        // Simulate normal playback having already consumed a chunk of the file.
+        val scratch = FloatArray(8_192)
+        var alreadyConsumed = 0L
+        while (alreadyConsumed < 20_000L) {
+            val decoded = decoder.decodeNextChunk(scratch)
+            if (decoded <= 0) break
+            alreadyConsumed += decoded
+        }
+        assertTrue(alreadyConsumed >= 20_000L, "fixture must be long enough to consume 20_000 frames first")
+
+        // An ABSOLUTE seek target smaller than alreadyConsumed - the old relative-skip bug would
+        // land at `alreadyConsumed + target`, overshooting well past this value.
+        val target = 5_000L
+        decoder.seekTo(target)
+
+        var remainingAfterSeek = 0L
+        var framesRead: Int
+        do {
+            framesRead = decoder.decodeNextChunk(scratch)
+            remainingAfterSeek += framesRead
+        } while (framesRead > 0)
+        decoder.close()
+
+        val expectedRemaining = totalFrames - target
+        // Generous tolerance: 44.1kHz->48kHz resampling rounds per-chunk, and this test's
+        // decode-and-discard loop runs far more chunks than the single-shot tests above, so
+        // rounding drift accumulates further (empirically observed ~3-4k frames over ~25 chunks).
+        // Still an order of magnitude tighter than the ~20_000-frame gap the old RELATIVE-seek
+        // bug would have produced (it would land near `totalFrames - (alreadyConsumed + target)`
+        // instead), so this remains a real, discriminating regression check, not a rubber stamp.
+        assertTrue(
+            kotlin.math.abs(remainingAfterSeek - expectedRemaining) < 6_000L,
+            "expected ~$expectedRemaining remaining frames after seeking to absolute frame $target " +
+                "(totalFrames=$totalFrames), got $remainingAfterSeek - a value close to " +
+                "${totalFrames - (alreadyConsumed + target)} would mean the seek was RELATIVE, not absolute",
+        )
+    }
+
+    /** Companion case: seeking BACKWARD to an earlier absolute frame than already consumed must re-open the stream (`AudioInputStream` cannot rewind) and land at the correct absolute position. */
+    @Test
+    fun `seekTo repositions ABSOLUTELY when seeking BACKWARD past the current position (Story 5_1 bug fix)`() {
+        val port = DesktopDecodePort()
+        val wav = generateWavFixture(sampleRate = 44_100, channels = 2, seconds = 2.0, frequencyHz = 440.0)
+        val decoder = port.openDecoder(source(wav))
+        val totalFrames = decoder.totalFrames()
+
+        val scratch = FloatArray(8_192)
+        var alreadyConsumed = 0L
+        while (alreadyConsumed < 60_000L) {
+            val decoded = decoder.decodeNextChunk(scratch)
+            if (decoded <= 0) break
+            alreadyConsumed += decoded
+        }
+        assertTrue(alreadyConsumed >= 60_000L, "fixture must be long enough to consume 60_000 frames first")
+
+        val target = 10_000L // well BEHIND the current position
+        decoder.seekTo(target)
+
+        var remainingAfterSeek = 0L
+        var framesRead: Int
+        do {
+            framesRead = decoder.decodeNextChunk(scratch)
+            remainingAfterSeek += framesRead
+        } while (framesRead > 0)
+        decoder.close()
+
+        val expectedRemaining = totalFrames - target
+        assertTrue(
+            kotlin.math.abs(remainingAfterSeek - expectedRemaining) < 6_000L,
+            "expected ~$expectedRemaining remaining frames after seeking BACKWARD to absolute frame $target " +
+                "(totalFrames=$totalFrames), got $remainingAfterSeek",
+        )
+    }
 }

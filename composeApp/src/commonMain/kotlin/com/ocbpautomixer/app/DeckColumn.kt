@@ -51,6 +51,7 @@ import com.ocbpautomixer.core.core.ControlId
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.DeckState
 import com.ocbpautomixer.core.core.EqBand
+import com.ocbpautomixer.core.core.schedule.TransitionPlanner
 import com.ocbpautomixer.core.audio.GainRamp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -135,6 +136,8 @@ fun DeckColumn(
     onTempoChanged: (Float) -> Unit,
     onSpeedBump: (Float) -> Unit,
     onJogNudge: (Float) -> Unit,
+    onSeekRequested: (Long) -> Unit,
+    mixWindowBars: Int,
     modifier: Modifier = Modifier,
 ) {
     // review, code review 2026-08-15: exhaustive `when` (not if/else) - a future third DeckId
@@ -176,7 +179,7 @@ fun DeckColumn(
             }
             TempoSlider(deckLabel = deckLabel, state = state, onTempoChanged = onTempoChanged)
             SpeedBumpRow(onSpeedBump = onSpeedBump)
-            ProgressLine(state = state)
+            ProgressLine(state = state, onSeekRequested = onSeekRequested, mixWindowBars = mixWindowBars)
             JogCluster(deckLabel = deckLabel, onLoad = onLoad, onJogNudge = onJogNudge)
         } else {
             Text(
@@ -728,11 +731,36 @@ private fun SpeedBumpButton(label: String, onClick: () -> Unit) {
  * [DeckState.positionFrames]/[DeckState.totalFrames] are an honest decode-ahead proxy, not
  * frame-accurate render-graph position (see their own KDoc) — sufficient for a progress *line*
  * per FR-2.2's literal "fills left→right, line end = track end" requirement.
+ *
+ * **Story 5.1 (progress-bar seek):** tap-to-seek + drag-to-scrub, same "bigger invisible 48dp
+ * touch zone around a smaller visual" technique as [TempoSlider]/`EqFader` (UX-DR20/FR-2.1's
+ * `>=48dp` touch-target floor) — the visual 4dp line is unchanged, centered inside a 48dp-tall
+ * hit-test `Box`. While the user drags, the fill/readout show the DRAGGED position (a scrub
+ * preview, [scrubFraction]) rather than [DeckState.positionFrames] — the deck has not actually
+ * seeked there yet. [onSeekRequested] fires once, on release (a plain tap is a zero-distance
+ * drag that also releases, so both gestures commit through the same call). Disabled entirely
+ * (`seekable = false`) when [DeckState.totalFrames] is unknown (`<= 0`) — there is nothing to
+ * seek within.
+ *
+ * **Mix-start preview:** the section of the track from the auto-mix engine's predicted transition
+ * start through the track's end is highlighted in `AccentActive` — the SAME green
+ * [UX-DR17]'s automation glow already uses, so "this is where automation will act" reads
+ * consistently everywhere in the app. Computed via [TransitionPlanner.previewMixStartFrame]
+ * against this deck's resolved beat grid, committed tempo, and the LIVE [mixWindowBars]
+ * selection — the identical deterministic search `MixerController.armCommittedTransition` itself
+ * performs, run here purely for early display. Drawn UNDER the position fill (not instead of it):
+ * the unplayed portion of the mix zone shows green; once playback reaches it, the ordinary
+ * [UiColors.AccentBrand] progress fill naturally overlays it, same as it does everywhere else on
+ * the bar. No highlight (`mixStartFraction == null`) while the grid has not resolved yet
+ * (analysis pending/failed) or the duration/tempo/window are degenerate — see that function's
+ * own KDoc for the exact fail-closed cases.
  */
 @Composable
-private fun ProgressLine(state: DeckState) {
-    val fraction = if (state.totalFrames > 0) {
-        (state.positionFrames.toFloat() / state.totalFrames).coerceIn(0f, 1f)
+private fun ProgressLine(state: DeckState, onSeekRequested: (Long) -> Unit, mixWindowBars: Int) {
+    val totalFrames = state.totalFrames
+    val seekable = totalFrames > 0
+    val fraction = if (seekable) {
+        (state.positionFrames.toFloat() / totalFrames).coerceIn(0f, 1f)
     } else {
         0f
     }
@@ -740,25 +768,100 @@ private fun ProgressLine(state: DeckState) {
     // fill fraction - positionFrames can transiently overshoot totalFrames near track end
     // (AD-13's decode-ahead margin runs the ring buffer ahead of playback), which without this
     // clamp could show e.g. "5:01 / 5:00" even though the bar itself correctly stops at 100%.
-    val clampedPositionFrames = if (state.totalFrames > 0) state.positionFrames.coerceAtMost(state.totalFrames) else state.positionFrames
+    val clampedPositionFrames = if (seekable) state.positionFrames.coerceAtMost(totalFrames) else state.positionFrames
     val currentMmSs = framesToMmSs(clampedPositionFrames)
-    val totalMmSs = if (state.totalFrames > 0) framesToMmSs(state.totalFrames) else "--:--"
+    val totalMmSs = if (seekable) framesToMmSs(totalFrames) else "--:--"
+
+    val grid = state.beatGrid
+    // remember-keyed on only the inputs that actually change the result (never state.positionFrames,
+    // which ticks ~5x/second via the transport-sync loop and would otherwise re-run this bar-
+    // boundary search on every recomposition for no reason - previewMixStartFrame is a pure
+    // function of grid/tempo/duration/window alone, see its own KDoc's "now = 0" contract).
+    val mixStartFraction = remember(grid, state.tempo, totalFrames, mixWindowBars, seekable) {
+        if (seekable && grid != null) {
+            TransitionPlanner.previewMixStartFrame(grid, state.tempo, totalFrames, mixWindowBars)
+                ?.let { (it.toFloat() / totalFrames).coerceIn(0f, 1f) }
+        } else {
+            null
+        }
+    }
+
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
+    var widthPx by remember { mutableStateOf(0) }
+    val displayFraction = scrubFraction ?: fraction
+    val displayMmSs = scrubFraction?.let { framesToMmSs((it * totalFrames).toLong()) } ?: currentMmSs
+
     Column(verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(4.dp)
-                .background(UiColors.ControlTrack)
+                .height(48.dp)
+                .onSizeChanged { widthPx = it.width }
+                .then(
+                    if (seekable) {
+                        Modifier.pointerInput(totalFrames) {
+                            while (true) {
+                                awaitPointerEventScope {
+                                    val down = awaitFirstDown()
+                                    val pointerId = down.id
+                                    if (widthPx > 0) {
+                                        scrubFraction = (down.position.x / widthPx).coerceIn(0f, 1f)
+                                    }
+                                    while (true) {
+                                        val change = awaitPointerEvent().changes.firstOrNull { it.id == pointerId } ?: break
+                                        if (change.pressed) {
+                                            change.consume()
+                                            if (widthPx > 0) {
+                                                scrubFraction = (change.position.x / widthPx).coerceIn(0f, 1f)
+                                            }
+                                        } else {
+                                            change.consume()
+                                            val finalFraction = scrubFraction
+                                            if (finalFraction != null) {
+                                                onSeekRequested((finalFraction * totalFrames).toLong())
+                                            }
+                                            scrubFraction = null
+                                            break
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
                 .semantics { contentDescription = "Track progress, $currentMmSs of $totalMmSs" },
+            contentAlignment = Alignment.Center,
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(fraction)
+                    .fillMaxWidth()
                     .height(4.dp)
-                    .background(UiColors.AccentBrand),
-            )
+                    .background(UiColors.ControlTrack),
+            ) {
+                // Mix-zone highlight, drawn FIRST (bottom layer) so the position fill below can
+                // naturally overlay it once playback reaches that section - aligned to the END of
+                // the track (CenterEnd) since it always spans through to the track's own end.
+                if (mixStartFraction != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxWidth(1f - mixStartFraction)
+                            .height(4.dp)
+                            .background(UiColors.AccentActive),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxWidth(displayFraction)
+                        .height(4.dp)
+                        .background(UiColors.AccentBrand),
+                )
+            }
         }
-        Text("$currentMmSs / $totalMmSs", color = UiColors.InkSecondary, style = UiType.Display)
+        Text("$displayMmSs / $totalMmSs", color = UiColors.InkSecondary, style = UiType.Display)
     }
 }
 

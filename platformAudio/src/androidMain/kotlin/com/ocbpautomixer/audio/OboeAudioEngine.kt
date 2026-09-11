@@ -137,6 +137,15 @@ class OboeAudioEngine : AudioEnginePort {
         nativeSetDecodedSourcePaused(deckId.deckIndex(), paused)
     }
 
+    /**
+     * Story 5.1: lightweight position reset for seek — see `AudioEnginePort.seekResetDeckPosition`'s
+     * KDoc and `OboeEngine::seekResetDeckPosition`'s native counterpart for the exact semantics
+     * (flushes ring/position/EQ/stretcher, does NOT disengage the decoded source).
+     */
+    override fun seekResetDeckPosition(deckId: DeckId, audibleTargetFrame: Long) {
+        nativeSeekResetDeckPosition(deckId.deckIndex(), audibleTargetFrame)
+    }
+
     private fun underrunWatcherLoop() {
         var lastLogged = 0L
         while (running.get()) {
@@ -175,6 +184,7 @@ class OboeAudioEngine : AudioEnginePort {
     private external fun nativeUseDecodedTrackSource(deckIndex: Int)
     private external fun nativeClearDecodedTrackSource(deckIndex: Int)
     private external fun nativeSetDecodedSourcePaused(deckIndex: Int, paused: Boolean)
+    private external fun nativeSeekResetDeckPosition(deckIndex: Int, audibleTargetFrame: Long)
 
     /** Story 2.10: maps a [DeckId] to the native per-deck index (DECK_1 -> 0, DECK_2 -> 1). */
     private fun DeckId.deckIndex(): Int = when (this) {

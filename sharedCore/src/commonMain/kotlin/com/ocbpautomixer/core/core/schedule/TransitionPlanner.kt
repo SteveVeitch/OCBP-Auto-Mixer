@@ -147,4 +147,41 @@ object TransitionPlanner {
         val result = a + b
         return if (b > 0 && result < a) Long.MAX_VALUE else result
     }
+
+    /**
+     * Progress-bar mix-start preview (UX-DR12 extension): the frame — in the SAME SOURCE/decode-
+     * ahead frame space as `DeckState.positionFrames`/`DeckState.totalFrames` — at which the
+     * auto-mix engine would begin transitioning out of this track, given its beat grid, committed
+     * tempo, total duration, and the currently-selected [mixWindowBars].
+     *
+     * Computed as if "now" were track start (`playingAudibleNow = 0`) against the track's FULL
+     * audible-space duration. This intentionally matches the real engine's own call site
+     * (`MixerController.armCommittedTransition`): a track's transition is planned exactly ONCE,
+     * at the moment the PREVIOUS transition just completed and this track has only just started
+     * playing (`audiblePositionFrames` is near-zero then) — so this preview is not an
+     * approximation, it is the same deterministic search [planTransition] performs in practice,
+     * run early so the UI can show it before the engine ever commits to it.
+     *
+     * [totalSourceFrames]/the return value are in pre-stretch SOURCE-frame space (identical to
+     * [com.ocbpautomixer.core.audio.Deck.positionFrames]/`totalFrames`); [planTransition] itself
+     * only ever works in POST-STRETCH "audible" space (`BarPhaseMath`'s own coordinate, see
+     * `MixerController.onSeekRequested`'s KDoc for the exact split) — this function owns BOTH
+     * `frame / tempo` conversions at its boundary so callers never have to.
+     *
+     * Returns `null` when [totalSourceFrames] is non-positive, [tempo] is degenerate, or
+     * [planTransition] itself returns `null` (a fail-closed grid/window) — the caller should
+     * treat a `null` result as "no preview available," never a zero-length/zero-position track.
+     */
+    fun previewMixStartFrame(grid: BeatGrid, tempo: Float, totalSourceFrames: Long, mixWindowBars: Int): Long? {
+        if (totalSourceFrames <= 0L || !(tempo > 0f)) return null
+        val totalAudibleFrames = kotlin.math.round(totalSourceFrames / tempo.toDouble()).toLong()
+        val plan = planTransition(
+            playingGrid = grid,
+            playingTempo = tempo,
+            playingAudibleNow = 0L,
+            playingRemainingAudibleFrames = totalAudibleFrames,
+            mixWindowBars = mixWindowBars,
+        ) ?: return null
+        return kotlin.math.round(plan.startBoundaryFrame * tempo.toDouble()).toLong()
+    }
 }

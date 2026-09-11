@@ -166,4 +166,23 @@ interface AudioEnginePort {
      * keeps sounding.
      */
     fun setDecodedSourcePaused(deckId: DeckId, paused: Boolean)
+
+    /**
+     * Story 5.1: lightweight position reset for seek — flushes the decode ring, resets the
+     * render-side audible position counter to [audibleTargetFrame], and retires any active
+     * stretcher, but does NOT disengage the decoded source ([useDecodedTrackSource] is not
+     * undone). This lets the decoder reposition and re-fill from the new position without a full
+     * clear/re-engage cycle.
+     *
+     * Post-ship review fix: [audibleTargetFrame] MUST be in the same POST-STRETCH "audible"
+     * frame space [audiblePositionFrames] itself reports (every [com.ocbpautomixer.core.core.schedule.BarPhaseMath]
+     * bar-boundary lookup is keyed off that space) — callers seeking by a SOURCE/decode-ahead
+     * frame value (e.g. [com.ocbpautomixer.core.audio.Deck.positionFrames]) must divide by the
+     * deck's committed tempo first (mirroring `MixerController.armCommittedTransition`'s own
+     * `totalFrames / tempo` conversion). The original implementation always reset to a bare `0`
+     * regardless of where in the track the seek landed, permanently desyncing the audible counter
+     * from the track's own [com.ocbpautomixer.core.analysis.BeatGrid.startFrame] anchor for the
+     * rest of that track.
+     */
+    fun seekResetDeckPosition(deckId: DeckId, audibleTargetFrame: Long)
 }

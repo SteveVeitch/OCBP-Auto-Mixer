@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaExtractor.SEEK_TO_CLOSEST_SYNC
 import android.net.Uri
 import com.ocbpautomixer.core.audio.DecodePort
 import com.ocbpautomixer.core.audio.TrackDecoder
@@ -173,6 +174,17 @@ private class AndroidTrackDecoder(context: Context, source: AudioSource) : Track
             // INFO_OUTPUT_FORMAT_CHANGED / INFO_OUTPUT_BUFFERS_CHANGED: nothing to do, loop again.
         }
         throw IllegalStateException("MediaCodec produced no output after $MAX_FILL_ATTEMPTS attempts - possible decoder stall")
+    }
+
+    override fun seekTo(outputFrame: Long) {
+        // Convert 48 kHz output frames to microseconds (MediaExtractor's native time unit).
+        val timeUs = outputFrame * 1_000_000L / OUTPUT_SAMPLE_RATE
+        extractor.seekTo(timeUs, SEEK_TO_CLOSEST_SYNC)
+        codec.flush()
+        // Reset staged-but-unwritten frames and EOS flags so the next decode starts fresh.
+        pendingOffsetFrames = pendingFrames
+        sawInputEos = false
+        sawOutputEos = false
     }
 
     override fun close() {

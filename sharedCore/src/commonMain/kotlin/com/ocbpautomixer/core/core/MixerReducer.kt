@@ -269,6 +269,10 @@ object MixerReducer {
             // back at identity).
             is Command.DeckGainEnvelopeChanged -> deck.copy(gainEnvelope = command.ramp)
 
+            // Story 5.1: seek is a pure action — no state transition here. The position update
+            // arrives on the next DeckTransportSynced tick after the decoder repositions.
+            is Command.DeckSeekRequested -> deck
+
             is Command.CrossfaderChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
 
             is Command.MixWindowChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
@@ -322,6 +326,7 @@ object MixerReducer {
         is Command.DeckGainChanged -> deckId
         is Command.GainAutomationResumed -> deckId
         is Command.DeckGainEnvelopeChanged -> deckId
+        is Command.DeckSeekRequested -> deckId
         is Command.SelectTransportDeck -> deckId // unreachable — intercepted by the early return above; kept for exhaustiveness.
         is Command.CrossfaderChanged -> null
         is Command.MixWindowChanged -> null

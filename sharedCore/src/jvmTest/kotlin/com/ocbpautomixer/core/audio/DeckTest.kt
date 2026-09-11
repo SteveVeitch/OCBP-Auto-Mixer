@@ -30,6 +30,12 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
 
     override fun totalFrames(): Long = totalFrames.toLong()
 
+    /** Story 5.1: a real (not no-op) fake — repositions [framesDelivered] so seek tests can
+     *  assert the next [decodeNextChunk] actually resumes from the sought position. */
+    override fun seekTo(outputFrame: Long) {
+        framesDelivered = outputFrame.toInt().coerceIn(0, totalFrames)
+    }
+
     override fun close() {
         closed = true
     }
@@ -131,6 +137,62 @@ class DeckTest {
 
         assertTrue(pushedFrameCount.get() > 0, "expected the decode-ahead loop to have pushed some frames")
         assertEquals(DeckTransportState.STOPPED, deck.transportState)
+    }
+
+    @Test
+    fun `a primed deck fills the decode ring while still STOPPED and play reuses the running thread (deck-hold pre-decode 2026-09-09)`() {
+        val pushedFrameCount = AtomicInteger(0)
+        // Thread.sleep(1) per push = backpressure, so the fake (no real ring) can't race the
+        // whole file to EOS before the test calls play() (same technique as the pause test above).
+        val deck = Deck(FakeDecodePort(totalFrames = 5_000_000)) { _, count ->
+            Thread.sleep(1)
+            pushedFrameCount.addAndGet(count)
+            count
+        }
+        deck.load(source())
+        deck.prime()
+        val expectedThread = deck.ioThread
+        // The held deck stays STOPPED (deferred start) but its decode-ahead thread must be running
+        // and filling the ring (pre-decode ahead of the mix), not idling.
+        assertEquals(DeckTransportState.STOPPED, deck.transportState, "a primed deck must remain STOPPED")
+        assertNotNull(expectedThread, "prime() must start the decode-ahead thread")
+        val deadline = System.currentTimeMillis() + 2_000
+        while (pushedFrameCount.get() == 0 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertTrue(pushedFrameCount.get() > 0, "a primed deck must push decoded frames into the ring while held")
+        // sprint-change 2026-09-09 (deck-hold pre-decode): the prefill must NOT advance the
+        // projectable position - the incoming deck reads 0:00 while held so the mix never
+        // appears out of phase by the ~2-3s prefill when it actually starts.
+        assertEquals(0L, deck.positionFrames, "a primed deck must keep its position at 0:00 while held")
+
+        // play() on a primed deck must not start a second thread — it reuses the running one.
+        deck.play()
+        assertEquals(DeckTransportState.PLAYING, deck.transportState)
+        assertFalse(deck.ioThread !== expectedThread, "play() on a primed deck must reuse the running decode-ahead thread")
+        deck.stop()
+    }
+
+    @Test
+    fun `stop clears the primed state so a held deck stops filling the ring`() {
+        val pushedFrameCount = AtomicInteger(0)
+        val deck = Deck(FakeDecodePort(totalFrames = 5_000_000)) { _, count ->
+            Thread.sleep(1)
+            pushedFrameCount.addAndGet(count)
+            count
+        }
+        deck.load(source())
+        deck.prime()
+        val deadline = System.currentTimeMillis() + 500
+        while (pushedFrameCount.get() == 0 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertTrue(pushedFrameCount.get() > 0)
+        deck.stop()
+        assertEquals(DeckTransportState.STOPPED, deck.transportState)
+        val afterStop = pushedFrameCount.get()
+        Thread.sleep(150)
+        assertEquals(afterStop, pushedFrameCount.get(), "a stopped (un-primed) deck must not keep filling the ring")
     }
 
     @Test
@@ -343,6 +405,81 @@ class DeckTest {
         assertEquals(250_000L, deck.totalFrames, "a late-arriving stale open must never overwrite a subsequent load's totalFrames")
         deck.play()
         assertEquals(DeckTransportState.PLAYING, deck.transportState, "the fast load's decoder must still be the one in effect")
+        deck.stop()
+    }
+
+    @Test
+    fun `seekTo repositions the decoder and resumes playback when the deck was playing (Story 5_1)`() {
+        val pushedFrameCount = AtomicInteger(0)
+        // Thread.sleep(1) per push = backpressure, so the fake can't race to EOS between play()
+        // and seekTo() below (same technique as the primed-deck test above).
+        val deck = Deck(FakeDecodePort(totalFrames = 500_000)) { _, count ->
+            Thread.sleep(1)
+            pushedFrameCount.addAndGet(count)
+            count
+        }
+        deck.load(source())
+        deck.play()
+        var seekResetCalled = false
+
+        deck.seekTo(100_000L) { seekResetCalled = true }
+
+        assertTrue(seekResetCalled, "seekTo must call the seekReset callback to flush the ring/audible position")
+        assertEquals(100_000L, deck.positionFrames, "positionFrames must reflect the sought target immediately")
+        assertEquals(DeckTransportState.PLAYING, deck.transportState, "a playing deck must still be playing after seek")
+
+        // The decode-ahead thread must have resumed and be pushing frames again (from the new
+        // decoder position, per FakeTrackDecoder.seekTo's `framesDelivered` reposition).
+        val before = pushedFrameCount.get()
+        val deadline = System.currentTimeMillis() + 2_000
+        while (pushedFrameCount.get() == before && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertTrue(pushedFrameCount.get() > before, "decode-ahead must resume pushing frames after a seek on a playing deck")
+        deck.stop()
+    }
+
+    @Test
+    fun `seekTo stays paused when the deck was paused (Story 5_1)`() {
+        // Thread.sleep(1) per push = backpressure, so the fake (no real ring/EOS-avoidance) can't
+        // race through the whole 500_000-frame file before pause() lands (same technique as the
+        // primed-deck test above).
+        val deck = Deck(FakeDecodePort(totalFrames = 500_000)) { _, count ->
+            Thread.sleep(1)
+            count
+        }
+        deck.load(source())
+        deck.play()
+        Thread.sleep(20)
+        deck.pause()
+        assertEquals(DeckTransportState.PAUSED, deck.transportState)
+
+        deck.seekTo(50_000L) {}
+
+        assertEquals(50_000L, deck.positionFrames)
+        assertEquals(DeckTransportState.PAUSED, deck.transportState, "a paused deck must remain paused after seek")
+        deck.stop()
+    }
+
+    @Test
+    fun `seekTo is a no-op when nothing is loaded (Story 5_1)`() {
+        val deck = Deck(FakeDecodePort(totalFrames = 500_000)) { _, count -> count }
+        var seekResetCalled = false
+
+        deck.seekTo(1_000L) { seekResetCalled = true }
+
+        assertFalse(seekResetCalled, "seekTo must not touch the render side when no decoder is loaded")
+        assertEquals(0L, deck.positionFrames)
+    }
+
+    @Test
+    fun `seekTo clamps the target to totalFrames minus one (Story 5_1)`() {
+        val deck = Deck(FakeDecodePort(totalFrames = 1_000)) { _, count -> count }
+        deck.load(source())
+
+        deck.seekTo(50_000L) {}
+
+        assertEquals(999L, deck.positionFrames, "an out-of-bounds target must clamp to the last valid frame")
         deck.stop()
     }
 }

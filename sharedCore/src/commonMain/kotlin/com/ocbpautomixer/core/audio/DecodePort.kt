@@ -50,6 +50,19 @@ interface TrackDecoder {
      */
     fun totalFrames(): Long
 
+    /**
+     * Repositions the decoder to [outputFrame] (in 48 kHz output frames, matching [decodeNextChunk]'s
+     * output contract). After this call, the next [decodeNextChunk] returns audio from that position.
+     *
+     * The implementation may need to decode-and-discard frames to reach the target (MP3 has no
+     * random-access API; WAV can seek the underlying stream). This method runs on the caller's
+     * IO thread — never the real-time audio thread.
+     *
+     * Bounds: 0 <= [outputFrame] < [totalFrames]. Callers must clamp; this method does not validate.
+     * After a seek, any pending staged frames in [decodeNextChunk]'s internal buffer are discarded.
+     */
+    fun seekTo(outputFrame: Long)
+
     /** Releases all decoder resources. Safe to call more than once. */
     fun close()
 }

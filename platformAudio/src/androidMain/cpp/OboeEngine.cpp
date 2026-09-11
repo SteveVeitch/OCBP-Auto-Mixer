@@ -271,6 +271,20 @@ void OboeEngine::setDecodedSourcePaused(int32_t deckIndex, bool paused) {
     mDecodedSourcePaused[static_cast<size_t>(clampedDeckIndex(deckIndex))].store(paused, std::memory_order_relaxed);
 }
 
+// Story 5.1 (progress-bar seek): identical flush to clearDecodedTrackSource EXCEPT
+// mUsingDecodedTrackSource is left untouched - the deck stays engaged in the render graph
+// while the decoder repositions on the control/IO side. See OboeEngine.h's KDoc.
+// Post-ship review fix: mAudibleFramesConsumed resets to [audibleTargetFrame] (the Kotlin
+// caller's tempo-converted value), not an unconditional 0 - see OboeEngine.h's KDoc.
+void OboeEngine::seekResetDeckPosition(int32_t deckIndex, int64_t audibleTargetFrame) {
+    const size_t deck = static_cast<size_t>(clampedDeckIndex(deckIndex));
+    mDecodeRingBuffers[deck].clear();
+    mAudibleFramesConsumed[deck].store(audibleTargetFrame, std::memory_order_relaxed);
+    mCompletedScheduleTargets[deck].store(0, std::memory_order_relaxed);
+    resetDeckEq(static_cast<int32_t>(deck));
+    resetDeckStretcher(static_cast<int32_t>(deck));
+}
+
 int64_t OboeEngine::frameCount() const {
     return mFrameCount.load(std::memory_order_relaxed);
 }

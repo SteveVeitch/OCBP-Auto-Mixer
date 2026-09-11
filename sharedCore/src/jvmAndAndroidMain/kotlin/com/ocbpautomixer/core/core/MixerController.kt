@@ -1140,6 +1140,77 @@ class MixerController(
     }
 
     /**
+     * Story 5.1 (progress-bar seek): real seek entry point — the progress-line tap/drag gesture
+     * dispatches here. A no-op if nothing is loaded on this deck, or if the deck is not
+     * genuinely audible (PLAYING or user-PAUSED) — see the "held-deck guard" note below.
+     *
+     * [Deck.seekTo] stops the decode-ahead thread, calls [AudioEnginePort.seekResetDeckPosition]
+     * to flush the ring and reset the render-side audible position (WITHOUT disengaging the
+     * decoded source — the deck keeps playing/paused through the reposition), repositions the
+     * underlying decoder, and resumes the decode-ahead thread if the deck was playing.
+     * [Command.DeckSeekRequested] is dispatched for the command-pipeline record (AD-3); the real
+     * position update the UI reads arrives on the next `DeckTransportSynced` tick, same as every
+     * other `Deck.positionFrames` change.
+     *
+     * **Post-ship review fix 1 (audible/beat-grid coordinate mismatch):** [Deck.positionFrames]/
+     * [targetFrame] live in SOURCE-decode (pre-stretch) frame space, but
+     * [AudioEnginePort.audiblePositionFrames] — the coordinate every [BarPhaseMath] bar-boundary
+     * lookup uses — is POST-STRETCH "audible" space (`armCommittedTransition`'s own
+     * `totalFrames / tempo` conversion documents this exact split). Resetting the audible counter
+     * to a bare `0` regardless of where in the track the target actually sits (the original
+     * implementation) left it permanently out of sync with the track's own [BeatGrid.startFrame]
+     * anchor — any bar/phase math evaluated after a seek would be looking up the grid at the
+     * wrong location. The reset value is now the seek target itself, converted through the exact
+     * same `frame / tempo` division [armCommittedTransition] already uses.
+     *
+     * **Post-ship review fix 2 (auto-DJ loop silently dying on seek) — SUPERSEDED, see fix 3:**
+     * an earlier revision of this method called [interruptArmedTransition] then, if auto-DJ was
+     * engaged, discarded the freed deck's candidate and called [requestMixCycle] to re-pick from
+     * scratch — a fix for [interruptArmedTransition] cancelling [mixCycleJob] (which wraps the
+     * auto-DJ loop's ENTIRE armed-transition lifecycle, per [armCommittedTransition]'s own KDoc).
+     * That "recovery" traded one bug for another: it unconditionally threw away an already-picked,
+     * already-loaded/primed candidate on EVERY seek (even a fully armed one seconds from starting)
+     * and forced a brand-new pick+load+analysis-wait from zero — which is what made the next
+     * track never seem ready ("the next track doesn't load ready for mix" — a real, reported
+     * regression from that fix).
+     *
+     * **Post-ship review fix 3 (this revision):** does not call [interruptArmedTransition] at
+     * all. [armCommittedTransition]'s [awaitAudibleBoundary] polls
+     * [AudioEnginePort.audiblePositionFrames] on a live loop with no monotonic-forward assumption
+     * — once [AudioEnginePort.seekResetDeckPosition] correctly re-anchors that counter to the
+     * seek target (fix 1, above), any in-flight pick/arm/await for a transition on THIS deck
+     * naturally adapts to the corrected position on its very next poll tick: a forward seek past
+     * a boundary makes the await return immediately (the mix happens right away, arguably the
+     * correct outcome); a backward seek simply extends the real-time wait. Nothing needs
+     * cancelling or re-picking — the existing candidate stays intact and ready.
+     *
+     * **Held-deck guard:** only a deck reporting PLAYING or PAUSED is seeked. A STOPPED-but-
+     * loaded deck is either genuinely idle or (Story 2.9) a primed/held auto-DJ candidate
+     * silently pre-decoding for the next transition — its progress line shows 0:00 throughout the
+     * hold, so there is nothing meaningful to seek to, and [Deck.seekTo] unconditionally stops
+     * the decode-ahead thread, only restarting it when the deck WAS playing (a primed hold's own
+     * STOPPED transport state never satisfies that) — seeking a held deck would silently and
+     * permanently kill its pre-decode fill.
+     */
+    fun onSeekRequested(deckId: DeckId, targetFrame: Long) {
+        val deck = decks[deckId] ?: return
+        val current = store.state.value.decks[deckId] ?: return
+        if (current.nowPlayingTrackId == null) return
+        if (current.transportState != DeckTransportState.PLAYING && current.transportState != DeckTransportState.PAUSED) return
+        val tempo = current.tempo.takeIf { it > 0f } ?: 1f
+        deck.seekTo(targetFrame) { clampedSourceFrame ->
+            val audibleTargetFrame = Math.round(clampedSourceFrame / tempo.toDouble())
+            audioEnginePort.seekResetDeckPosition(deckId, audibleTargetFrame)
+        }
+        store.dispatch(Command.DeckSeekRequested(deckId, targetFrame))
+        // The audible position just jumped - re-anchor this deck's committed schedule onto the
+        // new position, same as onTempoChanged's post-change republish. Deliberately does NOT
+        // interrupt any armed transition (see fix 3 above) - the existing candidate/plan stays
+        // intact and self-corrects against the newly-reset audible position.
+        publishScheduleIfDue(deckId)
+    }
+
+    /**
      * Story 2.26 (gain fader, sprint-change-proposal-2026-09-10-gain-fader.md): the real per-deck
      * gain entry point — ARRIVES at the deck's audible level exactly now.
      *

@@ -87,6 +87,15 @@ class Deck(
     private val running = AtomicBoolean(false)
 
     /**
+     * sprint-change 2026-09-09 (deck-hold pre-decode): set by [prime] and cleared by [play] /
+     * [stop]. When true the decode-ahead loop fills the ring while [transportState] stays
+     * [DeckTransportState.STOPPED] — the deck is held (preloaded) for a deferred start. The loop
+     * decodes and pushes frames as long as `transportState == PLAYING || primed`.
+     */
+    @Volatile
+    private var primed = false
+
+    /**
      * sprint-change 2026-09-09 (follow-up): made `internal` so the naive decode-ahead thread
      * priority discipline (see [DECODE_AHEAD_THREAD_PRIORITY]) is assertable in `jvmTest` —
      * the same test seam pattern `DesktopAudioEngine` uses for its render-graph stages.
@@ -208,9 +217,50 @@ class Deck(
         }
     }
 
+    /** sprint-change 2026-09-09 (deck-hold pre-decode): starts the decode-ahead thread so it
+     *  fills the ring while the deck stays [DeckTransportState.STOPPED] (held for a deferred
+     *  start). This is the bridge between [load] (decoder ready, ring empty) and [play] (ring
+     *  drained by the writer): without priming the held deck's decode ring is empty when
+     *  [play] fires, so the writer underruns on the first ~few chunks (~49 at 10 ms each ≈ 0.5 s
+     *  of stutter at the transition). With priming the decode-ahead thread fills the ring to
+     *  capacity during the hold; [play] at the bar boundary flips [transportState] to PLAYING
+     *  (the already-running decode thread stops idling and starts pushing frames) and the writer
+     *  finds a full ring immediately — zero burst, plus the next track is decoded ahead of the mix
+     *  as the auto-DJ design intended.
+     *
+     *  The decode-ahead loop runs at [DECODE_AHEAD_THREAD_PRIORITY] (same low-priority policy as
+     *  [play]'s own thread). [play] on a primed deck simply flips [transportState] and clears
+     *  [primed] without attempting to start a second thread ([running] is already true). [stop]
+     *  also clears [primed] and joins the thread as usual.
+     *
+     *  Deck layout during a primed hold:
+     *  - [transportState] = STOPPED (projection shows deck as stopped; decoder is present, so
+     *    [isAtEndOfStream] is false — the natural-EOS sweep correctly skips this deck).
+     *  - Engine-side: [AudioEnginePort.useDecodedTrackSource] already set;
+     *    [AudioEnginePort.setDecodedSourcePaused] set to true by the caller; the writer skips
+     *    the paused deck (no underrun while the ring fills).
+     *  - Decode-ahead: thread running, fills decode ring to capacity then backs off (ring-full);
+     *    positionFrames stays at 0 while primed (sprint-change 2026-09-09: the prefill must not
+     *    advance the projectable position - the incoming deck reports 0:00 until it actually
+     *    plays, so the mix never appears out of phase by the prefill amount; the guard lives in
+     *    [decodeAheadLoop]).
+     */
+    fun prime() {
+        if (decoder == null) return
+        primed = true
+        if (running.compareAndSet(false, true)) {
+            val thread = Thread(::decodeAheadLoop, "ocbp-deck-decode-io")
+            thread.isDaemon = true
+            thread.priority = DECODE_AHEAD_THREAD_PRIORITY
+            ioThread = thread
+            thread.start()
+        }
+    }
+
     fun play() {
         if (decoder == null) return
         transportState = DeckTransportState.PLAYING
+        primed = false
         if (running.compareAndSet(false, true)) {
             val thread = Thread(::decodeAheadLoop, "ocbp-deck-decode-io")
             thread.isDaemon = true
@@ -245,6 +295,7 @@ class Deck(
             loadGeneration.incrementAndGet()
         }
         transportState = DeckTransportState.STOPPED
+        primed = false
         running.set(false)
         ioThread?.join(JOIN_TIMEOUT_MS)
         ioThread = null
@@ -261,10 +312,61 @@ class Deck(
     val isAtEndOfStream: Boolean
         get() = decoder == null && transportState == DeckTransportState.STOPPED
 
+    /**
+     * Repositions playback to [targetFrame] (in 48 kHz output frames). Stops the decode-ahead
+     * thread, flushes the ring buffer via [seekReset] (passed the CLAMPED target frame, so the
+     * caller can reset the render-side position to a value that actually corresponds to this
+     * seek rather than an unconditional `0` — post-ship review fix, see
+     * `MixerController.onSeekRequested`'s KDoc for the coordinate-mismatch this closed),
+     * repositions the decoder, resets [positionFrames], and resumes playback if the deck was
+     * playing. If paused, stays paused at the new position. No-op when no decoder is loaded or
+     * [targetFrame] is out of bounds.
+     *
+     * Runs on the control thread — the decode-thread join may block briefly (same bounded wait
+     * as [stop]), and the decoder reposition may also block (MP3 decode-and-discard on desktop).
+     */
+    fun seekTo(targetFrame: Long, seekReset: (Long) -> Unit) {
+        val currentDecoder = decoder ?: return
+        val clampedFrame = targetFrame.coerceIn(0, (totalFrames - 1).coerceAtLeast(0))
+        val wasPlaying = transportState == DeckTransportState.PLAYING
+
+        // Stop the decode-ahead thread (same bounded join as [stop]).
+        running.set(false)
+        ioThread?.join(JOIN_TIMEOUT_MS)
+        ioThread = null
+
+        // Flush the ring buffer and reset the render-side position.
+        seekReset(clampedFrame)
+
+        // Reposition the decoder.
+        try {
+            currentDecoder.seekTo(clampedFrame)
+        } catch (e: Exception) {
+            lastError = "Seek failed - this file could not be decoded."
+            transportState = DeckTransportState.STOPPED
+            return
+        }
+
+        // Reset the decode-ahead proxy to the target.
+        positionFrames = clampedFrame
+
+        // Resume playback if the deck was playing.
+        if (wasPlaying) {
+            transportState = DeckTransportState.PLAYING
+            if (running.compareAndSet(false, true)) {
+                val thread = Thread(::decodeAheadLoop, "ocbp-deck-decode-io")
+                thread.isDaemon = true
+                thread.priority = DECODE_AHEAD_THREAD_PRIORITY
+                ioThread = thread
+                thread.start()
+            }
+        }
+    }
+
     private fun decodeAheadLoop() {
         val chunk = FloatArray(CHUNK_FRAMES * CHANNELS)
         while (running.get()) {
-            if (transportState != DeckTransportState.PLAYING) {
+            if (transportState != DeckTransportState.PLAYING && !primed) {
                 Thread.sleep(IDLE_POLL_MS)
                 continue
             }
@@ -295,7 +397,7 @@ class Deck(
                 break
             }
             var offsetFrames = 0
-            while (offsetFrames < framesDecoded && running.get() && transportState == DeckTransportState.PLAYING) {
+            while (offsetFrames < framesDecoded && running.get() && (transportState == DeckTransportState.PLAYING || primed)) {
                 val remainingFrames = framesDecoded - offsetFrames
                 val slice = if (offsetFrames == 0) {
                     chunk
@@ -312,7 +414,12 @@ class Deck(
                     // `accepted`-frames count already computed as a side effect of feeding the
                     // ring buffer - see positionFrames' own KDoc for the "decode-ahead proxy, not
                     // true audible position" caveat.
-                    positionFrames += accepted
+                    // sprint-change 2026-09-09 (deck-hold pre-decode): a PRIMED-but-held deck must
+                    // NOT advance the position proxy while it only pre-fills its ring. The incoming
+                    // deck's audible position starts at 0:00 on play, so the proxy must read 0:00
+                    // too - otherwise the deck appears ~2-3s (the prefill) into its track before it
+                    // ever sounds, and the mix reads as out of phase.
+                    if (!primed) positionFrames += accepted
                 }
             }
         }

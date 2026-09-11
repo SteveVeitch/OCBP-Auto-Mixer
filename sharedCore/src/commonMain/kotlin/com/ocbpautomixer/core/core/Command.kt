@@ -248,6 +248,14 @@ sealed interface Command {
     data class AutoDjEngagedChanged(val engaged: Boolean) : Command
 
     /**
+     * Story 5.1: user-initiated seek to [targetFrame] (48 kHz output frames) within the loaded
+     * track. Dispatched by the progress-line tap/drag gesture; handled by `MixerController` which
+     * performs the actual decoder reposition. The reducer treats this as a pure pass-through — the
+     * real position update arrives on the next `DeckTransportSynced` tick.
+     */
+    data class DeckSeekRequested(val deckId: DeckId, val targetFrame: Long) : Command
+
+    /**
      * Story 4.1 (AD-5): replaces the ENTIRE [MixerState] with a restored session snapshot's
      * mixer state (deck states, EQ, tempo, crossfader, automation-engaged flags — AC-3). Carries
      * the full pre-restored state produced by the epoch re-anchor (see

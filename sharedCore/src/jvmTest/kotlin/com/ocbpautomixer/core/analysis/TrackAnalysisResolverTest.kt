@@ -79,6 +79,9 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         return toDeliver
     }
     override fun totalFrames(): Long = totalFrames.toLong()
+    override fun seekTo(outputFrame: Long) {
+        delivered = outputFrame.toInt().coerceIn(0, totalFrames)
+    }
     override fun close() = Unit
 }
 

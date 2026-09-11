@@ -192,6 +192,12 @@ development_status:
   4-4-cross-target-parity-gate: done
   epic-4-retrospective: optional
 
+  # Epic 5: not part of the original epics.md breakdown - filed ad hoc to close the Epic 2
+  # action item below (progress-bar tap-to-move/seek, explicitly descoped 2026-09-01 pending
+  # its own future story).
+  epic-5: in-progress
+  5-1-progress-bar-seek: review
+
 action_items:
   - epic: 1
     action: "Unify the two schema-migration mechanisms (desktop hand-rolled ALTER vs. Android PRAGMA user_version) onto a single path"
@@ -264,31 +270,31 @@ action_items:
   - epic: 2
     action: "Master volume, EQ (bass/mid/treble), and the crossfader were all confirmed unwired to real audio output on both platforms (zero render-graph consumption; EQ is a literal no-op passthrough) despite Stories 2.7/2.9 being done. Those stories correctly delivered the UI/command-pipeline/bidirectional-true-state scope they actually specified; the audible behavior was simply never implemented past the passthrough stubs, and (for EQ) a prior deferred-decision note was never actually put to the project owner."
     owner: "Amelia (Dev)"
-    status: open
-    note: "Discovered 2026-08-28 via manual test on both platforms. Project owner decided (2026-08-28): all three must become real (not accepted as control-surface-only/automation-only). See sprint-change-proposal-2026-08-28.md — closes via new Stories 2-18 (master volume + crossfader) and 2-19 (real EQ DSP, likely needs its own build-spike)."
+    status: done
+    note: "Discovered 2026-08-28 via manual test on both platforms. Project owner decided (2026-08-28): all three must become real (not accepted as control-surface-only/automation-only). See sprint-change-proposal-2026-08-28.md — closes via new Stories 2-18 (master volume + crossfader) and 2-19 (real EQ DSP, likely needs its own build-spike). RESOLVED 2026-09-10: closed via Stories 2-18 (master volume + crossfader audio wiring) and 2-19 (real EQ DSP) — both done with code review closed 2026-08-30 (AC-7 human-ear pass deferred to the Story 4.4 parity gate)."
   - epic: 3
     action: "Story 3.5's on-device verification (both platforms, real MP3 library) found that once auto-DJ is engaged, tracks are cut to roughly 10-20 seconds each before the next crossfade begins, rather than playing through a substantial portion of each track's runtime the way a real DJ set would. Root cause: TransitionPlanner.MIN_LEAD_BARS = 1 (Story 3.2) means every committed mix cycle starts its transition as soon as 1 bar after the pick, regardless of how much of the track remains; combined with the loop-continuation hook (Story 3.5, already correctly implemented) re-triggering requestMixCycle immediately on every transition completion, the cycle repeats every ~10-20 seconds indefinitely. An 8-track test library exhausted its entire no-repeat pool (POOL_EXHAUSTED_MESSAGE, 'No suitable next track found in this library.') in well under a minute on both Android and Windows desktop. Story 3.5's own ACs (no dead air, continuous alternation, event-driven, user-input-doesn't-cancel-the-loop) are all genuinely satisfied by this behavior — this is not a Story 3.5 defect — but the PRD's success metric ('a 45-minute hands-free session... with no trainwreck', UJ-3) is not achievable in practice with this pacing. This is Story 3.2/3.4 territory (TransitionPlanner's start-boundary selection and/or gating when the loop-continuation hook fires), out of Story 3.5's scope to fix."
     owner: "Amelia (Dev) / Winston (Arch)"
-    status: open
-    note: "Discovered 2026-08-28 during genuine on-device verification (uiautomator-driven on the ocbp_fold AVD; Win32-automation-driven on Windows desktop) of Story 3.5's corrected scope. Filed as new backlog story 3-8-transition-pacing-and-track-runtime rather than fixed inline — needs a design decision (e.g. only re-arming the next mix cycle once the currently-playing track's own remaining runway drops below some threshold, vs. TransitionPlanner picking a later boundary by default) that should go through Winston (Architect) before implementation, since it touches AD-20's frame-scheduling contract and Story 3.2/3.4's already-shipped, tested TransitionPlanner. User confirmed (2026-08-28): proceed by filing this separately rather than expanding Story 3.5's scope to fix it now."
+    status: done
+    note: "Discovered 2026-08-28 during genuine on-device verification (uiautomator-driven on the ocbp_fold AVD; Win32-automation-driven on Windows desktop) of Story 3.5's corrected scope. Filed as new backlog story 3-8-transition-pacing-and-track-runtime rather than fixed inline — needs a design decision (e.g. only re-arming the next mix cycle once the currently-playing track's own remaining runway drops below some threshold, vs. TransitionPlanner picking a later boundary by default) that should go through Winston (Architect) before implementation, since it touches AD-20's frame-scheduling contract and Story 3.2/3.4's already-shipped, tested TransitionPlanner. User confirmed (2026-08-28): proceed by filing this separately rather than expanding Story 3.5's scope to fix it now. RESOLVED 2026-09-10: closed via Story 3-8-transition-pacing-and-track-runtime — done, code review closed 2026-08-30 (Long-arithmetic hardening, multi-cycle AC-6 test, cap-boundary/midpoint-runway asserts, indent fix)."
   - epic: 2
-    action: "Progress-bar tap-to-move (seek) was requested alongside Master Volume/EQ/Crossfader tap-to-move but explicitly descoped by the project owner after investigation found no seek infrastructure exists in either audio engine today (MixerController.kt:412: \"decode-seek infrastructure does not exist\") — a materially larger lift than the other three (real Android MediaExtractor/desktop decode-ring repositioning, not just a UI gesture)."
+    action: "Progress-bar tap-to-move (seek) was requested alongside Master Volume/EQ/Crossfader tap-to-move but explicitly descoped by the project owner after investigation found no seek infrastructure exists in either audio engine today (MixerController.kt:412: \"decode-seek infrastructure does not exist\") - a materially larger lift than the other three (real Android MediaExtractor/desktop decode-ring repositioning, not just a UI gesture)."
     owner: "Winston (Arch) / Amelia (Dev)"
-    status: open
-    note: "Discovered 2026-09-01 during sprint-change-proposal-2026-09-01.md's investigation. File as its own future story when prioritized; the progress line stays read-only in Stories 2-20/2-21."
+    status: done
+    note: "Discovered 2026-09-01 during sprint-change-proposal-2026-09-01.md's investigation. RESOLVED 2026-09-11: closed via Story 5-1-progress-bar-seek - full decode-seek infrastructure built (TrackDecoder.seekTo per platform, Deck.seekTo, DeckSeekRequested command, MixerController.onSeekRequested, AudioEnginePort.seekResetDeckPosition incl. Android native OboeEngine), progress line now supports tap-to-seek + drag-to-scrub. sharedCore/composeApp/platformAudio(desktop) test suites green; Android/Oboe native path implemented mirroring the existing clearDecodedTrackSource pattern but not build-verified in this session (no NDK toolchain invoked) - flag for on-device verification."
   - epic: 4
     action: "Story 4.4 (cross-target parity gate) is done and signed off against the pre-2026-09-01 transport/window-size/mix-window/gesture behavior. Stories 2-20/2-21/2-22/3-9 all change user-visible, cross-target-relevant surfaces 4.4 already tested (unified transport active-deck resolution, tap-to-move, window dimensions, mix-window bar options)."
     owner: "Murat (Test) / Amelia (Dev)"
     status: open
     note: "Filed 2026-09-01 via sprint-change-proposal-2026-09-01.md. Partially re-verify parity on these specific surfaces on both targets once 2-20/2-21/2-22/3-9 ship — a follow-up spot-check, not a full re-run of 4.4 itself."
 
-  - epic: 4
+- epic: 4
     action: "Android APK was stale (lastUpdateTime 2026-09-02 03:25) and predates Stories 2.20/2.21/2.22/3-9, so the ocbp_fold emulator showed pre-3-9 UI (4/8/16 bars, left-aligned EQ) while Windows showed current source - a process/parity gap, not a code bug."
     owner: "Amelia (Dev)"
-    status: open
-    note: "Filed 2026-09-03 via sprint-change-proposal-2026-09-03.md. Rebuild + :composeApp:installDebug from current source and re-verify the deck/EQ/bars surfaces on both targets; fold a 'reinstall from current source before manual parity pass' step into the standing parity method notes."
-  - epic: 4
+    status: done
+    note: "Filed 2026-09-03 via sprint-change-proposal-2026-09-03.md. Rebuild + :composeApp:installDebug from current source and re-verify the deck/EQ/bars surfaces on both targets; fold a 'reinstall from current source before manual parity pass' step into the standing parity method notes. CLOSED 2026-09-10: project owner confirmed resolved - Android reinstalled from current source; the divergence was the stale install, not a code bug. The 'reinstall from current source before manual parity pass' step remains standing method practice."
+- epic: 4
     action: "Android plays no audio (A4). Native Oboe engine is proven functional; default gains are identity; gap is unconfirmed between the app MediaCodec-Decode->ring->callback path or the emulator/host audio routing."
     owner: "Amelia (Dev) / Murat (Test)"
-    status: open
-    note: "Filed 2026-09-03 via sprint-change-proposal-2026-09-03.md. Diagnostic-first, no code until root-caused: rebuild + install current debug APK, run AudioEngineSoakActivity (440 Hz tone; adb logcat -s OboeEngine OboeAudioEngine ocbp-android-underrun-watcher), then isolate engine vs. app-path vs. host routing; file a story with the confirmed root cause."
+    status: done
+    note: "Filed 2026-09-03 via sprint-change-proposal-2026-09-03.md. Diagnostic-first, no code until root-caused: rebuild + install current debug APK, run AudioEngineSoakActivity (440 Hz tone; adb logcat -s OboeEngine OboeAudioEngine ocbp-android-underrun-watcher), then isolate engine vs. app-path vs. host routing; file a story with the confirmed root cause. CLOSED 2026-09-10: project owner re-verified — Android does play audio; the earlier 'no audio' report is not an actual issue. No code change made."

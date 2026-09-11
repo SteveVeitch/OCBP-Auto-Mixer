@@ -318,6 +318,8 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         // even when line-open fails on a device-less machine.
         frameCounter.set(0)
         underrunCounter.set(0)
+        deckUr1 = 0L
+        deckUr2 = 0L
         ringBufferStub.reset()
         deckSources.values.forEach {
             it.decodeRingBuffer.clear()
@@ -509,6 +511,29 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         deckSources.getValue(deckId).decodedSourcePaused = paused
     }
 
+    /**
+     * Story 5.1: lightweight position reset for seek — same ring/position/stretcher flush as
+     * [clearDecodedTrackSource] but WITHOUT disengaging the decoded source. The decode-ahead
+     * thread continues filling from the repositioned decoder.
+     *
+     * Post-ship review fix: resets [DeckSource.audibleFramesConsumed] to [audibleTargetFrame]
+     * (the caller's already tempo-converted value — see the interface KDoc), not an unconditional
+     * `0` — the original bug left this counter permanently desynced from the track's own beat
+     * grid anchor for the rest of the track after any seek.
+     */
+    override fun seekResetDeckPosition(deckId: DeckId, audibleTargetFrame: Long) {
+        val source = deckSources.getValue(deckId)
+        source.decodeRingBuffer.clear()
+        source.audibleFramesConsumed.set(audibleTargetFrame)
+        source.completedScheduleTargets.set(0)
+        source.resetEq()
+        if (running.get()) {
+            source.stretchRetirePending.set(true)
+        } else {
+            source.performStretcherRetire()
+        }
+    }
+
     /** Story 2.10: true while at least one deck has its decoded source engaged - the render loop
      *  then mixes decks instead of falling back to the Story 2.1 test tone. */
     private fun anyDeckUsingDecodedSource(): Boolean =
@@ -581,6 +606,10 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             // to identity (no stale replay, no dropped frames). Sets [lastChunkRingDry] as the
             // honest starvation signal for underrun accounting.
             val outFrames = routeThroughStretcher(source, temposByDeck[deckId], target, frames)
+            // sprint-change 2026-09-09 (per-deck underrun attribution): capture THIS deck's
+            // starvation decision immediately - lastChunkRingDry is a shared writer scratch that
+            // the next deck's call overwrites before the sum below otherwise reads it.
+            val chunkDry = lastChunkRingDry
 
             // --- Story 2.19: real per-deck 3-band EQ (AD-2 chain order: stretch -> EQ -> gain) ---
             // Cascaded bass -> mid -> treble, each band's own left/right filter state, applied to
@@ -658,8 +687,9 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             if (outFrames < frames) {
                 java.util.Arrays.fill(target, outFrames * CHANNELS, frames * CHANNELS, 0f)
             }
-            if (lastChunkRingDry) {
+            if (chunkDry) {
                 anyPartialRead = true
+                if (deckId == DeckId.DECK_1) deckUr1++ else deckUr2++
             }
             if (target === mixScratch) {
                 for (i in 0 until frames * CHANNELS) {
@@ -944,29 +974,37 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
     }
 
     /** AC-4: control-side underrun logging, polled off the real-time writer thread entirely - the
-     *  writer thread only increments an atomic, never logs inline (AD-14). */
+     *  writer thread only increments an atomic, never logs inline (AD-14). Gate driven: the
+     *  per-tick writer diagnostics (hydrated ring depth, producer starvation, cadence) are hidden
+     *  by default so stdout only carries the original underrun counter; set the
+     *  `OCBP_DESKTOP_DIAG` environment variable to 1/true to re-enable the diagnostic flood. */
     private fun underrunWatcherLoop() {
         var lastLogged = 0L
+        val diagEnabled = System.getenv("OCBP_DESKTOP_DIAG")?.let {
+            it.equals("1", ignoreCase = true) || it.equals("true", ignoreCase = true)
+        } ?: false
         while (running.get()) {
             val current = underrunCounter.get()
             if (current != lastLogged) {
-                println("[DesktopAudioEngine] underrun count is now $current (+${current - lastLogged})")
+                println("[DesktopAudioEngine] underrun count is now $current (+${current - lastLogged}) [d1Ur=$deckUr1 d2Ur=$deckUr2]")
                 lastLogged = current
             }
-            line?.let { l ->
-                val chunks = writerChunks
-                if (chunks > 0) {
-                    val d1 = deckSources[DeckId.DECK_1]
-                    val d2 = deckSources[DeckId.DECK_2]
-                    println(
-                        "[DesktopAudioEngine] writer diag: avgMs=${"%.2f".format(writerSumNanos / chunks / 1_000_000.0)} " +
-                            "maxMs=${"%.2f".format(writerMaxNanos / 1_000_000.0)} avail=${l.available()} " +
-                            "deckUr=$deckUnderruns lineUr=$lineUnderruns " +
-                            "d1grown=${d1?.decodeRingBuffer?.availableToRead()} d1post=${d1?.postStretchRing?.availableToRead()} d1using=${d1?.usingDecodedTrackSource} d1eng=${d1?.stretchProducerEngaged} " +
-                            "d1starve=${d1?.stretchProducerDecodeStarvation} " +
-                            "d2grown=${d2?.decodeRingBuffer?.availableToRead()} d2post=${d2?.postStretchRing?.availableToRead()} d2using=${d2?.usingDecodedTrackSource} d2eng=${d2?.stretchProducerEngaged} " +
-                            "d2starve=${d2?.stretchProducerDecodeStarvation}",
-                    )
+            if (diagEnabled) {
+                line?.let { l ->
+                    val chunks = writerChunks
+                    if (chunks > 0) {
+                        val d1 = deckSources[DeckId.DECK_1]
+                        val d2 = deckSources[DeckId.DECK_2]
+                        println(
+                            "[DesktopAudioEngine] writer diag: avgMs=${"%.2f".format(writerSumNanos / chunks / 1_000_000.0)} " +
+                                "maxMs=${"%.2f".format(writerMaxNanos / 1_000_000.0)} avail=${l.available()} " +
+                                "deckUr=$deckUnderruns lineUr=$lineUnderruns d1Ur=$deckUr1 d2Ur=$deckUr2 " +
+                                "d1grown=${d1?.decodeRingBuffer?.availableToRead()} d1post=${d1?.postStretchRing?.availableToRead()} d1using=${d1?.usingDecodedTrackSource} d1eng=${d1?.stretchProducerEngaged} " +
+                                "d1starve=${d1?.stretchProducerDecodeStarvation} " +
+                                "d2grown=${d2?.decodeRingBuffer?.availableToRead()} d2post=${d2?.postStretchRing?.availableToRead()} d2using=${d2?.usingDecodedTrackSource} d2eng=${d2?.stretchProducerEngaged} " +
+                                "d2starve=${d2?.stretchProducerDecodeStarvation}",
+                        )
+                    }
                 }
             }
             Thread.sleep(UNDERRUN_WATCH_INTERVAL_MS)
@@ -980,6 +1018,9 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
     @Volatile private var writerMaxNanos = 0L
     @Volatile internal var deckUnderruns = 0L
     @Volatile internal var lineUnderruns = 0L
+    // sprint-change 2026-09-09: per-deck underrun attribution (writer increments, watcher logs).
+    @Volatile internal var deckUr1 = 0L
+    @Volatile internal var deckUr2 = 0L
     @Volatile internal var lastDecodeRingFrames = 0
     @Volatile internal var lastStretchRingFrames = 0
     @Volatile internal var lastProducerStarvation = false

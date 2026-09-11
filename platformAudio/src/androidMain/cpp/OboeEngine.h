@@ -96,6 +96,16 @@ public:
     // Story 2.3 review: pauses/resumes without draining the ring - resume continues exactly
     // where playback left off (Task 3's "PAUSED/STOPPED feed silence" requirement).
     void setDecodedSourcePaused(int32_t deckIndex, bool paused);
+    // Story 5.1 (progress-bar seek): lightweight position reset for seek - same ring/position/
+    // EQ/stretcher flush as clearDecodedTrackSource, but does NOT clear mUsingDecodedTrackSource
+    // (the deck stays engaged through the reposition - the decode-ahead thread refills from the
+    // new position without a full clear/re-engage cycle). Mirrors DesktopAudioEngine.kt's
+    // seekResetDeckPosition exactly. Post-ship review fix: [audibleTargetFrame] resets
+    // mAudibleFramesConsumed to the caller's already tempo-converted value (Kotlin side divides
+    // by the committed tempo before crossing the JNI boundary) instead of an unconditional 0 -
+    // otherwise the counter desyncs from the track's own beat-grid anchor for the rest of the
+    // track after any seek (see AudioEnginePort.kt's KDoc for the full rationale).
+    void seekResetDeckPosition(int32_t deckIndex, int64_t audibleTargetFrame);
 
     int64_t frameCount() const;
     int64_t underrunCount() const;

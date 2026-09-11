@@ -273,6 +273,14 @@ class MixerReducerTest {
     }
 
     @Test
+    fun `DeckSeekRequested is a pure pass-through with no state change (Story 5_1)`() {
+        val loaded = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, 1L, "T"))
+        val seeked = MixerReducer.reduce(loaded, Command.DeckSeekRequested(DeckId.DECK_1, 12_345L))
+
+        assertEquals(loaded, seeked, "seek is a pure action - the real position update arrives via the next DeckTransportSynced tick, not this command")
+    }
+
+    @Test
     fun `SelectTransportDeck sets transportTargetDeckId without touching any deck`() {
         val state = MixerState()
         val selected = MixerReducer.reduce(state, Command.SelectTransportDeck(DeckId.DECK_2))

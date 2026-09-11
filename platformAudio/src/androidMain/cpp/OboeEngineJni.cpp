@@ -169,4 +169,9 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetDecodedSourcePaused(JNIEnv
     engineInstance()->setDecodedSourcePaused(deckIndex, paused);
 }
 
+JNIEXPORT void JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSeekResetDeckPosition(JNIEnv *, jobject, jint deckIndex, jlong audibleTargetFrame) {
+    engineInstance()->seekResetDeckPosition(deckIndex, audibleTargetFrame);
+}
+
 } // extern "C"

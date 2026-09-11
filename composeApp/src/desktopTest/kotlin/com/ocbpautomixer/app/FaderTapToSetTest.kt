@@ -127,6 +127,8 @@ class FaderTapToSetTest {
                     onTempoChanged = {},
                     onSpeedBump = {},
                     onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
                 )
             }
         }
@@ -163,6 +165,8 @@ class FaderTapToSetTest {
                     onTempoChanged = {},
                     onSpeedBump = {},
                     onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
                 )
             }
         }
@@ -197,6 +201,8 @@ class FaderTapToSetTest {
                     onTempoChanged = { tempoValues.add(it) },
                     onSpeedBump = {},
                     onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
                 )
             }
         }
@@ -250,6 +256,8 @@ class FaderTapToSetTest {
                     onTempoChanged = {},
                     onSpeedBump = {},
                     onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
                 )
             }
         }
@@ -291,6 +299,8 @@ class FaderTapToSetTest {
                     onTempoChanged = {},
                     onSpeedBump = {},
                     onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
                 )
             }
         }
@@ -324,6 +334,8 @@ class FaderTapToSetTest {
                     onTempoChanged = {},
                     onSpeedBump = {},
                     onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
                 )
             }
         }

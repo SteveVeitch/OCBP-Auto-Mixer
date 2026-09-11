@@ -103,12 +103,14 @@ fun MixerScreen(
     onTempoChangedDeck1: (Float) -> Unit,
     onSpeedBumpDeck1: (Float) -> Unit,
     onJogNudgeDeck1: (Float) -> Unit,
+    onSeekRequestedDeck1: (Long) -> Unit,
     onLoadDeck2: () -> Unit,
     onEqChangedDeck2: (EqBand, Float) -> Unit,
     onGainChangedDeck2: (Float) -> Unit,
     onTempoChangedDeck2: (Float) -> Unit,
     onSpeedBumpDeck2: (Float) -> Unit,
     onJogNudgeDeck2: (Float) -> Unit,
+    onSeekRequestedDeck2: (Long) -> Unit,
     masterVolume: Float,
     onMasterVolumeChanged: (Float) -> Unit,
     crossfader: Float,
@@ -147,6 +149,8 @@ fun MixerScreen(
                         onTempoChanged = onTempoChangedDeck1,
                         onSpeedBump = onSpeedBumpDeck1,
                         onJogNudge = onJogNudgeDeck1,
+                        onSeekRequested = onSeekRequestedDeck1,
+                        mixWindowBars = mixWindowBars,
                         modifier = Modifier.weight(1f),
                     )
                     DeckColumn(
@@ -163,6 +167,8 @@ fun MixerScreen(
                         onTempoChanged = onTempoChangedDeck2,
                         onSpeedBump = onSpeedBumpDeck2,
                         onJogNudge = onJogNudgeDeck2,
+                        onSeekRequested = onSeekRequestedDeck2,
+                        mixWindowBars = mixWindowBars,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -257,6 +263,8 @@ fun MixerScreen(
                             onTempoChanged = onTempoChangedDeck1,
                             onSpeedBump = onSpeedBumpDeck1,
                             onJogNudge = onJogNudgeDeck1,
+                            onSeekRequested = onSeekRequestedDeck1,
+                            mixWindowBars = mixWindowBars,
                             modifier = Modifier.weight(1f),
                         )
                         // Story 2.20 (AC-4): folded's transport ALWAYS targets Deck 1 directly
