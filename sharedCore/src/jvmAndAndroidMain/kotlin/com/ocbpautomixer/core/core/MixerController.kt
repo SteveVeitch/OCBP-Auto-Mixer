@@ -11,6 +11,9 @@ import com.ocbpautomixer.core.audio.GainRamp
 import com.ocbpautomixer.core.audio.MixSchedule
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.schedule.BarPhaseMath
+import com.ocbpautomixer.core.core.schedule.DeckEqAutomation
+import com.ocbpautomixer.core.core.schedule.TransitionPattern
+import com.ocbpautomixer.core.core.schedule.TransitionPatternRegistry
 import com.ocbpautomixer.core.core.schedule.TransitionPlanner
 import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
@@ -37,6 +40,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.coroutineScope
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
@@ -161,6 +165,14 @@ class MixerController(
      * Expiry degrades to acting immediately (start/stop now) — never a hang.
      */
     private val transitionMaxStalledPolls: Int = DEFAULT_TRANSITION_MAX_STALLED_POLLS,
+    /**
+     * Mix-patterns: the product seam for choosing WHICH [TransitionPattern] a committed transition
+     * plays. Defaults to a uniform random pick from [TransitionPatternRegistry] — the "random
+     * selection of how the mix occurs" behavior — and is injectable so tests can pin a fixed
+     * pattern (exact envelope assertions stay deterministic). Adding a pattern to the registry is
+     * all it takes for the rotation to include it.
+     */
+    private val transitionPatternSelector: () -> TransitionPattern = TransitionPatternRegistry::random,
     /**
      * Story 4.1 (FR-4.2, AD-5): the session store backing [saveSession]/[restoreSession].
      * Nullable so tests of earlier stories construct the controller unchanged; production wiring
@@ -1603,34 +1615,43 @@ class MixerController(
                 playingAudibleNow = audibleNow,
                 playingRemainingAudibleFrames = remainingAudibleFrames,
                 mixWindowBars = store.state.value.mixWindowBars,
+                pattern = transitionPatternSelector(),
             )
             if (transitionPlan == null) {
                 degradeAndContinueLoop(playingDeckId, freedDeckId, Command.MIX_CYCLE_NO_EXIT_MESSAGE)
                 return
             }
+            // Mix-patterns: the committed plan's ordered phases (the classic single-phase plan is
+            // a one-element list — this block then degenerates to exactly the historical flow).
+            val phases = transitionPlan.phases
             armed = true
             coroutineContext.ensureActive() // cooperative checkpoints: an interrupted arm never half-commits ramps
             // Story 2.26 review patch: each envelope commit now records its TRUE ramp into
             // [automationEnvelopes] atomically with the render publish (same critical section) —
             // a concurrent gain-resume hand-back can no longer observe a torn publish-without-record
             // and overwrite a freshly armed ramp with its own.
-            publishEnvelopeChangeAndRecord(playingDeckId, transitionPlan.outgoing)
+            publishEnvelopeChangeAndRecord(playingDeckId, phases.first().outgoing)
             coroutineContext.ensureActive()
             // Story 3.10 F3: shift the incoming fade-in by the pre-roll so it spans
             // [preRoll, preRoll + window) in the incoming deck's OWN audible space (the deck is
             // started preRoll frames before the boundary). At preRoll == 0 shiftedBy returns the
             // legacy ramp byte-identical (GainRamp(0, window, 0, 1)).
-            publishEnvelopeChangeAndRecord(freedDeckId, transitionPlan.incoming.shiftedBy(preRollFrames))
+            publishEnvelopeChangeAndRecord(freedDeckId, phases.first().incoming.shiftedBy(preRollFrames))
             // Story 2.26 (gain fader): mirror BOTH decks' TRUE automation envelopes into state
             // (Command.DeckGainEnvelopeChanged) — the fader's readback rides the live envelope
             // value while automation drives, and the 3 s hand-back ramps toward these recorded
             // ramps. The GAIN flag engages now so the glow lights with the fade; a later user drag
             // drops it (AD-4) and the take-over is superseding by design (resume timers were
             // cancelled above).
-            store.dispatch(Command.DeckGainEnvelopeChanged(playingDeckId, transitionPlan.outgoing))
-            store.dispatch(Command.DeckGainEnvelopeChanged(freedDeckId, transitionPlan.incoming.shiftedBy(preRollFrames)))
+            store.dispatch(Command.DeckGainEnvelopeChanged(playingDeckId, phases.first().outgoing))
+            store.dispatch(Command.DeckGainEnvelopeChanged(freedDeckId, phases.first().incoming.shiftedBy(preRollFrames)))
             store.dispatch(Command.GainAutomationResumed(playingDeckId))
             store.dispatch(Command.GainAutomationResumed(freedDeckId))
+            // Mix-patterns: snap each deck's EQ-automation bands to the first phase's start values
+            // NOW (before the deferred start) so the curve is live the moment the incoming deck
+            // sounds — e.g. pattern 2's inbound low-end cut lands at arm, not at the boundary.
+            setEqAutomationNow(playingDeckId, phases.first().outgoingEq)
+            setEqAutomationNow(freedDeckId, phases.first().incomingEq?.shiftedBy(preRollFrames))
             // Story 2.24: the persistent "Next track in N bars." line is intentionally NOT
             // dispatched — the always-on scheduling message was removed per the project owner's
             // request (W6). Other transient status messages still flow via DeckMessage below.
@@ -1646,9 +1667,53 @@ class MixerController(
             coroutineContext.ensureActive()
             startHeldDeck(freedDeckId)
 
-            // COMPLETION: once the outgoing ramp has fully faded, stop the outgoing deck exactly
-            // like a user stop, then revoke both decks' envelopes.
-            awaitAudibleBoundary(playingDeckId, transitionPlan.outgoing.endFrame)
+            // MIX-PATTERN PHASE LOOP: phase 1's envelopes are already armed above; each later
+            // phase's ramps are published as the loop reaches it. Ramps HOLD their start value
+            // below their start frame, so publishing slightly early or late stays value-continuous
+            // at the musical boundary (phase N+1's start value == phase N's end value by plan
+            // construction). Each phase glides its EQ automation in PARALLEL with the boundary
+            // await (the paced lane runs as a child of this coroutine, so interruption cancels it
+            // with the cycle). The final iteration's await is the completion point: the LAST
+            // phase's outgoing ramp has fully faded. For the classic single-phase plan this loop
+            // is a no-op re-arm of identical ramps followed by the same completion await as ever.
+            for ((index, phase) in phases.withIndex()) {
+                coroutineContext.ensureActive()
+                if (index > 0) {
+                    publishEnvelopeChangeAndRecord(playingDeckId, phase.outgoing)
+                    publishEnvelopeChangeAndRecord(freedDeckId, phase.incoming.shiftedBy(preRollFrames))
+                    store.dispatch(Command.DeckGainEnvelopeChanged(playingDeckId, phase.outgoing))
+                    store.dispatch(Command.DeckGainEnvelopeChanged(freedDeckId, phase.incoming.shiftedBy(preRollFrames)))
+                    coroutineContext.ensureActive()
+                }
+                setEqAutomationNow(playingDeckId, phase.outgoingEq)
+                // Phase-rolled transitions shift the incoming deck's automation by the pre-roll so
+                // the curves align with the deck's own audible space (it started pre-roll frames
+                // before the boundary) — the same transform the gain ramps undergo above.
+                val freedEq = phase.incomingEq?.shiftedBy(preRollFrames)
+                setEqAutomationNow(freedDeckId, freedEq)
+                coroutineScope {
+                    launch {
+                        glideEqAutomation(
+                            deckId = playingDeckId,
+                            automation = phase.outgoingEq,
+                            fromAudible = phase.startFrame,
+                            toAudible = phase.outgoing.endFrame,
+                        )
+                    }
+                    launch {
+                        glideEqAutomation(
+                            deckId = freedDeckId,
+                            automation = freedEq,
+                            fromAudible = phase.incoming.startFrame + preRollFrames,
+                            toAudible = phase.incoming.endFrame + preRollFrames,
+                        )
+                    }
+                    awaitAudibleBoundary(playingDeckId, phase.outgoing.endFrame)
+                }
+            }
+
+            // COMPLETION: once the last phase's outgoing ramp has fully faded, stop the outgoing
+            // deck exactly like a user stop, then revoke both decks' envelopes.
             coroutineContext.ensureActive()
             loadJobs[playingDeckId]?.cancel()
             cancelEqResumeJobs(playingDeckId)
@@ -1702,6 +1767,71 @@ class MixerController(
         audioEnginePort.setDecodedSourcePaused(deckId, false)
         decks[deckId]?.play()
         store.dispatch(Command.DeckPlaying(deckId))
+    }
+
+    /**
+     * Mix-patterns: snaps [deckId]'s EQ-automation bands to [automation]'s value at the deck's
+     * CURRENT audible position — the "set low end EQ to 40%" impulse at a phase start. Bands a
+     * pattern doesn't touch are left alone; a null [automation] is a no-op. Always writes through
+     * the command pipeline with `isUserInitiated = false` (AD-3 true-state: whoever moves the EQ,
+     * the surface shows the result).
+     */
+    private fun setEqAutomationNow(deckId: DeckId, automation: DeckEqAutomation?) {
+        if (automation == null) return
+        val audible = audioEnginePort.audiblePositionFrames(deckId)
+        for (band in EqBand.entries) {
+            val ramp = automation.rampFor(band) ?: continue
+            setAutomatedEqBand(deckId, band, ramp.valueAt(audible))
+        }
+    }
+
+    /**
+     * Mix-patterns: one paced EQ-automation lane for a phase — polls [deckId]'s audible position
+     * at [transitionPollIntervalMs], dispatching [automation]'s current value through the command
+     * pipeline until the deck crosses [toAudible]. AD-4 honored: a user touch aborts that band
+     * (`automationEngaged` drops to false) and this lane skips it; the resume timer may re-engage
+     * it later exactly like any other automation hand-back. Same liveness guard as
+     * [awaitAudibleBoundary] — frozen clock expires the lane, writing the phase's end value before
+     * returning so the deck is never left mid-curve. Runs as a child of the transition coroutine,
+     * so interruption cancels it with the cycle.
+     */
+    private suspend fun glideEqAutomation(
+        deckId: DeckId,
+        automation: DeckEqAutomation?,
+        fromAudible: Long,
+        toAudible: Long,
+    ) {
+        if (automation == null || toAudible <= fromAudible) return
+        var lastAudible = audioEnginePort.audiblePositionFrames(deckId)
+        var stalledPolls = 0
+        while (lastAudible < toAudible) {
+            delay(transitionPollIntervalMs)
+            val audible = audioEnginePort.audiblePositionFrames(deckId)
+            stalledPolls = if (audible == lastAudible) stalledPolls + 1 else 0
+            lastAudible = audible
+            if (stalledPolls >= transitionMaxStalledPolls) break
+            for (band in EqBand.entries) {
+                val ramp = automation.rampFor(band) ?: continue
+                if (bandAutomationEngaged(deckId, band)) {
+                    setAutomatedEqBand(deckId, band, ramp.valueAt(audible.coerceIn(fromAudible, toAudible)))
+                }
+            }
+        }
+        // Expired-lane guarantee: the phase's end value lands even when the clock stalled.
+        for (band in EqBand.entries) {
+            val ramp = automation.rampFor(band) ?: continue
+            if (bandAutomationEngaged(deckId, band)) {
+                setAutomatedEqBand(deckId, band, ramp.valueAt(toAudible))
+            }
+        }
+    }
+
+    private fun bandAutomationEngaged(deckId: DeckId, band: EqBand): Boolean =
+        store.state.value.decks[deckId]?.automationEngaged?.get(band.controlId) == true
+
+    private fun setAutomatedEqBand(deckId: DeckId, band: EqBand, value: Float) {
+        store.dispatch(Command.DeckEqChanged(deckId, band, value.coerceIn(0f, 1f), isUserInitiated = false))
+        publishEqCoefficients(deckId)
     }
 
     /**

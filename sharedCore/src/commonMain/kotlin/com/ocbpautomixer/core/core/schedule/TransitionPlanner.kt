@@ -4,25 +4,75 @@ import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.audio.GainRamp
 
 /**
- * One committed transition's pure plan (Story 3.4, Task 1): where the fade starts on the PLAYING
- * deck and how both decks' gains move.
+ * One phase of a [TransitionPlan]: the gain movements for BOTH decks over this portion of the
+ * mix window, plus each deck's optional EQ-automation overlay (mix-patterns).
  *
- * @param outgoing ramp in the PLAYING deck's audible-position space: identity at
- *   [TransitionPlan.startBoundaryFrame] -> silent at its end (the controller stops that deck at
- *   the boundary after the ramp completes).
+ * @param startFrame bar boundary (playing deck's audible space) at which this phase begins —
+ *   always exactly the outgoing ramp's own start.
+ * @param outgoing ramp in the PLAYING deck's audible-position space: identity at [startFrame] ->
+ *   its own end value at its [GainRamp.endFrame]. Holds [GainRamp.startGain] below [startFrame]
+ *   (a "hold" phase starting the window relies on exactly that, e.g. pattern 1's flat first half),
+ *   so publishing the next phase's ramps early is always safe.
  * @param incoming ramp in the INCOMING deck's OWN audible-position space, counted from frame 0
- *   (it has not sounded yet — its position starts moving only when the controller starts it at
- *   [startBoundaryFrame]): silence -> parity over the same window length. The two ramps live in
- *   different spaces BY DESIGN (see [GainRamp]'s KDoc); correlating them is control-side work,
- *   never a shared timeline.
- * @param startBoundaryFrame bar boundary (playing deck's audible space) at which the transition
- *   begins — also the frame the incoming deck is started.
+ *   (the same space discipline as the pre-phase-roll plan — the controller shifts it by the pre-roll
+ *   before publishing). Holds [GainRamp.startGain] below its own start, so consecutive phases are
+ *   value-continuous at the boundary by construction (phase N's end value == phase N+1's start
+ *   value).
+ * @param outgoingEq optional EQ-automation curve for the playing deck over this phase (playing
+ *   deck's audible space); null = leave the deck's EQ alone.
+ * @param incomingEq optional EQ-automation curve for the incoming deck over this phase (INCOMING
+ *   deck's unshifted frame space, frame 0 == the moment it starts sounding — the controller shifts
+ *   it by the pre-roll exactly like the gain ramps); null = leave the deck's EQ alone.
  */
-data class TransitionPlan(
+data class TransitionPhase(
+    val startFrame: Long,
     val outgoing: GainRamp,
     val incoming: GainRamp,
+    val outgoingEq: DeckEqAutomation? = null,
+    val incomingEq: DeckEqAutomation? = null,
+) {
+    init {
+        require(outgoing.startFrame == startFrame) {
+            "TransitionPhase.outgoing must begin at the phase boundary: outgoing.startFrame=$outgoing.startFrame, startFrame=$startFrame"
+        }
+        require(incoming.startFrame >= 0L && incoming.endFrame > incoming.startFrame) {
+            "TransitionPhase.incoming must be a valid ramp in its deck's space: $incoming"
+        }
+    }
+}
+
+/**
+ * One committed transition's pure plan (Story 3.4, Task 1 + mix-patterns): where the mix starts on
+ * the PLAYING deck and how both decks move across the window, as one or more ordered
+ * [TransitionPhase]s.
+ *
+ * The first phase's `outgoing`/`incoming` ramps remain accessible as the derived [outgoing]/
+ * [incoming] properties — the classic single-phase plan and every pre-mix-patterns caller see
+ * exactly the shapes they always did.
+ *
+ * @param startBoundaryFrame bar boundary (playing deck's audible space) at which the transition
+ *   begins — also the frame the incoming deck is started.
+ * @param phases the ordered phases covering the whole window back-to-back. Phase N's end frame
+ *   (its outgoing ramp's [GainRamp.endFrame]) is phase N+1's [TransitionPhase.startFrame], so the
+ *   controller can step through them with no gaps or overlaps.
+ */
+data class TransitionPlan(
     val startBoundaryFrame: Long,
-)
+    val phases: List<TransitionPhase>,
+) {
+    init {
+        require(phases.isNotEmpty()) { "TransitionPlan requires at least one phase" }
+        require(phases.first().startFrame == startBoundaryFrame) {
+            "TransitionPlan's first phase must begin at the transition boundary"
+        }
+    }
+
+    /** The first phase's outgoing ramp — the classic single-phase plan's field, kept for compat. */
+    val outgoing: GainRamp get() = phases.first().outgoing
+
+    /** The first phase's incoming ramp — the classic single-phase plan's field, kept for compat. */
+    val incoming: GainRamp get() = phases.first().incoming
+}
 
 /**
  * Story 3.4, Task 1 — pure transition planning over a [BeatGrid] + committed tempo. Zero platform
@@ -70,6 +120,7 @@ object TransitionPlanner {
         playingAudibleNow: Long,
         playingRemainingAudibleFrames: Long,
         mixWindowBars: Int,
+        pattern: TransitionPattern = ClassicCrossfadePattern,
     ): TransitionPlan? {
         if (mixWindowBars <= 0 || playingRemainingAudibleFrames <= 0L) return null
 
@@ -105,7 +156,7 @@ object TransitionPlanner {
             val start = candidates[i]
             val window = windowSpanAt(playingGrid, playingTempo, mixWindowBars, start) ?: continue
             if (saturatingAdd(start, window) <= codaLimit) {
-                return buildPlan(start, window)
+                return buildPlan(start, window, pattern)
             }
         }
 
@@ -113,7 +164,7 @@ object TransitionPlanner {
         // unchanged from Story 3.4).
         val degradedStart = candidates.first()
         val degradedWindow = windowSpanAt(playingGrid, playingTempo, mixWindowBars, degradedStart) ?: return null
-        return buildPlan(degradedStart, degradedWindow)
+        return buildPlan(degradedStart, degradedWindow, pattern)
     }
 
     /**
@@ -126,21 +177,11 @@ object TransitionPlanner {
             .takeIf { it.size == mixWindowBars + 1 }
             ?.let { it.last() - it.first() }
 
-    private fun buildPlan(startBoundaryFrame: Long, windowFrames: Long): TransitionPlan = TransitionPlan(
-        outgoing = GainRamp(
-            startFrame = startBoundaryFrame,
-            endFrame = saturatingAdd(startBoundaryFrame, windowFrames),
-            startGain = GainRamp.IDENTITY_GAIN,
-            endGain = 0f,
-        ),
-        incoming = GainRamp(
-            startFrame = 0L,
-            endFrame = windowFrames,
-            startGain = 0f,
-            endGain = GainRamp.IDENTITY_GAIN,
-        ),
-        startBoundaryFrame = startBoundaryFrame,
-    )
+    private fun buildPlan(startBoundaryFrame: Long, windowFrames: Long, pattern: TransitionPattern): TransitionPlan =
+        TransitionPlan(
+            startBoundaryFrame = startBoundaryFrame,
+            phases = pattern.buildPhases(startBoundaryFrame, windowFrames),
+        )
 
     /** Long addition that saturates at [Long.MAX_VALUE] instead of wrapping negative on overflow. */
     private fun saturatingAdd(a: Long, b: Long): Long {

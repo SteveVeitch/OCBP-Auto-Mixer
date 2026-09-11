@@ -285,4 +285,47 @@ class TransitionPlannerTest {
         // through unchanged.
         assertNull(TransitionPlanner.previewMixStartFrame(grid, 1f, 58_000L, 0))
     }
+
+    // --- Mix-patterns: the pattern parameter flows through planning and stay backward-compatible ---
+
+    @Test
+    fun `the default pattern keeps the plan a single classic phase while the downgraded accessors stay valid - mix-patterns`() {
+        val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
+        val plan = TransitionPlanner.planTransition(
+            playingGrid = grid,
+            playingTempo = 1f,
+            playingAudibleNow = 5000L,
+            playingRemainingAudibleFrames = 53_000L,
+            mixWindowBars = 8,
+        )!!
+        assertEquals(1, plan.phases.size, "the default pattern must remain the historical single phase")
+        assertEquals(GainRamp(24000L, 56000L, 1f, 0f), plan.outgoing, "derived accessor == first/only phase")
+        assertEquals(GainRamp(0L, 32000L, 0f, 1f), plan.incoming)
+        assertEquals(plan.phases.first().outgoing, plan.outgoing)
+        assertEquals(plan.phases.first().incoming, plan.incoming)
+    }
+
+    @Test
+    fun `an injected eased pattern produces the two handed phases whose outgoing ramps tile the same window - mix-patterns`() {
+        val grid = BeatGrid(startFrame = 0L, intervalFrames = 1000L)
+        val plan = TransitionPlanner.planTransition(
+            playingGrid = grid,
+            playingTempo = 1f,
+            playingAudibleNow = 5000L,
+            playingRemainingAudibleFrames = 53_000L,
+            mixWindowBars = 8,
+            pattern = EasedCrossfadePattern,
+        )!!
+        assertEquals(24000L, plan.startBoundaryFrame, "the pattern must not change the boundary search")
+        assertEquals(2, plan.phases.size)
+        val (phase0, phase1) = plan.phases
+        assertEquals(24000L, phase0.outgoing.startFrame)
+        assertEquals(GainRamp(24000L, 40000L, 1f, 1f), phase0.outgoing)
+        assertEquals(GainRamp(0L, 16000L, 0f, EasedCrossfadePattern.CROSS_GAIN), phase0.incoming)
+        assertEquals(40000L, phase1.startFrame, "phase 1 begins at phase 0's outgoing end - no gap/overlap")
+        assertEquals(GainRamp(40000L, 56000L, 1f, 0f), phase1.outgoing)
+        assertEquals(GainRamp(16000L, 32000L, EasedCrossfadePattern.CROSS_GAIN, 1f), phase1.incoming)
+        assertEquals(56000L, plan.phases.last().outgoing.endFrame)
+        assertEquals(0f, plan.phases.last().outgoing.endGain)
+    }
 }

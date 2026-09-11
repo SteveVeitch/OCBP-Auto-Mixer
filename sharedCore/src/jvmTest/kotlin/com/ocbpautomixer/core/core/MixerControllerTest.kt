@@ -13,8 +13,13 @@ import com.ocbpautomixer.core.audio.Deck
 import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.audio.DecodePort
 import com.ocbpautomixer.core.audio.EqCurve
+import com.ocbpautomixer.core.audio.EqRamp
 import com.ocbpautomixer.core.audio.GainRamp
 import com.ocbpautomixer.core.audio.RenderSnapshot
+import com.ocbpautomixer.core.core.schedule.BassSwapPattern
+import com.ocbpautomixer.core.core.schedule.ClassicCrossfadePattern
+import com.ocbpautomixer.core.core.schedule.EasedCrossfadePattern
+import com.ocbpautomixer.core.core.schedule.TransitionPattern
 import com.ocbpautomixer.core.audio.TrackDecoder
 import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
@@ -272,6 +277,10 @@ class MixerControllerTest {
             trackAnalysisResolver = resolver,
             analysisRepository = analysisRepository,
             automationResumeDelayMs = automationResumeDelayMs,
+            // Mix-patterns: pin the deterministic classic plan so THIS harness's exact-ramp
+            // assertions are unaffected by the random pattern rotation (pattern-specific tests
+            // inject the pattern they mean explicitly).
+            transitionPatternSelector = { ClassicCrossfadePattern },
         )
         return Triple(controller, deck, tagWriter)
     }
@@ -320,6 +329,8 @@ class MixerControllerTest {
             trackAnalysisResolver = resolver,
             analysisRepository = analysisRepository,
             automationResumeDelayMs = automationResumeDelayMs,
+            // Mix-patterns: two-deck fixture also pins classic for its armed-transition tests.
+            transitionPatternSelector = { ClassicCrossfadePattern },
         )
         return TwoDeckFixture(controller, audioEnginePort)
     }
@@ -374,6 +385,7 @@ class MixerControllerTest {
             audioEnginePort = audioEnginePort,
             trackAnalysisResolver = resolver,
             analysisRepository = analysisRepository,
+            transitionPatternSelector = { ClassicCrossfadePattern },
         )
         return ScheduleFixture(controller, audioEnginePort, deck, database, analysisRepository)
     }
@@ -502,6 +514,7 @@ class MixerControllerTest {
             FakeAudioEnginePort(),
             resolver,
             AnalysisRepository(database),
+            transitionPatternSelector = { ClassicCrossfadePattern },
         )
 
         controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
@@ -622,6 +635,7 @@ class MixerControllerTest {
             audioEnginePort = audioEnginePort,
             trackAnalysisResolver = resolver,
             analysisRepository = analysisRepository,
+            transitionPatternSelector = { ClassicCrossfadePattern },
         )
         val trackId = insertTrack(database, "file:///eos.wav")
 
@@ -1379,6 +1393,10 @@ class MixerControllerTest {
         /** Story 3.8: lets a test simulate a realistic track LENGTH (default preserves every
          *  pre-existing test's abstract 5_000_000-frame stand-in unchanged). */
         totalFrames: Int = 5_000_000,
+        /** Mix-patterns: the pattern injected for this fixture's transitions (default pins the
+         *  deterministic classic single-phase plan so every pre-patterns exact-ramp test is
+         *  unchanged; pattern tests pass {@code { EasedCrossfadePattern }} or similar). */
+        transitionPatternSelector: () -> TransitionPattern = { ClassicCrossfadePattern },
     ): MixCycleFixture {
         val decodePort = FakeDecodePort(totalFrames = totalFrames)
         // Always-full ring: a committed deck stays PLAYING deterministically (see MixCycleEngineTest).
@@ -1431,6 +1449,7 @@ class MixerControllerTest {
             automationResumeDelayMs = automationResumeDelayMs,
             autoDjBootstrapEnabled = autoDjBootstrapEnabled,
             libraryConfigStore = libraryConfigStore,
+            transitionPatternSelector = transitionPatternSelector,
         )
         return MixCycleFixture(controller, audioEnginePort, database, analysisRepository, deck1, deck2)
     }
@@ -1531,6 +1550,7 @@ class MixerControllerTest {
             analysisRepository = analysisRepository,
             libraryRepository = libraryRepository,
             sessionStore = SessionStore(FakeSessionPersistence()),
+            transitionPatternSelector = { ClassicCrossfadePattern },
         )
 
         controller.restoreSession(
@@ -1594,6 +1614,7 @@ class MixerControllerTest {
             analysisRepository = analysisRepository,
             libraryRepository = libraryRepository,
             sessionStore = SessionStore(FakeSessionPersistence()),
+            transitionPatternSelector = { ClassicCrossfadePattern },
         )
 
         controller.restoreSession(
@@ -1666,6 +1687,7 @@ class MixerControllerTest {
             analysisRepository = analysisRepository,
             libraryRepository = libraryRepository,
             sessionStore = SessionStore(FakeSessionPersistence()),
+            transitionPatternSelector = { ClassicCrossfadePattern },
         )
 
         controller.restoreSession(
@@ -2581,6 +2603,7 @@ class MixerControllerTest {
             trackAnalysisResolver = resolver,
             analysisRepository = analysisRepository,
             sessionStore = SessionStore(FakeSessionPersistence()),
+            transitionPatternSelector = { ClassicCrossfadePattern },
         )
         controller.start()
         controller.onAutoDjEngagedChanged(true)
@@ -2938,6 +2961,7 @@ class MixerControllerTest {
             trackAnalysisResolver = resolver,
             analysisRepository = analysisRepository,
             libraryRepository = libraryRepository,
+            transitionPatternSelector = { ClassicCrossfadePattern },
         )
         return ScanFixture(controller, analysisRepository, database)
     }
@@ -3162,5 +3186,139 @@ class MixerControllerTest {
             fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.get(DeckId.DECK_1) ==
                 GainRamp(startFrame = 3_510_000L, endFrame = 4_950_000L, startGain = 1f, endGain = 0f)
         }
+    }
+
+    // --- Mix-patterns (the two-pattern rotation feature) ---
+
+    /**
+     * Mix-patterns — BassSwap: arming a mix cycle plans through the injected pattern and the first
+     * phase's EQ automation lands NOW. In this harness the numbers are the classic fixture's
+     * (bar=90_000, 16-bar window -> start 3_510_000, split 720_000, halfEnd 4_230_000); the
+     * two-phase bass-swap arm publishes phase 0 only: outgoing HOLDS identity over the first half
+     * while the incoming builds 0 -> 0.8, and the incoming deck's low end is snapped to the 40%
+     * cut at arm (the "set low end EQ to 40%" impulse) with its EQ_BASS glow lit.
+     */
+    @Test
+    fun `a bass-swap arm publishes only phase 0 and snaps the incoming low end to the 40 percent cut at arm - mix-patterns`() {
+        val fx = newMixCycleController(transitionPatternSelector = { BassSwapPattern })
+        armOn(fx)
+        // The arm block dispatches the EQ snap AFTER the GAIN-flag dispatch, so wait on the EQ value.
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).eq.bass == BassSwapPattern.BASS_CUT
+        }
+        val envelopes = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes
+        assertEquals(
+            GainRamp(3_510_000L, 4_230_000L, 1f, 1f),
+            envelopes.getValue(DeckId.DECK_1),
+            "phase 0's outgoing must HOLD identity across the first half (the pattern's 'hold')",
+        )
+        assertEquals(
+            GainRamp(0L, 720_000L, 0f, BassSwapPattern.BASS_SWAP_CROSS_GAIN),
+            envelopes.getValue(DeckId.DECK_2),
+            "phase 0's incoming builds to the swap gain in its own unshifted space",
+        )
+        val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+        assertEquals(BassSwapPattern.BASS_CUT, deck2.eq.bass, "the incoming low end is cut to 40% from the arm")
+        assertEquals(
+            true,
+            deck2.automationEngaged.getValue(ControlId.EQ_BASS),
+            "the pattern's EQ drive must light the low-end glow (AD-4 true-state)",
+        )
+        assertEquals(
+            GainRamp(3_510_000L, 4_230_000L, 1f, 1f),
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).gainEnvelope,
+            "the playing deck's mirror holds identity across phase 0 (the hold)",
+        )
+        assertEquals(
+            GainRamp(0L, 720_000L, 0f, BassSwapPattern.BASS_SWAP_CROSS_GAIN),
+            deck2.gainEnvelope,
+            "the incoming deck's mirror rides its own armed ramp",
+        )
+    }
+
+    /**
+     * Mix-patterns — multi-phase execution: as the playing deck crosses the mid-window boundary,
+     * the eased pattern publishes phase 1's swaps (outgoing identity -> silence; incoming
+     * 0.8 -> parity) in the middle of the mix — proving the arm-time publish + phase-loop republish
+     * schedule actually steps through the plan's phases in order and the incoming deck is started
+     * at the boundary as ever.
+     */
+    @Test
+    fun `the eased pattern publishes the phase 1 swap envelopes when the playing deck crosses the mid-window boundary - mix-patterns`() {
+        val fx = newMixCycleController(transitionPatternSelector = { EasedCrossfadePattern })
+        armOn(fx)
+        waitUntil(timeoutMs = 8_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.get(DeckId.DECK_2) ==
+                GainRamp(0L, 720_000L, 0f, EasedCrossfadePattern.CROSS_GAIN)
+        }
+
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_500_000L)
+
+        waitUntil(timeoutMs = 5_000) {
+            val snapshot = fx.audioEnginePort.lastPublishedSnapshot
+            snapshot?.envelopes?.get(DeckId.DECK_1) == GainRamp(4_230_000L, 4_950_000L, 1f, 0f) &&
+                snapshot.envelopes.getValue(DeckId.DECK_2) == GainRamp(720_000L, 1_440_000L, EasedCrossfadePattern.CROSS_GAIN, 1f)
+        }
+        // The mid-window boundary crossing is still a boundary crossing: it starts the held deck.
+        assertEquals(
+            DeckTransportState.PLAYING,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState,
+            "phase 1 publishing must follow the deferred start - the held deck plays from the boundary",
+        )
+        val deck1 = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals(
+            GainRamp(4_230_000L, 4_950_000L, 1f, 0f),
+            deck1.gainEnvelope,
+            "the state mirror must follow the swap to phase 1's outgoing fade",
+        )
+    }
+
+    /**
+     * Mix-patterns — BassSwap EQ lanes: the per-band glides are driven through the command pipeline
+     * (true-state surface), so as phase 1 runs the incoming low end rides its curve from the 40%
+     * cut toward middle and the outgoing low end falls from middle toward the cut. The glide paces
+     * on the deck's own audible position, so both values converge on exactly the curve's value at
+     * the parked audible frames.
+     */
+    @Test
+    fun `the bass-swap EQ glide drives both decks' low end along the phase 1 curves while the fade runs - mix-patterns`() {
+        val fx = newMixCycleController(
+            transitionPatternSelector = { BassSwapPattern },
+            transitionMaxStalledPolls = 1_000,
+        )
+        armOn(fx)
+        // The inbound low-end cut lands at arm (impulse), before the fade runs.
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).eq.bass == BassSwapPattern.BASS_CUT
+        }
+
+        // Park both decks mid-phase-1: playing deck 4_500_000 (in [halfEnd, windowEnd]), incoming
+        // 1_300_000 (in [split, window]).
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_500_000L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_2, 1_300_000L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.get(DeckId.DECK_1) ==
+                GainRamp(4_230_000L, 4_950_000L, 1f, 0f)
+        }
+
+        val outgoingCurve = EqRamp(4_230_000L, 4_950_000L, EqRamp.MIDDLE_VALUE, BassSwapPattern.BASS_CUT)
+        val incomingCurve = EqRamp(720_000L, 1_440_000L, BassSwapPattern.BASS_CUT, EqRamp.MIDDLE_VALUE)
+        val expectedOutgoing = outgoingCurve.valueAt(4_500_000L)
+        val expectedIncoming = incomingCurve.valueAt(1_300_000L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).eq.bass == expectedOutgoing &&
+                fx.controller.state.value.decks.getValue(DeckId.DECK_2).eq.bass == expectedIncoming
+        }
+        assertFloatEquals(expectedOutgoing, fx.controller.state.value.decks.getValue(DeckId.DECK_1).eq.bass)
+        assertFloatEquals(expectedIncoming, fx.controller.state.value.decks.getValue(DeckId.DECK_2).eq.bass)
+        assertEquals(
+            true,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.EQ_BASS),
+            "both decks' low end must wear the glow while the pattern drives it",
+        )
+        assertEquals(
+            true,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).automationEngaged.getValue(ControlId.EQ_BASS),
+        )
     }
 }
