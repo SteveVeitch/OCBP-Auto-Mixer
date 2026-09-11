@@ -1,6 +1,8 @@
 package com.ocbpautomixer.app
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -10,10 +12,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.Surface
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
@@ -121,6 +125,10 @@ fun MixerScreen(
     onSharedPlayPause: () -> Unit,
     onSharedStop: () -> Unit,
     onSkip: () -> Unit,
+    libraryScanning: Boolean,
+    libraryScanProcessed: Int,
+    libraryScanTotal: Int,
+    onScanLibrary: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // review, code review 2026-08-15 (on-device finding): statusBarsPadding() - MixerScreen is now
@@ -133,6 +141,29 @@ fun MixerScreen(
         }
         when (viewState) {
             MixerViewState.UNFOLDED -> Column(modifier = Modifier.weight(1f)) {
+                // Library BPM/Camelot-key scan trigger — unfolded-only (folded has no library-
+                // adjacent controls, UX-DR20), a top row above the deck pair. Disabled whenever
+                // either deck is PLAYING (a defensive UI-side mirror of MixerController.
+                // onScanLibrary's own guard) or while a scan is already running.
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S2),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (libraryScanning) {
+                        LibraryScanProgressBar(
+                            processed = libraryScanProcessed,
+                            total = libraryScanTotal,
+                            modifier = Modifier.width(160.dp).padding(end = UiSpacing.S3),
+                        )
+                    }
+                    LibraryScanButton(
+                        scanning = libraryScanning,
+                        progressText = if (libraryScanning) "Scanning $libraryScanProcessed / $libraryScanTotal" else null,
+                        enabled = deck1.transportState != DeckTransportState.PLAYING && deck2.transportState != DeckTransportState.PLAYING,
+                        onClick = onScanLibrary,
+                    )
+                }
                 Row(
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(UiSpacing.S4),
                     horizontalArrangement = Arrangement.spacedBy(UiSpacing.S4),
@@ -362,6 +393,88 @@ private fun MixWindowChip(label: String, selected: Boolean, onClick: () -> Unit)
             color = UiColors.InkPrimary,
             style = UiType.ControlLabel,
             modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
+        )
+    }
+}
+
+/**
+ * Library BPM/Camelot-key scan trigger — a maintenance action against the FULL indexed library,
+ * unfolded-only (top row above the deck pair; folded has no library-adjacent controls,
+ * UX-DR20). Same `Surface`/`clickable`/`heightIn(48.dp)` chip shell as [ViewStateChip]/
+ * [MixWindowChip]. While [scanning] the button shows live progress text (e.g. "Scanning 12 / 340")
+ * and wears an `AccentActive` border — the SAME green the automation glow and the progress bar's
+ * mix-start highlight already use, so "the app is automatically doing something in the
+ * background" reads consistently everywhere — and is never clickable regardless of [enabled]
+ * (a scan runs to completion, it is not re-triggerable/cancellable from here). When idle,
+ * [enabled] alone gates clickability and the ink color (`InkPrimary` vs `InkDisabled`) —
+ * disabled whenever either deck is PLAYING, per the caller's own gate.
+ */
+@Composable
+private fun LibraryScanButton(scanning: Boolean, progressText: String?, enabled: Boolean, onClick: () -> Unit) {
+    val clickable = enabled && !scanning
+    Surface(
+        shape = UiShapes.Sm,
+        color = UiColors.SurfaceRaised,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .then(
+                if (scanning) {
+                    Modifier.border(BorderStroke(2.dp, UiColors.AccentActive), UiShapes.Sm)
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(enabled = clickable, onClick = onClick)
+            .semantics {
+                role = Role.Button
+                contentDescription = when {
+                    scanning -> "Scan library, ${progressText ?: "in progress"}"
+                    !enabled -> "Scan library, disabled while a deck is playing"
+                    else -> "Scan library"
+                }
+            },
+    ) {
+        Text(
+            text = progressText ?: "Scan Library",
+            color = if (clickable) UiColors.InkPrimary else UiColors.InkDisabled,
+            style = UiType.ControlLabel,
+            modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
+        )
+    }
+}
+
+/**
+ * Real-time visual companion to [LibraryScanButton] (same request as the button's own feature —
+ * a live status indicator, not just the button's own text label). Same 4dp-tall
+ * `ControlTrack`/`AccentActive` visual language `DeckColumn`'s progress-line (and its mix-start
+ * highlight) already use — a determinate bar filling left-to-right as [processed] approaches
+ * [total], so "an automated background process is under way" reads consistently with every other
+ * green-progress surface in the app. [total] can legitimately be `0` for the brief window before
+ * the first `onProgress` callback lands (or a genuinely empty library) — the fill fraction fails
+ * closed to `0f` rather than divide-by-zero.
+ */
+@Composable
+private fun LibraryScanProgressBar(processed: Int, total: Int, modifier: Modifier = Modifier) {
+    val fraction = if (total > 0) (processed.toFloat() / total).coerceIn(0f, 1f) else 0f
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .background(UiColors.ControlTrack)
+                .semantics { contentDescription = "Library scan progress, $processed of $total tracks" },
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction)
+                    .height(4.dp)
+                    .background(UiColors.AccentActive),
+            )
+        }
+        Text(
+            text = "$processed / $total",
+            color = UiColors.InkSecondary,
+            style = UiType.Meta,
         )
     }
 }

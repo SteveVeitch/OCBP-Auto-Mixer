@@ -200,6 +200,14 @@ class MixerController(
     private var mixCycleJob: Job? = null
 
     /**
+     * Library BPM/Camelot-key scan: the in-flight full-library scan, if any. Unlike
+     * [mixCycleJob], a new [onScanLibrary] call does NOT supersede an in-flight one — it is
+     * refused (returns `false`) instead, since a scan runs to completion over potentially the
+     * whole library and re-starting it mid-way would just repeat already-done work.
+     */
+    private var libraryScanJob: Job? = null
+
+    /**
      * Story 3.5: the active library filter captured at mix-cycle request time — used by the
      * auto-DJ loop to re-trigger the next cycle on transition completion without requiring the
      * caller to re-provide it.
@@ -1079,13 +1087,72 @@ class MixerController(
                 forceTrackId = forceTrackId,
             )
         } else {
-            // No playing deck — the forced track plays immediately without a mix cycle.
+            // No playing deck - the forced track plays immediately without a mix cycle.
             val libraryRepository = libraryRepository ?: return
             val track = libraryRepository.getById(forceTrackId) ?: return
             val source = audioSourceFor(track.uri)
             onTrackTap(deckId, track.id, track.title, source, track.artist)
         }
     }
+
+    /**
+     * Library BPM/Camelot-key scan: iterates the FULL library (`libraryRepository.list()` — no
+     * filter; a maintenance action against every indexed track, not the user's current browse
+     * filter or a mix-cycle candidate pool) and, for each track, runs
+     * [TrackAnalysisResolver.resolve] first (cheap — sidecar or tag hit resolves instantly with
+     * no decode at all) and only escalates to the expensive [TrackAnalysisResolver.detectAndPersist]
+     * pass when it reports [TrackAnalysisResolver.Resolution.NeedsDetection] — the exact same
+     * two-step contract [onTrackTap]'s own analysis-on-load path already uses. The expensive call
+     * is dispatched via the SAME shared [ANALYSIS_DISPATCHER] lane on-load analysis uses
+     * (`MIN_PRIORITY`, single-threaded, paced) — this is the one lane this app already trusts to
+     * coexist safely with a playing deck; no second competing lane is created.
+     *
+     * Returns `false` (a pure no-op — neither callback ever fires) when: a scan is already running
+     * ([libraryScanJob] still active — a scan runs to completion, it is not superseded by a second
+     * call), no [libraryRepository] is wired, or any deck is currently PLAYING. The last guard
+     * backs up the caller-facing "the button is disabled whilst any deck is playing" requirement
+     * as a defensive check against any UI/state race — the primary enforcement is the UI disabling
+     * the button itself.
+     *
+     * [onProgress] fires after each track is checked (whether or not it needed detection) with
+     * `(tracksProcessed, totalTracks)`. [onComplete] fires exactly once, at the end (or if the
+     * scan is cancelled early — see below), with `(tracksAnalyzed, totalTracks)`, where
+     * `tracksAnalyzed` counts only tracks that genuinely needed and completed detection
+     * ([TrackAnalysisResolver.Resolution.Detected]) — an already-resolved or failed track does not
+     * count. Both callbacks fire on whatever thread this scan's own coroutine
+     * (`scope`/`Dispatchers.Default`) happens to run on; a caller needing a specific thread (e.g.
+     * a UI main-thread hop) must arrange that itself.
+     *
+     * A running scan is cooperatively cancellable (checks `isActive` between tracks) but this
+     * method exposes no cancel entry point itself — cancellation today only happens if the whole
+     * controller/its `scope` is torn down. A user-facing "cancel scan" affordance is a reasonable
+     * follow-up, deliberately not built here (not requested).
+     */
+    fun onScanLibrary(onProgress: (tracksProcessed: Int, totalTracks: Int) -> Unit, onComplete: (tracksAnalyzed: Int, totalTracks: Int) -> Unit): Boolean {
+        if (libraryScanJob?.isActive == true) return false
+        val libraryRepository = libraryRepository ?: return false
+        if (store.state.value.decks.values.any { it.transportState == DeckTransportState.PLAYING }) return false
+        libraryScanJob = scope.launch {
+            val tracks = runCatching { libraryRepository.list() }.getOrDefault(emptyList())
+            val total = tracks.size
+            var analyzedCount = 0
+            for ((index, track) in tracks.withIndex()) {
+                if (!isActive) break
+                val source = audioSourceFor(track.uri)
+                val resolution = runCatching { trackAnalysisResolver.resolve(track.id, source) }.getOrNull()
+                if (resolution is TrackAnalysisResolver.Resolution.NeedsDetection) {
+                    val detected = withContext(ANALYSIS_DISPATCHER) {
+                        runCatching { trackAnalysisResolver.detectAndPersist(track.id, source) }.getOrNull()
+                    }
+                    if (detected is TrackAnalysisResolver.Resolution.Detected) analyzedCount++
+                }
+                onProgress(index + 1, total)
+            }
+            onComplete(analyzedCount, total)
+        }
+        return true
+    }
+
 
     /**
      * Real tempo-slider entry point (Story 2.8, AD-4/AC-1/AC-2/AC-3). Identical shape to

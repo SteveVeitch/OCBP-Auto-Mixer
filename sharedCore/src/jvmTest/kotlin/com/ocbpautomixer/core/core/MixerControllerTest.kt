@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
@@ -2899,6 +2900,131 @@ class MixerControllerTest {
             val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
             deck2.nowPlayingTrackId == forcedId && deck2.transportState == DeckTransportState.PLAYING
         }
+    }
+
+    // --- Library BPM/Camelot-key scan ---
+
+    private class ScanFixture(
+        val controller: MixerController,
+        val analysisRepository: AnalysisRepository,
+        val database: AppDatabase,
+    )
+
+    /**
+     * A dedicated, real (non-mix-cycle) fixture for `onScanLibrary` tests: a real [LibraryRepository]
+     * backed by an in-memory database (so `list()` returns genuine rows), a real
+     * [TrackAnalysisResolver] wired to a short (2s) [FakeDecodePort] fixture so
+     * `detectAndPersist`'s paced decode loop (`CHUNK_PACING_MS`) finishes in about a second per
+     * track needing detection instead of the ~35-40s a full 60s `TARGET_SECONDS` window would cost.
+     */
+    private fun newScanController(tagExtractor: TagExtractor = FakeTagExtractor(TagReadResult.Ok(null))): ScanFixture {
+        val database = inMemoryDatabase()
+        val decodePort = FakeDecodePort(totalFrames = 48_000 * 2)
+        val deck1 = Deck(decodePort) { _, count -> count }
+        val deck2 = Deck(decodePort) { _, count -> count }
+        val audioEnginePort = FakeAudioEnginePort()
+        val analysisRepository = AnalysisRepository(database)
+        val libraryRepository = LibraryRepository(database, tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)), sourceFileName = { null })
+        val resolver = TrackAnalysisResolver(
+            decodePort = decodePort,
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+        val controller = MixerController(
+            decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2),
+            audioEnginePort = audioEnginePort,
+            trackAnalysisResolver = resolver,
+            analysisRepository = analysisRepository,
+            libraryRepository = libraryRepository,
+        )
+        return ScanFixture(controller, analysisRepository, database)
+    }
+
+    @Test
+    fun `onScanLibrary analyzes only tracks missing analysis, skipping an already-resolved one`() {
+        val fx = newScanController()
+        val resolvedId = insertTrack(fx.database, "file:///resolved.wav")
+        fx.analysisRepository.saveAnalysis(resolvedId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null))
+        val missingId = insertTrack(fx.database, "file:///missing.wav")
+
+        val progressCalls = mutableListOf<Pair<Int, Int>>()
+        var completedAnalyzed = -1
+        var completedTotal = -1
+        val started = fx.controller.onScanLibrary(
+            onProgress = { processed, total -> progressCalls.add(processed to total) },
+            onComplete = { analyzed, total ->
+                completedAnalyzed = analyzed
+                completedTotal = total
+            },
+        )
+
+        assertTrue(started, "a scan must start when no deck is playing and a library is wired")
+        waitUntil(timeoutMs = 15_000) { completedTotal >= 0 }
+
+        assertEquals(2, completedTotal, "both library tracks must be counted")
+        assertEquals(1, completedAnalyzed, "only the track missing analysis needed real detection")
+        assertTrue(progressCalls.isNotEmpty(), "onProgress must fire at least once")
+        assertEquals(2, progressCalls.last().first, "progress must reach the full total by the end")
+        assertNotNull(fx.analysisRepository.loadAnalysis(missingId), "the previously-missing track must now have a persisted analysis result")
+    }
+
+    @Test
+    fun `onScanLibrary handles an empty library`() {
+        val fx = newScanController()
+
+        var completedTotal = -1
+        val started = fx.controller.onScanLibrary(
+            onProgress = { _, _ -> },
+            onComplete = { _, total -> completedTotal = total },
+        )
+
+        assertTrue(started)
+        waitUntil(timeoutMs = 5_000) { completedTotal >= 0 }
+        assertEquals(0, completedTotal)
+    }
+
+    @Test
+    fun `onScanLibrary refuses to start while a deck is PLAYING`() {
+        val fx = newScanController()
+        val playingTrackId = insertTrack(fx.database, "file:///playing.wav")
+        fx.controller.onTrackTap(DeckId.DECK_1, playingTrackId, "Playing", source("playing"))
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
+
+        var completeFired = false
+        val started = fx.controller.onScanLibrary(
+            onProgress = { _, _ -> },
+            onComplete = { _, _ -> completeFired = true },
+        )
+
+        assertFalse(started, "a scan must refuse to start while a deck is PLAYING")
+        Thread.sleep(200) // generous grace window - onComplete must never fire for a refused scan
+        assertFalse(completeFired, "neither callback may ever fire for a refused scan")
+    }
+
+    @Test
+    fun `onScanLibrary refuses to start when no library repository is wired`() {
+        val (controller, _, _) = newController() // no libraryRepository passed - defaults to null
+
+        val started = controller.onScanLibrary(onProgress = { _, _ -> }, onComplete = { _, _ -> })
+
+        assertFalse(started)
+    }
+
+    @Test
+    fun `a second onScanLibrary call while one is already running is refused`() {
+        val fx = newScanController()
+        // Two tracks needing real detection so the first scan is still genuinely in flight
+        // (running on Dispatchers.Default) when the second call lands immediately afterward.
+        insertTrack(fx.database, "file:///a.wav")
+        insertTrack(fx.database, "file:///b.wav")
+
+        val firstStarted = fx.controller.onScanLibrary(onProgress = { _, _ -> }, onComplete = { _, _ -> })
+        val secondStarted = fx.controller.onScanLibrary(onProgress = { _, _ -> }, onComplete = { _, _ -> })
+
+        assertTrue(firstStarted)
+        assertFalse(secondStarted, "a second scan must be refused while the first is still running")
     }
 
     // --- Story 2.26: per-deck gain fader (sprint-change-proposal-2026-09-10-gain-fader.md) ---

@@ -197,6 +197,7 @@ development_status:
   # its own future story).
   epic-5: in-progress
   5-1-progress-bar-seek: review
+  5-2-library-scan-button: review
 
 action_items:
   - epic: 1

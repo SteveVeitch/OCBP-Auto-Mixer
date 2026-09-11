@@ -125,6 +125,14 @@ fun App(
     // Story 2.23 (AC-2/AC-8): the selected BPM analysis range — mirrored in the config layer so it
     // persists across restarts and is read live by the resolver (no restart needed to take effect).
     var analysisRange by remember { mutableStateOf(configStore.load().analysisRange) }
+    // Library BPM/Camelot-key scan: mirrors `ingesting`'s own "long-running background op" gate
+    // shape. Neither field is routed through MixerState/Command (AD-3) — a scan is a transient,
+    // maintenance-only side channel, not a mixing/automation concept, exactly like `ingesting`/
+    // `message` already are for library ingest. Raw counts (not just formatted text) are kept so
+    // the progress-bar UI can compute a live fill fraction, not just display a label.
+    var scanningLibrary by remember { mutableStateOf(false) }
+    var libraryScanProcessed by remember { mutableStateOf(0) }
+    var libraryScanTotal by remember { mutableStateOf(0) }
 
     // Story 2.5 (AD-3): the single authoritative MixerState, read as Compose state - this
     // composable never mutates deck-related fields directly, only reads this projection and
@@ -354,6 +362,51 @@ fun App(
         }
     }
 
+    /**
+     * Triggers `MixerController.onScanLibrary` (a no-op there if a scan is already running, no
+     * library repository is wired, or any deck is PLAYING — the button itself is also disabled in
+     * those cases, this call is a defensive backstop, not the primary gate). `onProgress`/
+     * `onComplete` fire from the controller's own background scan coroutine
+     * (`Dispatchers.Default`, never the main thread) — Compose's snapshot-state writes are safe
+     * from any thread, so these mutate `scanningLibrary`/`libraryScanProcessed`/`libraryScanTotal`/
+     * `message` directly with no explicit main-thread hop, unlike `startIngest`/
+     * `applyManagedFolderRename` above (which hop to `Dispatchers.Main` because they also touch
+     * non-Compose-state work afterward) — this callback only ever writes plain Compose state.
+     */
+    fun onScanLibrary() {
+        scanningLibrary = true
+        libraryScanProcessed = 0
+        libraryScanTotal = 0
+        val started = mixerController.onScanLibrary(
+            onProgress = { processed, total ->
+                libraryScanProcessed = processed
+                libraryScanTotal = total
+            },
+            onComplete = { analyzed, total ->
+                scanningLibrary = false
+                libraryScanProcessed = 0
+                libraryScanTotal = 0
+                message = if (total == 0) {
+                    "No tracks in the library to scan."
+                } else if (analyzed == 0) {
+                    "Library scan complete — every track already had BPM/key."
+                } else {
+                    "Library scan complete — analyzed $analyzed of $total tracks."
+                }
+            },
+        )
+        if (!started) {
+            // Refused (a scan is already running, no library is granted yet, or a deck is
+            // PLAYING) - the button's own disabled state already communicates why in the common
+            // case; revert the optimistic scanning state immediately rather than leave it stuck
+            // showing progress for work that never started.
+            scanningLibrary = false
+            libraryScanProcessed = 0
+            libraryScanTotal = 0
+        }
+    }
+
+
     UiTheme {
         Column(modifier = Modifier.fillMaxSize()) {
             // Re-grant flag (AC-1, UX-DR24): failure-token border + glyph, no fills — visible above
@@ -435,6 +488,10 @@ fun App(
                             onSharedPlayPause = { sharedTransportDeckId?.let { mixerController.onPlayPause(it) } },
                             onSharedStop = { sharedTransportDeckId?.let { mixerController.onStop(it) } },
                             onSkip = mixerController::onSkip,
+                            libraryScanning = scanningLibrary,
+                            libraryScanProcessed = libraryScanProcessed,
+                            libraryScanTotal = libraryScanTotal,
+                            onScanLibrary = ::onScanLibrary,
                         )
                     }
 

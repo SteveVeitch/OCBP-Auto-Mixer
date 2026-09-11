@@ -1,0 +1,75 @@
+---
+key: 5-2
+title: "Library BPM/Camelot-key scan button"
+epic: 5
+status: review
+baseline_commit: NO_VCS
+---
+
+# Story 5.2: Library BPM/Camelot-key scan button
+
+As a user,
+I want a button on the mixer screen that scans my whole library and makes sure every track has BPM and Camelot key detected,
+So that I don't have to wait for on-the-fly analysis mid-set and can front-load the work at a convenient time.
+
+## Acceptance Criteria
+
+**Given** the mixer screen (unfolded view),
+**When** no deck is PLAYING,
+**Then** a "Scan Library" button is enabled and tappable.
+
+**Given** at least one deck is PLAYING,
+**When** the mixer screen is shown,
+**Then** the "Scan Library" button is disabled (not tappable).
+
+**When** I tap "Scan Library",
+**Then** the app iterates every track in the library, checks whether it already has BPM/Camelot-key analysis, and runs detection for any track that doesn't — without touching tracks that already have it.
+
+**Given** a scan is running,
+**When** each track finishes being checked/analyzed,
+**Then** a progress bar next to the button fills in real time, showing `<processed> / <total>` tracks, and the button itself shows the same live count and is disabled (not re-tappable) for the duration.
+
+**Given** a scan completes,
+**When** it finishes,
+**Then** a status message reports how many tracks were actually analyzed out of the total, the progress bar disappears, and the button returns to its idle "Scan Library" state.
+
+## Tasks
+
+- [x] Add `MixerController.onScanLibrary(onProgress, onComplete): Boolean` — iterates `libraryRepository.list()`, calls `TrackAnalysisResolver.resolve()` per track (cheap; sidecar/tag hit skips detection), escalates to `detectAndPersist()` via the shared `ANALYSIS_DISPATCHER` only when `NeedsDetection`. Refuses (returns `false`, no callbacks) when a scan is already running, no library is wired, or any deck is PLAYING.
+- [x] Add `libraryScanJob: Job?` field alongside `mixCycleJob`/`loadJobs`.
+- [x] Add `LibraryScanButton` composable to `MixerScreen.kt` (chip styling matching `ViewStateChip`/`MixWindowChip`; `AccentActive` border while scanning) in a new top row above the deck pair, unfolded-view only.
+- [x] Add `LibraryScanProgressBar` composable — a determinate 4dp `ControlTrack`/`AccentActive` bar (same visual language as `DeckColumn`'s progress line and its mix-start highlight) shown alongside the button while scanning, filling live as `processed/total` advances.
+- [x] Thread `libraryScanning`/`libraryScanProcessed`/`libraryScanTotal`/`onScanLibrary` through `MixerScreen` → `App.kt` (local Compose state, mirroring `ingesting`/`message` — deliberately NOT routed through `MixerState`/`Command`, since a scan is a transient maintenance action, not a mixing/automation concept).
+- [x] `App.kt`'s `onScanLibrary()` wraps the controller call, updates local progress state directly from the callbacks (Compose state writes are thread-safe; the scan runs on `Dispatchers.Default`, never main), and posts a completion message via the existing `message` channel.
+- [x] Tests: `onScanLibrary` skips already-resolved tracks, handles an empty library, refuses while a deck is PLAYING, refuses with no library repository wired, refuses a concurrent second call.
+
+## Dev Agent Record
+
+**Design decisions:**
+- **No bulk "missing analysis" SQL query added.** `AnalysisRepository` has no such query (confirmed: none exists anywhere in the schema), and Story 3.1's own epics.md text already establishes "no bulk query exists and none is needed at NFR-3's hundreds-of-files scale." Mirrors that precedent: iterate `libraryRepository.list()` and call `TrackAnalysisResolver.resolve()` per track — cheap (sidecar/tag check, no decode) for the common already-analyzed case, only escalating to the expensive `detectAndPersist()` pass when genuinely needed.
+- **Reuses the existing shared `ANALYSIS_DISPATCHER`** (module-level, single-threaded, `MIN_PRIORITY`) rather than creating a second lane — this is the exact lane the codebase already trusts to coexist with a playing deck (on-load analysis uses it too); no new competing background thread is introduced.
+- **Scan progress is NOT routed through `MixerState`/`Command`** (AD-3). A library scan is a transient maintenance action with no bearing on mixing/automation — the same architectural class as library ingest, which already uses plain local Compose state (`ingesting`/`message`) rather than the command pipeline. Adding it to `MixerState` would mean reasoning about it in session save/restore, the reducer's exhaustive `when`, etc., for a concept that should never survive an app restart anyway.
+- **"Disabled whilst any deck is playing" is enforced twice**: primarily by the UI (button `enabled` computed from `deck1`/`deck2` transport state, matching the existing idiom used throughout `MixerController.kt`), and defensively inside `MixerController.onScanLibrary` itself (`store.state.value.decks.values.any { PLAYING }` → refuse) as a backstop against any UI/state race — consistent with how other guarded entry points in this codebase (e.g. `onSeekRequested`) work.
+- **No cancel button.** The request didn't ask for one; a full scan of a library with many un-analyzed tracks can take a long time (`detectAndPersist`'s own ~35-40s-per-track cost at the default 60s/50ms pacing), so a future "cancel scan" affordance is a reasonable follow-up, deliberately not built here.
+- **Progress bar (user follow-up request in the same session):** raw `(processed, total)` counts are threaded through as plain `Int`s (not a pre-formatted string) so the UI can compute both a fill fraction for the bar AND a text label for the button — a single source of truth for both visualizations.
+
+**Verification performed:**
+- `:sharedCore:jvmTest` — full suite, 0 failures (run twice for stability, since the new tests exercise real coroutine timing)
+- `:composeApp:desktopTest` / `:platformAudio:desktopTest` — 0 failures
+- Compile-verified for `composeApp`/`platformAudio`/`sharedCore` desktop targets; Android not re-verified this session (no NDK toolchain invoked) — this feature has no native/JNI surface, so Android compile risk is unchanged from prior sessions.
+
+## File List
+
+**Production:**
+- `sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt`
+- `composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/MixerScreen.kt`
+- `composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/App.kt`
+
+**Tests:**
+- `sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixerControllerTest.kt`
+
+## Change Log
+
+| Date | Change |
+|------|--------|
+| 2026-09-12 | Story created and implemented: `onScanLibrary` orchestration, Scan Library button (disabled while any deck plays), real-time progress bar, tests, full suite green |
