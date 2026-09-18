@@ -139,6 +139,11 @@ fun MixerScreen(
     libraryScanTotal: Int,
     onScanLibrary: () -> Unit,
     onResetDecks: () -> Unit,
+    // Story 5-4 (AC: waveform strip on both states): the sidecar waveform-overview bins for each
+    // deck, threaded to every DeckColumn call site (unfolded deck 1 + deck 2, folded deck 1).
+    // Nullable with `null` defaults so pre-existing MixerScreen call sites compile unchanged.
+    deck1Waveform: List<Float>? = null,
+    deck2Waveform: List<Float>? = null,
     modifier: Modifier = Modifier,
 ) {
     // review, code review 2026-08-15 (on-device finding): statusBarsPadding() - MixerScreen is now
@@ -203,6 +208,7 @@ fun MixerScreen(
                         onJogNudge = onJogNudgeDeck1,
                         onSeekRequested = onSeekRequestedDeck1,
                         mixWindowBars = mixWindowBars,
+                        waveform = deck1Waveform,
                         modifier = Modifier.weight(1f),
                     )
                     DeckColumn(
@@ -223,6 +229,7 @@ fun MixerScreen(
                         onJogNudge = onJogNudgeDeck2,
                         onSeekRequested = onSeekRequestedDeck2,
                         mixWindowBars = mixWindowBars,
+                        waveform = deck2Waveform,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -329,6 +336,7 @@ fun MixerScreen(
                             onJogNudge = onJogNudgeDeck1,
                             onSeekRequested = onSeekRequestedDeck1,
                             mixWindowBars = mixWindowBars,
+                            waveform = deck1Waveform,
                             modifier = Modifier.weight(1f),
                         )
                         // Story 2.20 (AC-4): folded's transport ALWAYS targets Deck 1 directly

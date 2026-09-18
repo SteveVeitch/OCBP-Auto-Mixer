@@ -185,6 +185,7 @@ class MainActivity : ComponentActivity() {
                 configStore = configStore,
                 grantVerifier = grantVerifier,
                 libraryScanner = scanner,
+                analysisRepository = analysisRepository,
                 mixerController = mixerController,
             )
         }

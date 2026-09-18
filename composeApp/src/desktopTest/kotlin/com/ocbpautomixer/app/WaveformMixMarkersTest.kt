@@ -1,0 +1,335 @@
+package com.ocbpautomixer.app
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.unit.dp
+import com.ocbpautomixer.core.analysis.BeatGrid
+import com.ocbpautomixer.core.core.DeckId
+import com.ocbpautomixer.core.core.DeckState
+import com.ocbpautomixer.core.core.EqBand
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+/**
+ * Story 5-4 (ACs: beat-grid ticks; mix start + mix end lines; fail-closed; waveform strip on both
+ * fold states; semantics/accessibility): unit coverage for the pure fraction-map helpers that drive
+ * the waveform strip ([beatGridTickFractions], [mixStartFraction], [mixEndFraction]) plus Compose
+ * harness coverage proving the strip actually renders through the public [DeckColumn] surface and
+ * reaches ALL three [MixerScreen] call sites (unfolded deck 1 + deck 2, folded single deck).
+ *
+ * The non-identity-tempo cases pin the single-lane discipline the Dev Notes require: ticks map
+ * `startFrame`/`intervalFrames` through `BarPhaseMath`'s AUDIBLE space (exactly as
+ * `TransitionPlanner.previewMixStartFrame` converts) and round-trip back onto the SOURCE-frame
+ * axis, so the strips agree with the engine's musical positions — never a raw un-stretched grid.
+ */
+class WaveformMixMarkersTest {
+
+    @get:Rule
+    val rule = createComposeRule()
+
+    // The pinned fixtures mirror BeatGridTest's conventions: 128 BPM on the 48 kHz anchor =>
+    // intervalFrames = 22_500 (0.469 s/beat) and 4-beat bars of 90_000 frames.
+    private val sampleHeadGrid = BeatGrid(startFrame = 0L, intervalFrames = 22_500L)
+    private val anchoredGrid = BeatGrid(startFrame = 96_000L, intervalFrames = 22_500L)
+    private val emptyGrid = BeatGrid(startFrame = 0L, intervalFrames = 0L)
+
+    // --- beatGridTickFractions: identity tempo ------------------------------------------------
+
+    @Test
+    fun `grid ticks at identity tempo map every beat of totalFrames from the sample head`() {
+        val ticks = beatGridTickFractions(grid = sampleHeadGrid, tempo = 1f, totalFrames = 450_000L)
+        assertEquals("20 beats of 22_500 fit into 450_000 source frames", 20, ticks.size)
+        assertEquals(0f, ticks.first(), 0.0001f)
+        assertEquals(0.05f, ticks[1], 0.0001f)
+        assertEquals(0.95f, ticks.last(), 0.0001f)
+        assertTrue("ticks are strictly increasing along the track", ticks.zipWithNext().all { (a, b) -> a < b })
+    }
+
+    @Test
+    fun `grid ticks at identity tempo include the phase anchor`() {
+        val ticks = beatGridTickFractions(grid = anchoredGrid, tempo = 1f, totalFrames = 450_000L)
+        assertEquals(16, ticks.size)
+        assertEquals(96_000f / 450_000f, ticks.first(), 0.0001f)
+        assertEquals(118_500f / 450_000f, ticks[1], 0.0001f)
+        assertEquals(433_500f / 450_000f, ticks.last(), 0.0001f)
+    }
+
+    // --- beatGridTickFractions: non-identity tempo (single-lane, AUDIBLE-scaling round-trip) ---
+
+    @Test
+    fun `grid ticks at a non-identity tempo scale through the audible lane`() {
+        // 1.07 committed tempo: effective beat interval = round(22_500/1.07) = 21_028 audible
+        // frames; total audible = round(450_000/1.07) = 420_561; 21 beats fit (index 0..20). A raw
+        // un-stretched grid would yield 20 ticks ending at exactly 1.0 - the tempo-lane mapping
+        // yields 21 ticks with the last strictly before the track end (round-trip source 449_999).
+        val ticks = beatGridTickFractions(grid = sampleHeadGrid, tempo = 1.07f, totalFrames = 450_000L)
+        assertEquals(21, ticks.size)
+        assertEquals(0f, ticks.first(), 0.0001f)
+        assertEquals(22_500f / 450_000f, ticks[1], 0.0001f)
+        assertTrue("the last beat must land before the track end, not on it", ticks.last() < 1f)
+        assertTrue(ticks.last() > 0.99f)
+    }
+
+    @Test
+    fun `grid ticks scale the phase anchor at a non-identity tempo too`() {
+        // 1.125 tempo: audible anchor = round(96_000/1.125) = 85_333; the round-trip back onto the
+        // SOURCE axis recovers the original grid positions, including the 96_000-frame anchor.
+        val ticks = beatGridTickFractions(grid = anchoredGrid, tempo = 1.125f, totalFrames = 450_000L)
+        assertEquals(16, ticks.size)
+        assertEquals(96_000f / 450_000f, ticks.first(), 0.0001f)
+        assertEquals(118_500f / 450_000f, ticks[1], 0.0001f)
+        assertEquals(433_500f / 450_000f, ticks.last(), 0.0001f)
+    }
+
+    // --- beatGridTickFractions: degenerate cases fail closed -------------------------------
+
+    @Test
+    fun `grid ticks fail closed - null grid`() {
+        val ticks = beatGridTickFractions(grid = null, tempo = 1f, totalFrames = 450_000L)
+        assertTrue("a null grid must yield no ticks, never a guess", ticks.isEmpty())
+    }
+
+    @Test
+    fun `grid ticks fail closed - empty grid`() {
+        assertTrue(beatGridTickFractions(emptyGrid, 1f, 450_000L).isEmpty())
+        val intervalOnly = BeatGrid(startFrame = 96_000L, intervalFrames = 0L)
+        assertTrue(beatGridTickFractions(intervalOnly, 1f, 450_000L).isEmpty())
+    }
+
+    @Test
+    fun `grid ticks fail closed - unknown or non-positive duration`() {
+        assertTrue(beatGridTickFractions(sampleHeadGrid, 1f, 0L).isEmpty())
+        assertTrue(beatGridTickFractions(sampleHeadGrid, 1f, -1L).isEmpty())
+    }
+
+    @Test
+    fun `grid ticks fail closed - degenerate tempo`() {
+        assertTrue(beatGridTickFractions(sampleHeadGrid, 0f, 450_000L).isEmpty())
+        assertTrue(beatGridTickFractions(sampleHeadGrid, -1f, 450_000L).isEmpty())
+        assertTrue(beatGridTickFractions(sampleHeadGrid, Float.NaN, 450_000L).isEmpty())
+    }
+
+    @Test
+    fun `grid ticks fail closed - anchor at or past the track end`() {
+        assertTrue(beatGridTickFractions(anchoredGrid, 1f, 96_000L).isEmpty())
+    }
+
+    // --- mixStartFraction -------------------------------------------------------------------
+
+    @Test
+    fun `mix start fraction is the engine's predicted transition start`() {
+        // 7_200_000 source frames = 80 bars of 90_000. The Story 3.8 latest-viable search picks
+        // the latest bar boundary whose full 16-bar window (1_440_000) completes before the coda:
+        // 5_760_000 = bar 64, leaving exactly a 16-bar window to the track end => 80% of the way in.
+        assertEquals(
+            0.8f,
+            mixStartFraction(grid = sampleHeadGrid, tempo = 1f, totalFrames = 7_200_000L, mixWindowBars = 16)!!,
+            0.0001f,
+        )
+    }
+
+    @Test
+    fun `mix start fraction follows the live mix window`() {
+        // Half the window => the latest viable start moves later (Story 3.8) — a larger window
+        // must land strictly before a smaller one for the same grid/duration.
+        val bars16 = mixStartFraction(sampleHeadGrid, 1f, 7_200_000L, 16)!!
+        val bars32 = mixStartFraction(sampleHeadGrid, 1f, 7_200_000L, 32)!!
+        assertTrue("a shorter window may start earlier than a longer one", bars32 < bars16)
+    }
+
+    @Test
+    fun `mix start fraction fails closed - absence of data`() {
+        assertNull(mixStartFraction(grid = null, tempo = 1f, totalFrames = 7_200_000L, mixWindowBars = 16))
+        assertNull(mixStartFraction(sampleHeadGrid, 1f, -1L, 16))
+        assertNull(mixStartFraction(sampleHeadGrid, 1f, 0L, 16))
+        assertNull(mixStartFraction(sampleHeadGrid, 0f, 7_200_000L, 16))
+        assertNull(mixStartFraction(sampleHeadGrid, Float.NaN, 7_200_000L, 16))
+        assertNull(mixStartFraction(sampleHeadGrid, 1f, 7_200_000L, 0))
+    }
+
+    // --- mixEndFraction ---------------------------------------------------------------------
+
+    @Test
+    fun `mix end fraction is the track end`() {
+        assertEquals(1f, mixEndFraction(7_200_000L))
+        assertNull(mixEndFraction(0L))
+        assertNull(mixEndFraction(-1L))
+    }
+
+    // --- DeckColumn surface rendering (waveform strip) --------------------------------------
+
+    private fun gridDeck(id: DeckId) = DeckState(
+        id = id,
+        tempo = 1f,
+        totalFrames = 7_200_000L,
+        bpm = 128f,
+        beatGrid = sampleHeadGrid,
+    )
+
+    private val waveform = listOf(0.5f, 1f, 0.25f, 0.75f, 0.1f)
+
+    @Test
+    fun `deck column renders the waveform strip with grid ticks and mix markers`() {
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = gridDeck(DeckId.DECK_1),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { _, _ -> },
+                    onGainChanged = {},
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
+                    waveform = waveform,
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Waveform, beat grid visible, mix markers shown").assertExists()
+        rule.onNodeWithContentDescription("Track progress, 0:00 of 2:30").assertExists()
+    }
+
+    @Test
+    fun `deck column shows no beat grid and no markers when the grid has not resolved`() {
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = DeckState(id = DeckId.DECK_1, tempo = 1f, totalFrames = 7_200_000L),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { _, _ -> },
+                    onGainChanged = {},
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
+                    waveform = waveform,
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Waveform, no beat grid, no mix markers").assertExists()
+    }
+
+    @Test
+    fun `deck column renders no strip before analysis has landed`() {
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = gridDeck(DeckId.DECK_1),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { _, _ -> },
+                    onGainChanged = {},
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
+                )
+            }
+        }
+        rule.onAllNodesWithContentDescription("Waveform, beat grid visible, mix markers shown").assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("Waveform, no beat grid, no mix markers").assertCountEquals(0)
+    }
+
+    // --- MixerScreen call-site parity (both fold states) --------------------------------------
+
+    @Composable
+    private fun RenderMixer(
+        viewState: MixerViewState,
+        deck1: DeckState,
+        deck2: DeckState,
+        deck1Waveform: List<Float>?,
+        deck2Waveform: List<Float>?,
+    ) {
+        MixerScreen(
+            viewState = viewState,
+            viewStateSelectable = false,
+            onViewStateSelect = {},
+            deck1 = deck1,
+            deck2 = deck2,
+            sharedTransportTargetDeckId = null,
+            onSelectTransportDeck1 = {},
+            onSelectTransportDeck2 = {},
+            onSyncToPlayingDeck1 = {},
+            onSyncToPlayingDeck2 = {},
+            onLoadDeck1 = {},
+            onPlayPauseDeck1 = {},
+            onStopDeck1 = {},
+            onEqChangedDeck1 = { _, _ -> },
+            onGainChangedDeck1 = {},
+            onTempoChangedDeck1 = {},
+            onSpeedBumpDeck1 = {},
+            onJogNudgeDeck1 = {},
+            onSeekRequestedDeck1 = {},
+            onLoadDeck2 = {},
+            onEqChangedDeck2 = { _, _ -> },
+            onGainChangedDeck2 = {},
+            onTempoChangedDeck2 = {},
+            onSpeedBumpDeck2 = {},
+            onJogNudgeDeck2 = {},
+            onSeekRequestedDeck2 = {},
+            masterVolume = 1f,
+            onMasterVolumeChanged = {},
+            crossfader = 0.5f,
+            onCrossfaderChanged = {},
+            mixWindowBars = 16,
+            onMixWindowChanged = {},
+            sharedTransportState = null,
+            onSharedPlayPause = {},
+            onSharedStop = {},
+            onSkip = {},
+            libraryScanning = false,
+            libraryScanProcessed = 0,
+            libraryScanTotal = 0,
+            onScanLibrary = {},
+            onResetDecks = {},
+            deck1Waveform = deck1Waveform,
+            deck2Waveform = deck2Waveform,
+        )
+    }
+
+    @Test
+    fun `unfolded view renders the waveform strip on both decks`() {
+        rule.setContent {
+            RenderMixer(
+                viewState = MixerViewState.UNFOLDED,
+                deck1 = gridDeck(DeckId.DECK_1),
+                deck2 = gridDeck(DeckId.DECK_2),
+                deck1Waveform = waveform,
+                deck2Waveform = waveform,
+            )
+        }
+        rule.onAllNodesWithContentDescription("Waveform, beat grid visible, mix markers shown").assertCountEquals(2)
+    }
+
+    @Test
+    fun `folded view renders the waveform strip on its single deck`() {
+        rule.setContent {
+            RenderMixer(
+                viewState = MixerViewState.FOLDED,
+                deck1 = gridDeck(DeckId.DECK_1),
+                deck2 = gridDeck(DeckId.DECK_2),
+                deck1Waveform = waveform,
+                deck2Waveform = waveform,
+            )
+        }
+        rule.onAllNodesWithContentDescription("Waveform, beat grid visible, mix markers shown").assertCountEquals(1)
+    }
+}

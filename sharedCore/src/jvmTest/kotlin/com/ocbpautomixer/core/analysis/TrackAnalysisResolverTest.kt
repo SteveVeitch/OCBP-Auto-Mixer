@@ -62,6 +62,10 @@ class TrackAnalysisResolverTest {
         override fun detectKey(samples: FloatArray, sampleRate: Int): String? = key
         override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
             BeatGrid(startFrame = startFrame, intervalFrames = 1000L)
+        // Story 5-3: a non-null deterministic overview so detection-persisted rows converge (a
+        // waveform-less row would escalate forever under the AC-4 backfill gate).
+        override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray =
+            floatArrayOf(0.25f, 0.5f, 1f, 0.5f)
     }
 
 private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
@@ -132,7 +136,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val database = inMemoryDatabase()
         val trackId = insertTrack(database, source.uri)
         val analysisRepository = AnalysisRepository(database)
-        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null))
+        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)))
         val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
         val detectionPort = FakeDetectionPort(999f, "1A")
         val resolver = TrackAnalysisResolver(
@@ -157,8 +161,10 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val trackId = insertTrack(database, source.uri)
         val analysisRepository = AnalysisRepository(database)
         // The exact legacy shape Story 2.4's tag fast-path wrote: current version, bpm present,
-        // grid null (its path never decoded audio, so it could not derive one).
-        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null))
+        // grid null (its path never decoded audio, so it could not derive one). Story 5-3 adds the
+        // waveform so the row stays in the cache lane (a waveform-less row escalates to
+        // detection under the AC-4 gate).
+        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)))
         val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
         val detectionPort = FakeDetectionPort(999f, "1A")
         val resolver = TrackAnalysisResolver(
@@ -177,7 +183,13 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         assertEquals(BeatGrid(startFrame = 0L, intervalFrames = 22_500L), resolution.result.beatGrid)
         // The backfill was persisted — every later load takes the plain Instant return.
         assertEquals(
-            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", BeatGrid(startFrame = 0L, intervalFrames = 22_500L)),
+            AnalysisResult(
+                AnalysisResult.CURRENT_VERSION,
+                128f,
+                "8A",
+                BeatGrid(startFrame = 0L, intervalFrames = 22_500L),
+                waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
+            ),
             analysisRepository.loadAnalysis(trackId),
         )
         assertEquals(0, tagExtractor.callCount, "the backfill path must never touch the tag file")
@@ -190,7 +202,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val database = inMemoryDatabase()
         val trackId = insertTrack(database, source.uri)
         val analysisRepository = AnalysisRepository(database)
-        val alreadyGridded = AnalysisResult(AnalysisResult.CURRENT_VERSION, 174f, "12B", BeatGrid(startFrame = 96_000L, intervalFrames = 16_551L))
+        val alreadyGridded = AnalysisResult(AnalysisResult.CURRENT_VERSION, 174f, "12B", BeatGrid(startFrame = 96_000L, intervalFrames = 16_551L), waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f))
         analysisRepository.saveAnalysis(trackId, alreadyGridded)
         val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
         val resolver = TrackAnalysisResolver(
@@ -215,8 +227,10 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val trackId = insertTrack(database, source.uri)
         val analysisRepository = AnalysisRepository(database)
         // A track whose BPM genuinely could not be detected (ambient/noise) — nothing to derive a
-        // grid from, so the row must be returned unchanged (and never rewritten).
-        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, null, null, null))
+        // grid from, so the row must be returned unchanged (and never rewritten). Story 5-3: the
+        // row still carries a waveform (an empty-but-non-null overview is enough to converge), so
+        // "verified unanalyzable" stays Instant instead of escalating forever.
+        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, null, null, null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)))
         val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
         val resolver = TrackAnalysisResolver(
             decodePort = FakeDecodePort(),
@@ -229,8 +243,14 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val resolution = resolver.resolve(trackId, source)
 
         assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
-        assertEquals(AnalysisResult(AnalysisResult.CURRENT_VERSION, null, null, null), resolution.result)
-        assertEquals(AnalysisResult(AnalysisResult.CURRENT_VERSION, null, null, null), analysisRepository.loadAnalysis(trackId))
+        assertEquals(
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, null, null, null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)),
+            resolution.result,
+        )
+        assertEquals(
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, null, null, null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)),
+            analysisRepository.loadAnalysis(trackId),
+        )
         assertEquals(0, tagExtractor.callCount)
     }
 
@@ -242,7 +262,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         // A legacy pre-gate hostile value (e.g. 9999): deriving a grid from it would cement a
         // nonsense interval as authoritative. The same isPlausibleBpm gate the tag path trusts must
         // leave such rows untouched (code review 2026-08-16).
-        val hostile = AnalysisResult(AnalysisResult.CURRENT_VERSION, 9999f, "8A", null)
+        val hostile = AnalysisResult(AnalysisResult.CURRENT_VERSION, 9999f, "8A", null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f))
         analysisRepository.saveAnalysis(trackId, hostile)
         val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
         val resolver = TrackAnalysisResolver(
@@ -485,7 +505,16 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val database = inMemoryDatabase()
         val trackId = insertTrack(database, source.uri)
         val analysisRepository = AnalysisRepository(database)
-        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", BeatGrid.fromBpm(128f, 48_000)))
+        analysisRepository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                AnalysisResult.CURRENT_VERSION,
+                128f,
+                "8A",
+                BeatGrid.fromBpm(128f, 48_000),
+                waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
+            ),
+        )
         val detectionPort = FakeDetectionPort(999f, "1A")
         val resolver = TrackAnalysisResolver(
             decodePort = FakeDecodePort(),
@@ -789,6 +818,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
                 musicalKey = "8A",
                 beatGrid = BeatGrid(startFrame = 999L, intervalFrames = 999L),
                 rawBpm = 160f,
+                waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
             ),
         )
         val tagWriter = FakeTagWriter()
@@ -833,6 +863,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
                 musicalKey = "8A",
                 beatGrid = BeatGrid.fromBpm(156f, 48_000),
                 rawBpm = 39f,
+                waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
             ),
         )
         val tagWriter = FakeTagWriter()
@@ -868,6 +899,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
                 musicalKey = "8A",
                 beatGrid = BeatGrid(startFrame = 45_000L, intervalFrames = 36_000L),
                 rawBpm = 160f,
+                waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
             ),
         )
         val resolver = TrackAnalysisResolver(
@@ -898,7 +930,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val trackId = insertTrack(database, source.uri)
         val analysisRepository = AnalysisRepository(database)
         // Simulates a row written before this fix existed - no rawBpm was ever recorded for it.
-        val legacy = AnalysisResult(AnalysisResult.CURRENT_VERSION, bpm = 156f, musicalKey = "8A", beatGrid = BeatGrid.fromBpm(156f, 48_000))
+        val legacy = AnalysisResult(AnalysisResult.CURRENT_VERSION, bpm = 156f, musicalKey = "8A", beatGrid = BeatGrid.fromBpm(156f, 48_000), waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f))
         analysisRepository.saveAnalysis(trackId, legacy)
         val tagWriter = FakeTagWriter()
         val resolver = TrackAnalysisResolver(
@@ -917,5 +949,122 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
         assertEquals(legacy, resolution.result, "a legacy row with no rawBpm on record must round-trip unchanged")
         assertTrue(tagWriter.writes.isEmpty())
+    }
+
+    @Test
+    fun `Story 5_3 - a CURRENT_VERSION sidecar row with a NULL waveform overview escalates to detection (AC-4 lazy backfill)`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // The exact shape Story 5-3 targets: a row that HAS analysis (CURRENT_VERSION, bpm + grid)
+        // but predates the waveform column (or was written by a fast-path save). The AD-8 gate must
+        // treat it as under-analysis so a deck load / Scan Library backfills the overview in place.
+        analysisRepository.saveAnalysis(
+            trackId,
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", BeatGrid.fromBpm(128f, 48_000)),
+        )
+        val detectionPort = FakeDetectionPort(999f, "1A")
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(detectionPort),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertEquals(TrackAnalysisResolver.Resolution.NeedsDetection, resolution, "analysis without a waveform is under-analysis at the gate")
+        assertEquals(0, detectionPort.callCount, "escalation itself never runs detection - the caller backfills")
+        assertEquals(0, tagExtractor.callCount, "the sidecar-hit escalation never touches the tag file")
+    }
+
+    @Test
+    fun `Story 5_3 - the escalated backfill converges - one detection pass persists the overview and the next load is Instant`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // Waveform-less CURRENT_VERSION row - the AC-4 target shape.
+        analysisRepository.saveAnalysis(
+            trackId,
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", BeatGrid.fromBpm(128f, 48_000)),
+        )
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(totalFrames = 48_000 * 3),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+            chunkPacingMs = 0L,
+        )
+
+        assertTrue(resolver.resolve(trackId, source) is TrackAnalysisResolver.Resolution.NeedsDetection, "precondition: under-analysis")
+        assertTrue(resolver.detectAndPersist(trackId, source) is TrackAnalysisResolver.Resolution.Detected, "the backfill pass lands")
+        assertEquals(
+            listOf(0.25f, 0.5f, 1f, 0.5f),
+            analysisRepository.loadAnalysis(trackId)?.waveformOverview,
+            "the detection pass must persist the overview through the repository codec",
+        )
+
+        val next = resolver.resolve(trackId, source)
+
+        assertTrue(next is TrackAnalysisResolver.Resolution.Instant, "a waveform-bearing row must be a cache hit - no re-detection forever")
+    }
+
+    @Test
+    fun `Story 5_3 - AC-1 stays instant on the first load, and a tag fast-path row escalates exactly once on the next load`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 128f, musicalKey = "8A")))
+        val detectionPort = FakeDetectionPort(999f, "1A")
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(detectionPort),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+
+        assertTrue(resolver.resolve(trackId, source) is TrackAnalysisResolver.Resolution.Instant, "AC-1: the very first load from tags is instant")
+        assertEquals(1, tagExtractor.callCount)
+        assertEquals(0, detectionPort.callCount)
+
+        // The tag fast-path cached a waveform-LESS row (it never decodes). Per the approved sprint
+        // change, the NEXT load escalates ONCE so the deck / Scan Library backfills the overview -
+        // repeat-load instant comes back permanently the pass after that.
+        assertTrue(resolver.resolve(trackId, source) is TrackAnalysisResolver.Resolution.NeedsDetection, "the tag fast-path row is under-analysis the next load")
+        assertEquals(1, tagExtractor.callCount, "the escalation is a sidecar-hit decision - the tag is not re-read")
+    }
+
+    @Test
+    fun `Story 5_3 - a corrupt waveform BLOB decodes to no overview and self-heals to detection - never a crash on load`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // counts of 3 with one float - a truncated/corrupt BLOB that the codec must fail closed on.
+        database.analysisQueries.insertOrReplace(
+            track_id = trackId,
+            bpm = 128.0,
+            musical_key = "8A",
+            beat_grid_start_frame = 0L,
+            beat_grid_interval_frames = 22_500L,
+            analysis_version = AnalysisResult.CURRENT_VERSION.toLong(),
+            raw_bpm = 128.0,
+            decoded_total_frames = null,
+            waveform_overview = byteArrayOf(3, 0, 0, 0, 0x40, 0x00),
+        )
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(999f, "1A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertEquals(TrackAnalysisResolver.Resolution.NeedsDetection, resolution, "a malformed overview is treated as no overview - the gate re-derives it")
     }
 }

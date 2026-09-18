@@ -31,6 +31,20 @@ data class AnalysisResult(
      * every pre-existing construction site compiles unchanged.
      */
     val decodedTotalFrames: Long? = null,
+    /**
+     * Story 5-3: the compact fixed-bin amplitude-peaks overview (per-bin peak |sample|, normalized
+     * to the loudest bin) of the SAME decoded buffer the BPM/key/grid detection pass consumed —
+     * computed once per detection (AD-9's waveform-overview sidecar item) and rendered later by the
+     * deck (Story 5-4). Null = no detector produced one (the tag/sidecar fast paths never decode,
+     * and contract-style [DetectionPort] implementations without the waveform method return null);
+     * an EMPTY (size-0) list means the detector ran but the input was degenerate — deliberately
+     * distinct from "no overview" so the resolver's lazy-backfill gate converges. In
+     * [com.ocbpautomixer.core.metadata.AnalysisRepository.saveAnalysis], null carries the
+     * merge-preserve meaning: a null-carrying save never blanks a stored overview. Trailing +
+     * defaulted so every pre-existing construction site compiles unchanged ([rawBpm] /
+     * [decodedTotalFrames] precedent).
+     */
+    val waveformOverview: List<Float>? = null,
 ) {
     companion object {
         // Bumped 1 -> 2 by the Story 3.10 code review (2026-09-10, decision D1): Story 3.10 F1/F4

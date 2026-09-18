@@ -241,6 +241,10 @@ class MixCycleEngineTest {
                     bpm = bpm,
                     musicalKey = key,
                     beatGrid = null,
+                    // Story 5-3: seeded rows are waveform-bearing so the engine's awaitAnalysis
+                    // resolve() fast path returns the seed INSTANT instead of escalating to a
+                    // (fake) re-detection that would overwrite the seeded bpm/key before commit.
+                    waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
                 ),
             )
         }

@@ -153,4 +153,154 @@ class AnalysisRepositoryTest {
         assertEquals(15_129_210L, loaded?.decodedTotalFrames, "the verified length must survive a null-carrying fast-path save")
         assertEquals(null, loaded?.beatGrid, "the fast-path save's own fields still replace theirs")
     }
+
+    @Test
+    fun `Story 5_3 - a waveform overview round-trips through save and load as a structural list`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://w1")
+        val repository = AnalysisRepository(database)
+        val bins = (0 until 256).map { (it % 16) / 15f }
+        val result = AnalysisResult(
+            analysisVersion = AnalysisResult.CURRENT_VERSION,
+            bpm = 174f,
+            musicalKey = "11A",
+            beatGrid = BeatGrid(startFrame = 0L, intervalFrames = 16_552L),
+            waveformOverview = bins,
+        )
+
+        repository.saveAnalysis(trackId, result)
+        val loaded = repository.loadAnalysis(trackId)
+
+        // Structural (List) equality is the point of the type choice here: FloatArray would compare
+        // by reference and every persisted overview would look "lost" after a reload.
+        assertEquals(result, loaded)
+        assertEquals(bins, loaded?.waveformOverview)
+    }
+
+    @Test
+    fun `Story 5_3 - an empty overview survives the round trip - 'degenerate input' stays distinct from 'no overview'`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://w2")
+        val repository = AnalysisRepository(database)
+        val result = AnalysisResult(
+            analysisVersion = AnalysisResult.CURRENT_VERSION,
+            bpm = null,
+            musicalKey = null,
+            beatGrid = null,
+            waveformOverview = emptyList(),
+        )
+
+        repository.saveAnalysis(trackId, result)
+
+        assertEquals(emptyList(), repository.loadAnalysis(trackId)?.waveformOverview, "an empty-but-non-null overview must never read back as null")
+    }
+
+    @Test
+    fun `Story 5_3 - a fast-path save with no waveform preserves a previously stored overview (merges, never nulls)`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://w3")
+        val repository = AnalysisRepository(database)
+
+        // Detection pass first — the real detection had decoded audio, so it stored the overview.
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 174f,
+                musicalKey = "11A",
+                beatGrid = BeatGrid.fromBpm(174f, 48_000),
+                waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
+            ),
+        )
+        // Then a tag/sidecar fast-path save re-runs WITHOUT decoding — waveformOverview is null again.
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(analysisVersion = AnalysisResult.CURRENT_VERSION, bpm = 174f, musicalKey = "11A", beatGrid = null),
+        )
+
+        val loaded = repository.loadAnalysis(trackId)
+        assertEquals(
+            listOf(0.25f, 0.5f, 1f, 0.5f),
+            loaded?.waveformOverview,
+            "the stored overview must survive a null-carrying fast-path save",
+        )
+        assertEquals(null, loaded?.beatGrid, "the fast-path save's own fields still replace theirs")
+    }
+
+    @Test
+    fun `Story 5_3 - a fresh detection overwrites the stored overview - merge-preserve is incoming-null-only`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://w4")
+        val repository = AnalysisRepository(database)
+
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 174f,
+                musicalKey = "11A",
+                beatGrid = BeatGrid.fromBpm(174f, 48_000),
+                waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
+            ),
+        )
+        // A genuine re-detection carries a fresh overview — the incoming value must win.
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 174f,
+                musicalKey = "11A",
+                beatGrid = BeatGrid.fromBpm(174f, 48_000),
+                waveformOverview = listOf(1f, 0.75f, 0.5f),
+            ),
+        )
+
+        assertEquals(listOf(1f, 0.75f, 0.5f), repository.loadAnalysis(trackId)?.waveformOverview)
+    }
+
+    @Test
+    fun `Story 5_3 - a corrupt waveform BLOB decodes to null - fail-closed on load, never a crash`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://w5")
+        val repository = AnalysisRepository(database)
+        // count=999 with a short tail -> exact-length check fails -> null (the resolver then
+        // escalates to re-derivation; the gate self-heals the row).
+        database.analysisQueries.insertOrReplace(
+            track_id = trackId,
+            bpm = 128.0,
+            musical_key = "8A",
+            beat_grid_start_frame = 0L,
+            beat_grid_interval_frames = 22_500L,
+            analysis_version = AnalysisResult.CURRENT_VERSION.toLong(),
+            raw_bpm = null,
+            decoded_total_frames = null,
+            waveform_overview = byteArrayOf(0xE7.toByte(), 0x03, 0x00, 0x00, 0x40, 0x20, 0x00, 0x00),
+        )
+
+        assertEquals(null, repository.loadAnalysis(trackId)?.waveformOverview, "a malformed blob must fail closed to 'no overview'")
+        assertEquals(128f, repository.loadAnalysis(trackId)?.bpm, "the rest of the row still loads fine")
+    }
+
+    @Test
+    fun `Story 5_3 code review - a hostile BLOB whose count overflows Int decodes to null, never OOMs or throws`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://w6")
+        val repository = AnalysisRepository(database)
+        // count = 0x40000000 (1,073,741,824). In Int, `4 + count * 4` wraps to exactly 4 — this
+        // 4-byte blob's own size — so the pre-fix exact-length check passed and `List(count)` OOM'd
+        // or threw. Long arithmetic makes the expected length 4,294,967,300 != 4 -> fail closed null.
+        database.analysisQueries.insertOrReplace(
+            track_id = trackId,
+            bpm = 128.0,
+            musical_key = "8A",
+            beat_grid_start_frame = 0L,
+            beat_grid_interval_frames = 22_500L,
+            analysis_version = AnalysisResult.CURRENT_VERSION.toLong(),
+            raw_bpm = null,
+            decoded_total_frames = null,
+            waveform_overview = byteArrayOf(0x00, 0x00, 0x00, 0x40),
+        )
+
+        assertEquals(null, repository.loadAnalysis(trackId)?.waveformOverview, "an Int-overflowing count must fail closed to 'no overview'")
+    }
 }

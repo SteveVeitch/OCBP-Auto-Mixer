@@ -114,11 +114,41 @@ class TrackAnalysisResolver(
      */
     fun resolve(trackId: Long, source: AudioSource): Resolution {
         val cached = runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()
-        // "Already analyzed at the current version" gates on version alone, not on `bpm != null` —
-        // a track whose BPM genuinely could not be detected (e.g. ambient/noise) must not
-        // re-trigger detection on every single load forever; the version alone is the record of
-        // "analysis already ran," independent of what it found.
+        // "Already analyzed at the current version" gates on version plus — since Story 5-3 — a
+        // non-null waveform overview, not on `bpm != null` alone. The version alone is the record
+        // of "analysis already ran" (a track whose BPM genuinely could not be detected must not
+        // re-trigger detection on every single load forever); the waveform is the record of "the
+        // analysis that ran was complete" — CURRENT_VERSION rows predating the waveform (the
+        // column's Story-2.2 schema-only era, or written by a tag/sidecar fast-path save) have
+        // analysis but no overview, so at the AD-8 gate they are UNDER-ANALYZED: a deck load or
+        // the existing Scan Library button backfills the overview IN PLACE — no global re-analysis
+        // version bump, no new UI (Story 5-3 AC-4, sprint change 2026-09-18).
         if (cached != null && cached.analysisVersion == AnalysisResult.CURRENT_VERSION) {
+            // Story 5-3 lazy backfill escalation. For a row that DECODES, this converges after one
+            // pass and cannot re-trigger forever: the waveform DSP is a pure function of ANY
+            // non-empty decoded buffer, so the one-time backfill always writes a non-null overview —
+            // even for a decoded track whose BPM/key genuinely resist detection (an empty-or-
+            // undersized buffer still yields a non-null, empty overview) — and every later load
+            // takes the Instant path below. (A corrupt sidecar BLOB also decodes to null here and
+            // self-heals the same way — fail-closed by repository contract.)
+            //
+            // The FAILED-BACKFILL population is deliberately not convergent and stays that way by
+            // owner decision (2026-09-18): a track that cannot be decoded at all (revoked URI,
+            // corrupt file, mid-stream decode throw) makes detectAndPersist return Failed and
+            // persist NOTHING, so the row stays CURRENT_VERSION + waveform_overview == null and
+            // re-escalates to a full detection attempt on every subsequent load/scan. That is the
+            // same retry semantics as a never-analyzed undecodable row — self-limiting via
+            // canDecode fail-fast, and exactly what lets an AD-22 re-grant re-derive the overview
+            // once access returns. Do NOT read this branch as a guarantee that every waveform-less
+            // row eventually goes Instant.
+            //
+            // Tag fast-path rows escalate exactly once on their next load: the write-back rule that
+            // keeps a repeat tag-load instant (Story 2.4) is intentionally softened for that single
+            // backfill pass per the approved sprint change — after it, the row is waveform-bearing
+            // and instant forever.
+            if (cached.waveformOverview == null) {
+                return Resolution.NeedsDetection
+            }
             // Story 2.23 code review (2026-09-02, AC-8 decision resolution): re-derive the
             // corrected bpm from the persisted raw (pre-correction) value against the CURRENTLY
             // selected range on every call — so a range switch in Settings genuinely applies the

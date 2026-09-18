@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -47,11 +48,13 @@ import com.ocbpautomixer.app.ui.UiColors
 import com.ocbpautomixer.app.ui.UiShapes
 import com.ocbpautomixer.app.ui.UiSpacing
 import com.ocbpautomixer.app.ui.UiType
+import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.core.Command
 import com.ocbpautomixer.core.core.ControlId
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.DeckState
 import com.ocbpautomixer.core.core.EqBand
+import com.ocbpautomixer.core.core.schedule.BarPhaseMath
 import com.ocbpautomixer.core.core.schedule.TransitionPlanner
 import com.ocbpautomixer.core.audio.GainRamp
 import kotlinx.coroutines.delay
@@ -128,6 +131,24 @@ private val JOG_DASH_GAP = 4.dp
  */
 private val JOG_LOAD_HIT_DIAMETER = 48.dp
 
+/**
+ * Story 5-4: the waveform strip's glanceable height — ~3.5x the 4px progress line, small enough
+ * not to crowd the deck column on either fold state (UX-DR20's "folded stays glanceable").
+ */
+private val WAVEFORM_STRIP_HEIGHT = 24.dp
+
+/** Story 5-4: the mix-start/mix-end boundary lines' width (delimiting the accent-active mix-zone band). */
+private val WAVEFORM_STRIP_MARKER_WIDTH = 2.dp
+
+/**
+ * Story 5-4 (defensive, `TransitionPlanner.MAX_CANDIDATE_BARS` spirit): a grid so dense that more
+ * ticks could fit is unrenderable anyway (beats closer than ~half a pixel cannot be drawn
+ * distinctly) and indicates a corrupt/degenerate analysis, not a real grid. Realistic 60–180 BPM
+ * tracks produce at most a few thousand beats over any track length; this cap exists purely so a
+ * pathological grid can never balloon the strip's tick work.
+ */
+private const val MAX_GRID_TICKS = 4096
+
 
 /**
  * The vertical deck strip shell (Story 2.6, UX-DR6; redesigned to match the mockup in Story 2.20):
@@ -170,6 +191,12 @@ fun DeckColumn(
     onJogNudge: (Float) -> Unit,
     onSeekRequested: (Long) -> Unit,
     mixWindowBars: Int,
+    // Story 5-4 (AC: waveform strip): the loaded track's sidecar waveform-overview bins, fetched
+    // per nowPlayingTrackId at the composition boundary and threaded to ALL DeckColumn call sites
+    // (both fold states). Nullable with a `null` default so pre-existing test call sites
+    // (FaderTapToSetTest.kt) compile unchanged — a null value renders no strip (Story 5-1's
+    // parameter-threading precedent). Deliberately NOT MixerState (Dev Notes contract boundary).
+    waveform: List<Float>? = null,
     modifier: Modifier = Modifier,
 ) {
     // review, code review 2026-08-15: exhaustive `when` (not if/else) - a future third DeckId
@@ -213,7 +240,7 @@ fun DeckColumn(
             }
             TempoSlider(deckLabel = deckLabel, state = state, onTempoChanged = onTempoChanged)
             SpeedBumpRow(onSpeedBump = onSpeedBump)
-            ProgressLine(state = state, onSeekRequested = onSeekRequested, mixWindowBars = mixWindowBars)
+            ProgressLine(state = state, onSeekRequested = onSeekRequested, mixWindowBars = mixWindowBars, waveform = waveform)
             JogCluster(deckLabel = deckLabel, onLoad = onLoad, onJogNudge = onJogNudge)
         } else {
             Text(
@@ -916,6 +943,73 @@ private fun SpeedBumpButton(label: String, onClick: () -> Unit) {
 }
 
 /**
+ * Story 5-4 (Task 1): maps this deck's resolved beat grid to the fractions of [totalFrames] at
+ * which each audible beat lands — the tick positions drawn across the waveform strip. Pure (no
+ * Compose harness), so the degenerate cases unit-test directly from `composeApp`'s desktop test
+ * source set.
+ *
+ * Ticks follow the engine's single-lane discipline (BarPhaseMath): the grid's SOURCE-frame
+ * `startFrame`/`intervalFrames` are scaled into AUDIBLE space by the committed [tempo] exactly as
+ * [TransitionPlanner.previewMixStartFrame] does, then each audible beat is mapped back onto the
+ * SOURCE-frame axis the progress line measures (`round(audible * tempo)`, the identical SOURCE↔
+ * AUDIBLE round-trip `previewMixStartFrame` performs) — so a tick lands where the engine's musical
+ * position actually falls on this track at the live tempo, never a raw un-stretched grid guess.
+ * Identity tempo and sample-head grids therefore map exactly onto `startFrame » intervalFrames`
+ * (see [BeatGridTest]'s fixture conventions).
+ *
+ * Fail-closed to `emptyList()`: a null [grid], unknown/non-positive [totalFrames], degenerate
+ * [tempo]/anchor, an empty grid, or an anchor past the track's end produce NO ticks — never a
+ * fabricated beat (AC: beat-grid ticks / fail-closed; nothing renders before analysis lands).
+ */
+internal fun beatGridTickFractions(grid: BeatGrid?, tempo: Float, totalFrames: Long): List<Float> {
+    if (grid == null || totalFrames <= 0L || !(tempo > 0f)) return emptyList()
+    val beatIntervalAudible = BarPhaseMath.effectiveBeatIntervalFrames(grid, tempo)
+    if (beatIntervalAudible <= 0L) return emptyList()
+    val anchorAudible = BarPhaseMath.audibleAnchorFrames(grid, tempo)
+    if (anchorAudible < 0L) return emptyList()
+    // The same SOURCE→AUDIBLE whole-track conversion previewMixStartFrame derives from
+    // totalSourceFrames (round(totalFrames / tempo)); every audible beat strictly inside it ticks.
+    val totalAudibleFrames = kotlin.math.round(totalFrames.toDouble() / tempo).toLong()
+    if (totalAudibleFrames <= anchorAudible) return emptyList()
+    val maxBeatIndex = ((totalAudibleFrames - anchorAudible - 1) / beatIntervalAudible)
+        .coerceAtMost((MAX_GRID_TICKS - 1).toLong())
+    val fractions = ArrayList<Float>(maxBeatIndex.toInt() + 1)
+    for (beatIndex in 0L..maxBeatIndex) {
+        val audible = anchorAudible + beatIndex * beatIntervalAudible
+        // AUDIBLE→SOURCE: previewMixStartFrame's exact boundary round-trip — a beat audible at
+        // frame A renders at source frame round(A * tempo), the same axis as positionFrames.
+        val source = kotlin.math.round(audible * tempo.toDouble()).toLong()
+        if (source < 0L || source > totalFrames) break
+        fractions.add((source.toFloat() / totalFrames).coerceIn(0f, 1f))
+    }
+    return fractions
+}
+
+/**
+ * Story 5-4 (Task 1): the mix-start marker's fraction-of-track position — the engine's predicted
+ * transition start, computed by the IDENTICAL pure search [TransitionPlanner.previewMixStartFrame]
+ * that `MixerController.armCommittedTransition` performs (DRY: the UI never reimplements the
+ * bar-boundary search, so the marker and the engine cannot drift). SOURCE-frame result divided by
+ * [totalFrames], clamped to `0f..1f`.
+ *
+ * Fail-closed to `null` — null [grid], unknown/non-positive [totalFrames], degenerate [tempo], or
+ * a degenerate grid/window (`previewMixStartFrame`'s own fail-closed cases) yield NO line (AC:
+ * mix start line; fail-closed).
+ */
+internal fun mixStartFraction(grid: BeatGrid?, tempo: Float, totalFrames: Long, mixWindowBars: Int): Float? {
+    if (grid == null || totalFrames <= 0L || !(tempo > 0f)) return null
+    return TransitionPlanner.previewMixStartFrame(grid, tempo, totalFrames, mixWindowBars)
+        ?.let { (it.toFloat() / totalFrames).coerceIn(0f, 1f) }
+}
+
+/**
+ * Story 5-4 (Task 1): the mix-end marker's fraction — the outgoing envelope completes at the
+ * track's own end ([Story 5-4 Dev Notes]' mix-end semantics), so this is simply the track-end
+ * fraction. `null` while [totalFrames] is unknown (`<= 0`) — never a zero-guess at an invented end.
+ */
+internal fun mixEndFraction(totalFrames: Long): Float? = if (totalFrames > 0L) 1f else null
+
+/**
  * UX-DR12: the real progress line (Story 2.9, FR-2.2/AC-3) — keeps the exact 4dp-tall shell
  * (`ControlTrack` scrim), filled left→right by `AccentBrand` (DESIGN.md's literal progress-line
  * spec — NOT `ControlCap`, the neutral fader/thumb color every other control here uses).
@@ -947,7 +1041,7 @@ private fun SpeedBumpButton(label: String, onClick: () -> Unit) {
  * own KDoc for the exact fail-closed cases.
  */
 @Composable
-private fun ProgressLine(state: DeckState, onSeekRequested: (Long) -> Unit, mixWindowBars: Int) {
+private fun ProgressLine(state: DeckState, onSeekRequested: (Long) -> Unit, mixWindowBars: Int, waveform: List<Float>? = null) {
     val totalFrames = state.totalFrames
     val seekable = totalFrames > 0
     val fraction = if (seekable) {
@@ -966,15 +1060,12 @@ private fun ProgressLine(state: DeckState, onSeekRequested: (Long) -> Unit, mixW
     val grid = state.beatGrid
     // remember-keyed on only the inputs that actually change the result (never state.positionFrames,
     // which ticks ~5x/second via the transport-sync loop and would otherwise re-run this bar-
-    // boundary search on every recomposition for no reason - previewMixStartFrame is a pure
-    // function of grid/tempo/duration/window alone, see its own KDoc's "now = 0" contract).
-    val mixStartFraction = remember(grid, state.tempo, totalFrames, mixWindowBars, seekable) {
-        if (seekable && grid != null) {
-            TransitionPlanner.previewMixStartFrame(grid, state.tempo, totalFrames, mixWindowBars)
-                ?.let { (it.toFloat() / totalFrames).coerceIn(0f, 1f) }
-        } else {
-            null
-        }
+    // boundary search on every recomposition for no reason - the mix-start fraction is a pure
+    // function of grid/tempo/duration/window alone, see the helper KDoc's "now = 0" contract).
+    // Story 5-4: delegates to the extracted `mixStartFraction` helper — the same
+    // previewMixStartFrame search `MixerController.armCommittedTransition` performs (DRY).
+    val mixStart = remember(grid, state.tempo, totalFrames, mixWindowBars, seekable) {
+        if (seekable) mixStartFraction(grid, state.tempo, totalFrames, mixWindowBars) else null
     }
 
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
@@ -983,6 +1074,16 @@ private fun ProgressLine(state: DeckState, onSeekRequested: (Long) -> Unit, mixW
     val displayMmSs = scrubFraction?.let { framesToMmSs((it * totalFrames).toLong()) } ?: currentMmSs
 
     Column(verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
+        // Story 5-4 (AC: waveform strip): the track's waveform + beat-grid ticks + mix start/end
+        // marker lines, drawn as a glanceable strip directly ABOVE the progress line (same full
+        // width, same fraction space, so the markers delimit the green mix-zone band below them).
+        WaveformStrip(
+            waveform = waveform,
+            grid = grid,
+            tempo = state.tempo,
+            totalFrames = totalFrames,
+            mixStartFraction = mixStart,
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1034,11 +1135,11 @@ private fun ProgressLine(state: DeckState, onSeekRequested: (Long) -> Unit, mixW
                 // Mix-zone highlight, drawn FIRST (bottom layer) so the position fill below can
                 // naturally overlay it once playback reaches that section - aligned to the END of
                 // the track (CenterEnd) since it always spans through to the track's own end.
-                if (mixStartFraction != null) {
+                if (mixStart != null) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
-                            .fillMaxWidth(1f - mixStartFraction)
+                            .fillMaxWidth(1f - mixStart)
                             .height(4.dp)
                             .background(UiColors.AccentActive),
                     )
@@ -1054,6 +1155,96 @@ private fun ProgressLine(state: DeckState, onSeekRequested: (Long) -> Unit, mixW
         }
         Text("$displayMmSs / $totalMmSs", color = UiColors.InkSecondary, style = UiType.Display)
     }
+}
+
+/**
+ * Story 5-4 (AC: waveform strip): the loaded track's waveform overview, beat-grid ticks, and mix
+ * start/end marker lines, rendered as one glanceable strip directly above/behind the 4px
+ * [ProgressLine] (UX-DR6/UX-DR20 — identical on the unfolded two-deck and folded single-deck
+ * views; never an extra interaction, so the folded deck stays glanceable). FR-2.2's left→right
+ * progress semantics are untouched — this strip is a fixed backdrop; the position fill lives in
+ * the line below.
+ *
+ * Drawing stack (bottom→top): `control-track` scrim → `accent-brand` waveform bars ([waveform]
+ * bins, peak-centered) → `ink-secondary` beat ticks ([beatGridTickFractions], every audible beat
+ * position across the whole track) → [WAVEFORM_STRIP_MARKER_WIDTH]-wide `accent-active` mix-start
+ * and mix-end lines ([mixStartFraction]/[mixEndFraction]) delimiting the existing green mix-zone
+ * band (the outgoing envelope completes at the track's own end — Dev Notes mix-end semantics).
+ * Token-only (UX-DR1/UX-DR5), flat tonal layering, no shadows.
+ *
+ * Fail-closed (AC: fail-closed): renders NOTHING while [waveform] is null (analysis pending/
+ * failed — the AD-8 loading state is unchanged and shared); a null degenerate grid draws no ticks;
+ * a null mix start draws no markers. The strip is never a zero-guess.
+ *
+ * Semantics (AC: semantics/accessibility, UX-DR23): a single unmerged node whose content
+ * description carries beat-grid presence + mix-marker state, matching the existing progress-line
+ * `contentDescription` pattern. None of this is part of the car projection path (UX-DR21).
+ */
+@Composable
+private fun WaveformStrip(
+    waveform: List<Float>?,
+    grid: BeatGrid?,
+    tempo: Float,
+    totalFrames: Long,
+    mixStartFraction: Float?,
+) {
+    if (waveform == null) return
+    // Tick positions are a pure function of grid/tempo/duration alone - never positionFrames, so
+    // they are remember-keyed on exactly those three inputs (the same discipline as ProgressLine's
+    // own mix-start remember above; positionFrames ticks ~5x/second and must not re-derive the map).
+    val tickFractions = remember(grid, tempo, totalFrames) { beatGridTickFractions(grid, tempo, totalFrames) }
+    val hasTicks = tickFractions.isNotEmpty()
+    val hasMixMarkers = mixStartFraction != null
+    val endFraction = mixEndFraction(totalFrames)
+    val waveformDescription = "Waveform, " +
+        (if (hasTicks) "beat grid visible, " else "no beat grid, ") +
+        (if (hasMixMarkers) "mix markers shown" else "no mix markers")
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(WAVEFORM_STRIP_HEIGHT)
+            .background(UiColors.ControlTrack)
+            .drawBehind {
+                val stripWidth = size.width
+                val stripHeight = size.height
+                if (stripWidth <= 0f || stripHeight <= 0f) return@drawBehind
+                // Waveform bins: peak-centered vertical bars, one slot per bin; silent/non-finite
+                // bins are skipped (drawn bars are only ever real, bounded data).
+                if (waveform.isNotEmpty()) {
+                    val slotWidth = stripWidth / waveform.size
+                    val maxBarHeight = stripHeight * 0.9f
+                    waveform.forEachIndexed { index, amplitude ->
+                        if (amplitude > 0f && amplitude.isFinite()) {
+                            val barHeight = amplitude.coerceIn(0f, 1f) * maxBarHeight
+                            drawRect(
+                                color = UiColors.AccentBrand,
+                                topLeft = Offset(index * slotWidth, (stripHeight - barHeight) / 2f),
+                                size = Size(slotWidth, barHeight),
+                            )
+                        }
+                    }
+                }
+                // Beat-grid ticks: every audible beat position across the strip (never a wrong grid).
+                tickFractions.forEach { fraction ->
+                    drawRect(
+                        color = UiColors.InkSecondary,
+                        topLeft = Offset(stripWidth * fraction, 0f),
+                        size = Size(1f, stripHeight),
+                    )
+                }
+                // Mix markers: 2px lines delimiting the existing accent-active mix-zone band. The
+                // pair renders together — the end line sits at the track end fraction (Dev Notes).
+                if (hasMixMarkers && endFraction != null) {
+                    val markerWidth = WAVEFORM_STRIP_MARKER_WIDTH.toPx()
+                    val maxX = (stripWidth - markerWidth).coerceAtLeast(0f)
+                    val startX = (stripWidth * mixStartFraction).coerceIn(0f, maxX)
+                    drawRect(color = UiColors.AccentActive, topLeft = Offset(startX, 0f), size = Size(markerWidth, stripHeight))
+                    val endX = (stripWidth * endFraction).coerceIn(0f, maxX)
+                    drawRect(color = UiColors.AccentActive, topLeft = Offset(endX, 0f), size = Size(markerWidth, stripHeight))
+                }
+            }
+            .semantics { contentDescription = waveformDescription },
+    )
 }
 
 /** Converts 48 kHz output frames to a "m:ss" readout (Story 2.9, UX-DR3's tabular-numeral display style). */

@@ -23,11 +23,17 @@ class Analyzer(private val detectionPort: DetectionPort) {
         val bpm = gridDetection?.bpm
         val key = detectionPort.detectKey(samples, sampleRate)
         val beatGrid = gridDetection?.let { detectionPort.computeBeatGrid(it.bpm, sampleRate, it.startFrame) }
+        // Story 5-3: the waveform overview is derived from THE SAME decoded buffer the single
+        // detection lane just consumed — no second decode (AD-9). Defaulted port == null overview;
+        // optimizer-friendly storage (platformAudio's DSP returns FloatArray; the result surfaces
+        // it as a List for structural equality with re-loaded sidecar rows).
+        val waveformOverview = detectionPort.computeWaveformOverview(samples, sampleRate)?.toList()
         return AnalysisResult(
             analysisVersion = AnalysisResult.CURRENT_VERSION,
             bpm = bpm,
             musicalKey = key,
             beatGrid = beatGrid,
+            waveformOverview = waveformOverview,
         )
     }
 }

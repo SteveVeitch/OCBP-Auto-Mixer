@@ -41,6 +41,7 @@ import com.ocbpautomixer.core.core.MixerController
 import com.ocbpautomixer.core.core.resolveSharedTransportDeck
 import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.AnalysisRange
+import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.IngestResult
 import com.ocbpautomixer.core.metadata.LibraryConfigStore
 import com.ocbpautomixer.core.metadata.LibraryFilter
@@ -89,6 +90,7 @@ fun App(
     configStore: LibraryConfigStore,
     grantVerifier: LibraryGrantVerifier,
     libraryScanner: LibraryScanner,
+    analysisRepository: AnalysisRepository,
     mixerController: MixerController,
     onViewStateChanged: ((MixerViewState) -> Unit)? = null,
 ) {
@@ -140,6 +142,35 @@ fun App(
     val mixerState by mixerController.state.collectAsState()
     val deck1State = mixerState.decks.getValue(DeckId.DECK_1)
     val deck2State = mixerState.decks.getValue(DeckId.DECK_2)
+    // Story 5-4 (AC: session-safe): waveform overview bins fetched per nowPlayingTrackId from the
+    // sidecar and memoized at the composition boundary - display data only (Dev Notes contract
+    // boundary), deliberately NOT MixerState, so the frozen session schema (Story 3.7) and AD-5
+    // are untouched. Like every other DB read in this file the query runs off the UI thread; a
+    // dead row / corrupt blob degrades to null = no strip, never a zero-guess. Keyed on
+    // nowPlayingTrackId so the same track's pixels are fetched once and a load/stop/reload
+    // re-fetches only on actual change.
+    var deck1Waveform by remember { mutableStateOf<List<Float>?>(null) }
+    var deck2Waveform by remember { mutableStateOf<List<Float>?>(null) }
+    LaunchedEffect(deck1State.nowPlayingTrackId) {
+        val trackId = deck1State.nowPlayingTrackId
+        deck1Waveform = if (trackId == null) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()?.waveformOverview
+            }
+        }
+    }
+    LaunchedEffect(deck2State.nowPlayingTrackId) {
+        val trackId = deck2State.nowPlayingTrackId
+        deck2Waveform = if (trackId == null) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()?.waveformOverview
+            }
+        }
+    }
     // Story 2.10 (AC-1): which deck the Library load flow targets — set by the deck's own Load
     // button before navigating to the Library screen, consumed by onTrackTap (dispatch + new-load
     // check) and LibraryScreen's now-playing highlight. Defaults to Deck 1 (the pre-2.10 behavior).
@@ -496,6 +527,9 @@ fun App(
                             libraryScanProcessed = libraryScanProcessed,
                             libraryScanTotal = libraryScanTotal,
                             onScanLibrary = ::onScanLibrary,
+                            // Story 5-4: waveform bins for both decks (sidecar display data).
+                            deck1Waveform = deck1Waveform,
+                            deck2Waveform = deck2Waveform,
                             // Story 2.27: one-touch Reset Decks — the controller interrupts any
                             // armed transition, tears down both decks, and dispatches
                             // Command.ResetDecks (master volume / mix window survive; auto-DJ is

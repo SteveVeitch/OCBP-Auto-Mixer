@@ -188,6 +188,7 @@ fun main() {
             configStore = configStore,
             grantVerifier = remember { DesktopLibraryGrantVerifier() },
             libraryScanner = scanner,
+            analysisRepository = analysisRepository,
             mixerController = mixerController,
             // Story 2.22 (AC-2/AC-3/AC-4/AC-6): imperative, instant resize to the AVD's per-state
             // proportions — unfolded 852×883dp, folded (cover screen, landscape per FR-2.1) 970×443dp.

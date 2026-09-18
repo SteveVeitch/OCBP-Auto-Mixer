@@ -42,4 +42,15 @@ interface DetectionPort {
 
     /** The BPM-downsampled beat grid (AD-10 degradation path) for an already-detected [bpm]. */
     fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long = 0L): BeatGrid
+
+    /**
+     * Story 5-3 (AD-9's waveform-overview item): a compact fixed-bin amplitude-peaks overview of
+     * the DECODED [samples] the detection lane already holds — never a separate decode pass.
+     * `null` = this implementor produces no overview; the default keeps every pre-existing
+     * implementation/test fake compiling unchanged (the same opt-in pattern as
+     * [detectBpmWithGridPhase]). An EMPTY array (not null) means the overview was computed but
+     * the input was degenerate (empty/undersized) — see [Analyzer] and the sidecar's
+     * merge-preserve semantics in [com.ocbpautomixer.core.metadata.AnalysisRepository].
+     */
+    fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray? = null
 }

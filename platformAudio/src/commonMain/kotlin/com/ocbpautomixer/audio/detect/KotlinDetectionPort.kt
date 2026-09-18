@@ -31,4 +31,8 @@ class KotlinDetectionPort : DetectionPort {
     // for the same BPM. The guard + rounding live in exactly one place now.
     override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
         BeatGrid.fromBpm(bpm, sampleRate, startFrame)
+
+    // Story 5-3: the concrete overview kernel — the same pure-Kotlin DSP on both targets.
+    override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray =
+        WaveformOverview.compute(samples, sampleRate)
 }

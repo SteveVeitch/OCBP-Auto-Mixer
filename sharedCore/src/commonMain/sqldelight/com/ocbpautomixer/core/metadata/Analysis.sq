@@ -4,9 +4,10 @@ CREATE TABLE analysis (
   musical_key TEXT,
   beat_grid_start_frame INTEGER,
   beat_grid_interval_frames INTEGER,
-  -- Placeholder for a future compact amplitude-peaks overview (AD-9). Schema-only
-  -- this story - no code writes to this column yet (only bpm/musical_key/beat grid
-  -- are populated by Story 2.2's Analyzer).
+  -- Story 5-3 (AD-9's waveform-overview item): compact fixed-bin amplitude-peaks overview of the
+  -- decoded buffer (see platformAudio WaveformOverview). Written by every real detection pass via
+  -- AnalysisRepository.saveAnalysis; NULL = the row predates the waveform (legacy), never decoded
+  -- (tag/sidecar fast-path save), or was detected by a port without the waveform method.
   waveform_overview BLOB,
   analysis_version INTEGER NOT NULL,
   -- Story 2.23 code review (AC-8 decision resolution, 2026-09-02): the BPM value as read from the
@@ -38,16 +39,13 @@ VALUES (
   :musical_key,
   :beat_grid_start_frame,
   :beat_grid_interval_frames,
-  -- Merge upsert (Story 1.4's established pattern): this story never writes waveform_overview,
-  -- so preserve whatever a future writer already stored there instead of silently nulling it out
-  -- on every re-save (review, code review 2026-08-15).
-  (SELECT waveform_overview FROM analysis WHERE track_id = :track_id),
+  :waveform_overview,
   :analysis_version,
   :raw_bpm,
   :decoded_total_frames
 );
 
 selectByTrackId:
-SELECT track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, analysis_version, raw_bpm, decoded_total_frames
+SELECT track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version, raw_bpm, decoded_total_frames
 FROM analysis
 WHERE track_id = ?;

@@ -1,5 +1,14 @@
 # Deferred Work
 
+## Deferred from: code review of 5-4-waveform-beat-grid-mix-markers-ui (2026-09-18)
+
+- Folded-deck vertical budget with the new 24dp waveform strip is unverified on device — the strip + 8dp spacing (~32dp) were added inside the 443dp-tall folded column (`DeckColumn` `weight(1f)`); the Compose harness renders at 720dp, so clipping/overflow/compression under the real folded constraint is not proven, and if the fixed-height stack sums past the weight'd box content overdraws the transport row below. Needs an on-device folded-landscape visual check (fold into the standing batch parity spot-check). (MixerScreen.kt:325-341)
+
+## Deferred from: code review of 5-3-waveform-overview-compute-and-persist (2026-09-18)
+
+- Default-null `DetectionPort.computeWaveformOverview` + the resolver's waveform-gate escalation (`waveformOverview == null → NeedsDetection`) mean a future port that omits the override keeps every analyzed row in a permanent re-detection loop — the gate only converges for ports that return non-null. Not instanced today (both targets instantiate `KotlinDetectionPort`, always non-null); the null default is also codified as valid by `AnalyzerTest`. Decide the contract (require non-null, or have the gate distinguish "port has no waveform" from "analysis incomplete") when the next DetectionPort implementation lands. (DetectionPort.kt:55, TrackAnalysisResolver.kt:126-140)
+- Dropping the atomic SQL-side waveform-overview merge (the `(SELECT waveform_overview ...)` subselect in `Analysis.sq` insertOrReplace) in favor of a Kotlin read-then-`insertOrReplace` widens a TOCTOU: two concurrent saves of the same trackId can store a stale/NULL overview and drop one just persisted by the other. Matches the already-accepted `decoded_total_frames` two-step precedent (same shape since the 2026-09-15 fix); rare in the single-user lane and self-limiting (the dropped overview re-escalates once and is re-derived). Restore atomicity (COALESCE-in-INSERT or a transaction) if a future story touches both merge columns. (Analysis.sq, AnalysisRepository.kt:23-40)
+
 ## Deferred from: code review of 3-10-grid-phase-measurement-and-phase-roll (2026-09-10)
 
 - Skip/stop/force during the silent pre-roll (after `startHeldDeck`): `interruptArmedTransition` revokes envelopes (→ identity) before `completeStopDeckCore` stops the deck, so a brief full-gain pop of the intro is possible. F3 widens an existing interrupt-order pattern (mid-transition skip already had the same revoke-then-stop shape); short + user-triggered. (MixerController.kt:993-1001, 1502-1507) **Confirmed unchanged by Story 3-12** (2026-09-15): the revoke-then-stop ordering is byte-identical after the HELD-release logic Story 3.12 added to `interruptArmedTransition` (the new HELD-teardown branch runs strictly after `revokeAllEnvelopes()`, same as the pre-existing pattern) — no new regression, no fix. `force` still lacks dedicated coverage.

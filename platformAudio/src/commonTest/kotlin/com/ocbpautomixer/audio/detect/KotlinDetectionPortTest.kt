@@ -2,6 +2,7 @@ package com.ocbpautomixer.audio.detect
 
 import com.ocbpautomixer.core.analysis.BeatGrid
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -29,6 +30,25 @@ class KotlinDetectionPortTest {
     fun `computeBeatGrid inherits the fail-closed guard via the delegation`() {
         assertEquals(BeatGrid.fromBpm(bpm = 0f, sampleRate = 48_000), port.computeBeatGrid(0f, 48_000, 0L))
         assertEquals(BeatGrid.fromBpm(bpm = Float.NaN, sampleRate = 48_000), port.computeBeatGrid(Float.NaN, 48_000, 0L))
+    }
+
+    @Test
+    fun `computeWaveformOverview delegates to the single shared WaveformOverview DSP - Story 5_3`() {
+        val samples = FloatArray(48_000) { (it % 100) / 100f }
+        assertContentEquals(
+            WaveformOverview.compute(samples, 48_000),
+            port.computeWaveformOverview(samples, 48_000),
+            "the concrete port must forward to THE shared kernel — one overview derivation on both targets",
+        )
+    }
+
+    @Test
+    fun `computeWaveformOverview fails closed on a degenerate buffer - empty result, never a crash - Story 5_3`() {
+        assertContentEquals(
+            FloatArray(0),
+            port.computeWaveformOverview(FloatArray(0), 48_000),
+            "an empty buffer must yield an EMPTY (non-null) overview so the backfill gate converges",
+        )
     }
 
     @Test

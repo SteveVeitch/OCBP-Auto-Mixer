@@ -41,7 +41,33 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-09-15 (Story 2-27 Reset Decks closed `review` -> `done` by bmad-code-review
+last_updated: 2026-09-18 (Story 5-4 code review: single-pass, 1 patch left as action item in the
+  story file (stale-waveform ghosting across deck track swaps in App.kt - deckXWaveform assigned only
+  after the async sidecar read, so a non-null->non-null nowPlayingTrackId swap renders the previous
+  track's bins until the fetch lands), 1 deferred (folded-strip on-device vertical-budget check),
+  4 dismissed; all 6 ACs verified against the working tree - story stays in-progress. | Prior:
+  Note: 5-4's sprint-status entry remains in-progress until the patch action item is handled.) |
+  Prior: 2026-09-18 (Story 5-3 closed to done - all 3 code-review patches applied and red-phase
+  proven: decodeWaveformOverview expected-length check moved to Long (a hostile count=0x40000000
+  4-byte blob previously passed the Int check and OOM'd; regression test added in AnalysisRepositoryTest),
+  WaveformOverview bin slicing moved to Long (ArrayIndexOutOfBounds at >=8.42M samples; regression test
+  added in WaveformOverviewTest), TrackAnalysisResolver gate comment scoped to the decodable population
+  + failed-backfill retry semantics named explicitly (behavior unchanged). Full :sharedCore:jvmTest +
+  :platformAudio:desktopTest + :composeApp:desktopTest BUILD SUCCESSFUL. Separately confirmed a
+  pre-existing INTERMITTENT failure in MixerControllerTest's 'Story 3_12 - restoring a session with a
+  HELD candidate reconnects it paused and gracefully disengages auto-DJ' (a synchronous assert races the
+  async restore dispatch): reproduced at clean HEAD ec08b5c in a detached worktree, so NOT a 5-3
+  regression - it failed the first two runs then passed on the final full run. Worth folding into the
+  open MixerControllerTest-flakiness action item.) | Prior: 2026-09-18 (Story 5-4 dev started — story moved to in-progress.) | Prior: 2026-09-18 (Story 5-3 code review: 3 patches left as action items in the
+  story file (decodeWaveformOverview Int-overflow alias, WaveformOverview bin-math overflow,
+  gate-comment correction), 1 decision resolved 2026-09-18 (failed-backfill retry semantics
+  kept by owner choice - comment to be corrected, behavior unchanged), 2 deferred
+  (deferred-work.md: DetectionPort null-default trap, SQL-merge TOCTOU), 6 dismissed; story
+  -> in-progress.) | Prior: 2026-09-18 (Sprint-change-proposal-2026-09-18.md approved - track
+  visualization filed: stories 5-3 (waveform overview compute+persist, fills the schema-only
+  waveform_overview column for the first time per AD-9) and 5-4 (waveform + beat-grid ticks +
+  vertical mix start/end markers UI on both fold states) registered as ready-for-dev under
+  Epic 5.) | Prior: 2026-09-15 (Story 2-27 Reset Decks closed `review` -> `done` by bmad-code-review
   (ba6a8aa baseline + sibling carry-over excluded as directed; review_mode full). Two
   decision-needed items resolved by the project owner 2026-09-15: (1) Reset deterministically
   disengages auto-DJ (MixerReducer owned: autoDjEngaged = false on ResetDecks - the original
@@ -325,12 +351,21 @@ development_status:
   4-4-cross-target-parity-gate: done
   epic-4-retrospective: optional
 
-  # Epic 5: not part of the original epics.md breakdown - filed ad hoc to close the Epic 2
-  # action item below (progress-bar tap-to-move/seek, explicitly descoped 2026-09-01 pending
-  # its own future story).
-  epic-5: in-progress
-  5-1-progress-bar-seek: review
-  5-2-library-scan-button: review
+# Epic 5: not part of the original epics.md breakdown - filed ad hoc to close the Epic 2
+   # action item below (progress-bar tap-to-move/seek, explicitly descoped 2026-09-01 pending
+   # its own future story).
+   epic-5: in-progress
+   5-1-progress-bar-seek: review
+   5-2-library-scan-button: review
+   # Sprint Change Proposal 2026-09-18 (sprint-change-proposal-2026-09-18.md): track
+   # visualization - waveform + beat grid + mix start/end markers. 2 new Epic 5 stories:
+   # 5-3 computes/persists the waveform overview (existing schema-only waveform_overview column,
+   # AD-9, populated for the first time; merge-preserve per the decoded_total_frames precedent;
+   # waveform-less rows backfill at the AD-8 escalation gate); 5-4 renders waveform + beat-grid
+   # tick lines + vertical mix start/end lines on both fold states (mix start via the existing
+   # TransitionPlanner.previewMixStartFrame, mix end = track end). Approved 2026-09-18.
+   5-3-waveform-overview-compute-and-persist: done
+   5-4-waveform-beat-grid-mix-markers-ui: in-progress
 
 action_items:
   - epic: 1

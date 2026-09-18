@@ -196,6 +196,10 @@ private class FakeDetectionPort(private val bpm: Float, private val key: String?
     override fun detectKey(samples: FloatArray, sampleRate: Int): String? = key
     override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
         BeatGrid(startFrame = startFrame, intervalFrames = 1000L)
+    // Story 5-3: detection-persisted rows must carry a non-null overview so later resolve() calls
+    // stay in the cache lane (a waveform-less row would re-escalate under the AC-4 backfill gate).
+    override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray =
+        floatArrayOf(0.25f, 0.5f, 1f, 0.5f)
 }
 
 private fun inMemoryDatabase(): AppDatabase {
@@ -1434,6 +1438,10 @@ class MixerControllerTest {
                 bpm = null,
                 musicalKey = null,
                 beatGrid = BeatGrid(startFrame = 0L, intervalFrames = 0L),
+                // Story 5-3: the row must be waveform-bearing (analysis complete) so the resolver's
+                // cache lane returns the sentinel grid ver batim; a waveform-less row would escalate
+                // to detection and defeat this test's whole premise before the grid is even seen.
+                waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
             ),
         )
         fixture.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 30_000L)
@@ -1557,6 +1565,10 @@ class MixerControllerTest {
                 bpm = 127f,
                 musicalKey = "8A",
                 beatGrid = BeatGrid.fromBpm(128f, 48_000),
+                // Story 5-3: waveform-bearing so the engine's awaitAnalysis resolve() fast path
+                // returns this seed INSTANT — a waveform-less seed would escalate to a fake
+                // re-detection (bpm 128) and break the committed-BPM assertion below.
+                waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
             ),
         )
         // A PHANTOM playing id (no library row) distinct from the candidate's real row id - the
@@ -1899,6 +1911,10 @@ class MixerControllerTest {
          *  no verification, the planner falls back to the decoder total, exactly like a legacy
          *  pre-fix or fast-path-analyzed track. */
         decodedTotalFrames: Long? = null,
+        /** Story 5-3: every seeded mix-cycle row is waveform-bearing by default — a waveform-less
+         *  CURRENT_VERSION row escalates to detection under the resolver's AC-4 gate, and these
+         *  tests' premise is the cache lane (the engine's awaitAnalysis fast path hits resolve too). */
+        waveformOverview: List<Float>? = listOf(0.25f, 0.5f, 1f, 0.5f),
     ) {
         fx.analysisRepository.saveAnalysis(
             trackId,
@@ -1908,6 +1924,7 @@ class MixerControllerTest {
                 musicalKey = key,
                 beatGrid = grid,
                 decodedTotalFrames = decodedTotalFrames,
+                waveformOverview = waveformOverview,
             ),
         )
     }
@@ -3697,14 +3714,17 @@ class MixerControllerTest {
     fun `onScanLibrary analyzes tracks missing analysis and verifies lengths for already-resolved ones`() {
         val fx = newScanController()
         val resolvedId = insertTrack(fx.database, "file:///resolved.wav")
-        fx.analysisRepository.saveAnalysis(resolvedId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null))
+        fx.analysisRepository.saveAnalysis(
+            resolvedId,
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)),
+        )
         val missingId = insertTrack(fx.database, "file:///missing.wav")
         // Already resolved AND already length-verified — must NOT be re-verified (no fresh decode,
         // the persisted value survives).
         val preVerifiedId = insertTrack(fx.database, "file:///preverified.wav")
         fx.analysisRepository.saveAnalysis(
             preVerifiedId,
-            AnalysisResult(AnalysisResult.CURRENT_VERSION, 132f, "9A", null, decodedTotalFrames = 12_345L),
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, 132f, "9A", null, decodedTotalFrames = 12_345L, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)),
         )
 
         val progressCalls = mutableListOf<Pair<Int, Int>>()
@@ -3742,6 +3762,55 @@ class MixerControllerTest {
             12_345L,
             fx.analysisRepository.loadAnalysis(preVerifiedId)?.decodedTotalFrames,
             "an already-verified track is not re-decoded and its value is preserved",
+        )
+    }
+
+    @Test
+    fun `onScanLibrary backfills the waveform overview for an analyzed-but-waveform-less row (Story 5-3 AC-4)`() {
+        val fx = newScanController()
+        // EXACTLY the shape Story 5-3 targets: a CURRENT_VERSION row with full analysis but a NULL
+        // waveform overview (a pre-5-3 detection row, or a tag fast-path row). The AD-8 gate must
+        // classify it as under-analysis, so Scan Library re-detects to backfill the overview IN
+        // PLACE — counted as ANALYZED (never as the verify-only path, which assumes a complete row).
+        val legacyId = insertTrack(fx.database, "file:///backfill.wav")
+        fx.analysisRepository.saveAnalysis(
+            legacyId,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 128f,
+                musicalKey = "8A",
+                beatGrid = BeatGrid.fromBpm(128f, 48_000),
+            ),
+        )
+
+        var completedAnalyzed = -1
+        var completedVerified = -1
+        var completedTotal = -1
+        val started = fx.controller.onScanLibrary(
+            onProgress = { _, _ -> },
+            onComplete = { analyzed, verified, total ->
+                completedAnalyzed = analyzed
+                completedVerified = verified
+                completedTotal = total
+            },
+        )
+
+        assertTrue(started)
+        waitUntil(timeoutMs = 20_000) { completedTotal >= 0 }
+
+        assertEquals(1, completedTotal)
+        assertEquals(1, completedAnalyzed, "a waveform-less row is under-analysis and must be (re-)detected")
+        assertEquals(0, completedVerified, "the backfill is a genuine detection pass, never the verify-only path")
+        val backfilled = fx.analysisRepository.loadAnalysis(legacyId)
+        assertEquals(
+            listOf(0.25f, 0.5f, 1f, 0.5f),
+            backfilled?.waveformOverview,
+            "the re-detection must persist the overview through the repository codec",
+        )
+        assertEquals(
+            96_000L,
+            backfilled?.decodedTotalFrames,
+            "the backfill pass covers the full stream like any real detection (the 2s fake supplies 96,000 frames)",
         )
     }
 
