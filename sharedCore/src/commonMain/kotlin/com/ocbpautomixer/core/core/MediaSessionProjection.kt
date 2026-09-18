@@ -54,6 +54,11 @@ object MediaSessionProjection {
         val transportState = when (deck.transportState) {
             DeckTransportState.PLAYING -> TransportState.PLAYING
             DeckTransportState.PAUSED -> TransportState.PAUSED
+            // Story 3.12 (Decision C, architect Winston 2026-09-14): HELD is an automation-only
+            // "warmed and about to play" state with no user-facing meaning of its own — the media
+            // notification/Android Auto surface reports it exactly like PAUSED ("Paused", never a
+            // new label); "Stopped" is reserved for a genuine STOPPED only.
+            DeckTransportState.HELD -> TransportState.PAUSED
             DeckTransportState.STOPPED -> TransportState.STOPPED
         }
         val positionMs = if (deck.totalFrames > 0) {

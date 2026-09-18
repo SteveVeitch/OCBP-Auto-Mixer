@@ -95,6 +95,36 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         }
     }
 
+    /** Roots the regression for the 2026-09-16 diagnosis fix: a corrupt/padded stream tail that makes the REAL decoder throw (JLayer AIOOBE on garbage frames near end-of-stream, observed live) must never abort the verification pass. */
+    private class ThrowingTailDecoder(private val framesBeforeThrow: Int) : TrackDecoder {
+        private var delivered = 0
+        override fun decodeNextChunk(out: FloatArray): Int {
+            val outFrames = out.size / 2
+            val remaining = framesBeforeThrow - delivered
+            if (remaining <= 0) {
+                // The stream has delivered everything it will ever deliver; the next call throws,
+                // exactly like the real corrupt-tail region does mid-iteration.
+                throw ArrayIndexOutOfBoundsException("Index 580 out of bounds for length 580")
+            }
+            val toDeliver = minOf(outFrames, remaining)
+            for (i in 0 until toDeliver) {
+                out[i * 2] = 0.25f
+                out[i * 2 + 1] = 0.25f
+            }
+            delivered += toDeliver
+            return toDeliver
+        }
+        override fun totalFrames(): Long = Long.MAX_VALUE
+        override fun seekTo(outputFrame: Long) { delivered = outputFrame.toInt() }
+        override fun close() = Unit
+    }
+
+    /** Fake port that hands out a mid-stream-throwing decoder (see [ThrowingTailDecoder]). */
+    private class ThrowingTailDecodePort(private val framesBeforeThrow: Int) : DecodePort {
+        override fun canDecode(source: AudioSource): Boolean = true
+        override fun openDecoder(source: AudioSource): TrackDecoder = ThrowingTailDecoder(framesBeforeThrow)
+    }
+
     private val source = AudioSource.FilePath(uri = "file:///a.mp3", path = "/a.mp3")
 
     @Test
@@ -394,6 +424,154 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
 
         assertTrue(resolution is TrackAnalysisResolver.Resolution.Detected)
         assertEquals(128f, analysisRepository.loadAnalysis(trackId)?.bpm)
+    }
+
+    @Test
+    fun `diagnosis fix 2026-09-15 - a track longer than the sampling window records its full-stream decoded length`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // 75 s of audio @ 48 kHz — well past the 60 s sampling window, forcing the drain pass.
+        val longTrackFrames = 3_600_000
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(totalFrames = longTrackFrames),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+            // Zero out the real 50 ms inter-chunk pacing: exercising a full-stream verification
+            // pass at the production pace would stall the suite for a minute per long track.
+            chunkPacingMs = 0L,
+        )
+
+        val resolution = resolver.detectAndPersist(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Detected)
+        assertEquals(
+            longTrackFrames.toLong(), resolution.result.decodedTotalFrames,
+            "the detected result must carry the total frames decoded to genuine end-of-stream",
+        )
+        assertEquals(
+            longTrackFrames.toLong(), analysisRepository.loadAnalysis(trackId)?.decodedTotalFrames,
+            "the verified length must be persisted into the sidecar for the planner",
+        )
+    }
+
+    @Test
+    fun `diagnosis fix 2026-09-15 - a short track ending inside the sampling window still records its full length`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // A 3-second clip: the sampling loop reaches end-of-stream itself and the drain pass is a
+        // no-op — the length must still equal everything the one decode session delivered.
+        val shortTrackFrames = 48_000 * 3
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(totalFrames = shortTrackFrames),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+            chunkPacingMs = 0L,
+        )
+
+        val resolution = resolver.detectAndPersist(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Detected)
+        assertEquals(shortTrackFrames.toLong(), resolution.result.decodedTotalFrames)
+    }
+
+    @Test
+    fun `diagnosis fix 2026-09-15 - instant tag and sidecar hits never decode, so they carry no verified length`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", BeatGrid.fromBpm(128f, 48_000)))
+        val detectionPort = FakeDetectionPort(999f, "1A")
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(detectionPort),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        assertEquals(null, resolution.result.decodedTotalFrames, "fast paths never decode, so nothing is verified")
+        assertEquals(0, detectionPort.callCount)
+    }
+
+    @Test
+    fun `diagnosis fix 2026-09-15 - verifyDecodedLength measures the full stream without any BPM or key detection`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null))
+        val detectionPort = FakeDetectionPort(999f, "1A")
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
+        val decodePort = FakeDecodePort(totalFrames = 48_000 * 3)
+        val resolver = TrackAnalysisResolver(
+            decodePort = decodePort,
+            analyzer = Analyzer(detectionPort),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagExtractor,
+            tagWriter = FakeTagWriter(),
+        )
+
+        val verified = resolver.verifyDecodedLength(source)
+
+        assertEquals(48_000L * 3L, verified, "the verify pass must count every frame decoded to end-of-stream")
+        assertEquals(0, detectionPort.callCount, "verification is decode-only - BPM/key detection must not run")
+        assertEquals(0, tagExtractor.callCount, "verification must not touch the tag file")
+        assertEquals(1, decodePort.openCount, "one fresh decode session for the verification pass")
+    }
+
+    @Test
+    fun `diagnosis fix 2026-09-16 - verifyDecodedLength records the last decodable frame when the tail throws instead of aborting`() {
+        // Real VBR files can carry a corrupt/padded tail that makes the decoder throw (JLayer
+        // AIOOBE) — before this fix the exception escaped this method, the scan treated the track
+        // as unverified, and the whole length-probe pass silently did nothing for it. The verified
+        // length must instead be the last frame the stream genuinely decoded (a SAFE ceiling: the
+        // planner never schedules past it), and the method never throws.
+        val framesBeforeThrow = 48_000L * 3L / 2L // a 1.5-track: decoded fine, then the tail blows up
+        val resolver = TrackAnalysisResolver(
+            decodePort = ThrowingTailDecodePort(framesBeforeThrow.toInt()),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = AnalysisRepository(inMemoryDatabase()),
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+
+        val verified = resolver.verifyDecodedLength(source)
+
+        assertEquals(framesBeforeThrow, verified, "the pass must stop at the last good frame and return it, not null")
+    }
+
+    @Test
+    fun `diagnosis fix 2026-09-16 - verifyDecodedLength still fails closed when the very first chunk throws`() {
+        val resolver = TrackAnalysisResolver(
+            decodePort = ThrowingTailDecodePort(framesBeforeThrow = 0),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = AnalysisRepository(inMemoryDatabase()),
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+
+        assertEquals(null, resolver.verifyDecodedLength(source), "an immediately-undecodable stream stays fail-closed null")
+    }
+
+    @Test
+    fun `diagnosis fix 2026-09-15 - verifyDecodedLength fails closed when the track cannot be decoded`() {
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(decodable = false),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = AnalysisRepository(inMemoryDatabase()),
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+
+        assertEquals(null, resolver.verifyDecodedLength(source), "an undecodable source must yield null, never throw")
     }
 
     @Test

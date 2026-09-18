@@ -17,11 +17,21 @@ CREATE TABLE analysis (
   -- when there was no plausible raw value to record (kept nullable rather than backfilled/migrated -
   -- those legacy rows simply keep today's write-once behavior until they next pass through a fresh
   -- tag-read or detection for any other reason).
-  raw_bpm REAL
+  raw_bpm REAL,
+  -- Diagnosis fix 2026-09-15 (post-fix live run): the track's VERIFIED decoded length in 48 kHz
+  -- output frames, counted by the analysis lane's own full-stream decode (the same DecodePort the
+  -- render path uses), so the auto-mix planner can size transition windows against the audio that
+  -- genuinely decodes instead of the decoder's header-reported totalFrames, which can overestimate
+  -- (a mis-estimating VBR/Xing duration made mix-3 plan Wide Awake's crossfade ~43 s past its real
+  -- end). NULL = never verified (no full-stream decode has happened), the planner then falls back to
+  -- the decoder-reported totalFrames exactly as before (a track that resists verification plans and
+  -- plays on the old behavior — degraded, never broken). Written once per real detection pass and
+  -- merged (not nulled) by later tag/sidecar fast-path saves — see AnalysisRepository.saveAnalysis.
+  decoded_total_frames INTEGER
 );
 
 insertOrReplace:
-INSERT OR REPLACE INTO analysis(track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version, raw_bpm)
+INSERT OR REPLACE INTO analysis(track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version, raw_bpm, decoded_total_frames)
 VALUES (
   :track_id,
   :bpm,
@@ -33,10 +43,11 @@ VALUES (
   -- on every re-save (review, code review 2026-08-15).
   (SELECT waveform_overview FROM analysis WHERE track_id = :track_id),
   :analysis_version,
-  :raw_bpm
+  :raw_bpm,
+  :decoded_total_frames
 );
 
 selectByTrackId:
-SELECT track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, analysis_version, raw_bpm
+SELECT track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, analysis_version, raw_bpm, decoded_total_frames
 FROM analysis
 WHERE track_id = ?;

@@ -38,6 +38,69 @@ object MixerReducer {
         if (command is Command.AutoDjEngagedChanged) {
             return state.copy(autoDjEngaged = command.engaged)
         }
+        // Story 2.27: reset BOTH decks plus the crossfader. The fifth global (deck-less)
+        // command — handled before the deckId guard. Each deck is stopped like DeckStopped
+        // (now-playing identity, status message, position, and resolved BPM/grid cleared) AND
+        // reset to its full fresh-state defaults: identity tempo, flat EqState, unity gain, a
+        // cleared envelope mirror, jogPhaseOffset 0f, and every automationEngaged flag false (a
+        // reset is a hard hand-back of every control, AD-4). The transport override is cleared
+        // (both decks are stopped — a stale target must not re-assert itself). Review decisions
+        // 2026-09-15: totalFrames resets to a fresh deck's -1 (no stale duration, and no
+        // `totalFrames > 0` "hasTrack" read survives a reset), and autoDjEngaged is
+        // deterministically disengaged HERE — an interrupted armed transition releases its HELD
+        // deck asynchronously and may also disengage, so the reducer owning the change makes
+        // every ordering converge to engaged = false. Deliberately does NOT touch masterVolume
+        // (AD-21 user-only) or mixWindowBars (BARS preference survives).
+        if (command is Command.ResetDecks) {
+            return state.copy(
+                decks = state.decks.mapValues { (_, deck) ->
+                    deck.copy(
+                        transportState = DeckTransportState.STOPPED,
+                        nowPlayingTrackId = null,
+                        nowPlayingTitle = null,
+                        nowPlayingArtist = null,
+                        statusMessage = "",
+                        eq = EqState(),
+                        gain = 1.0f,
+                        gainEnvelope = null,
+                        tempo = 1.0f,
+                        jogPhaseOffset = 0f,
+                        automationEngaged = ControlId.entries.associateWith { false },
+                        positionFrames = 0,
+                        totalFrames = -1,
+                        bpm = null,
+                        beatGrid = null,
+                    )
+                },
+                crossfader = 0.5f,
+                transportTargetDeckId = null,
+                autoDjEngaged = false,
+            )
+        }
+        // Story 2.30 (request 12): manual click-to-sync. Needs BOTH decks (the tapped/freed deck
+        // AND the playing reference deck) at once, so - like ResetDecks/SessionRestored above -
+        // this is handled before the deckId guard even though it carries a real per-deck [DeckId]
+        // (the guard only ever forwards ONE deck's DeckState into the per-deck `when` below, which
+        // cannot see the other deck to compute a locked-tempo ratio against).
+        //
+        // "The playing deck" is resolved as `command.deckId.other()` - the only OTHER deck in this
+        // two-deck system - never a literal `transportState == PLAYING` scan. This matches AC-3's
+        // per-deck tap semantics exactly: tapping a deck's own SYNC label always names THAT deck as
+        // the sync TARGET; if that same deck happens to already be the one actually playing, the
+        // guard below no-ops (a tap on the playing deck's own label must do nothing - the playing
+        // deck is the reference, it never syncs to itself).
+        if (command is Command.SyncToPlaying) {
+            val target = state.decks[command.deckId]
+            val playing = state.decks[command.deckId.other()]
+            val noOp = target == null ||
+                playing == null ||
+                target.transportState == DeckTransportState.PLAYING ||
+                target.bpm == null ||
+                playing.bpm == null
+            if (noOp) return state
+            val lockedTempo = playing.bpm * playing.tempo / target.bpm
+            return reduce(state, Command.DeckTempoChanged(command.deckId, lockedTempo, isUserInitiated = false))
+        }
         // Story 4.1 (AD-5): wholesale restore — replaces the entire state with the restored
         // snapshot's mixer state. Handled before the deckId guard since it is global.
         if (command is Command.SessionRestored) {
@@ -279,6 +342,10 @@ object MixerReducer {
 
             is Command.AutoDjEngagedChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
 
+            is Command.ResetDecks -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
+
+            is Command.SyncToPlaying -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
+
             is Command.SessionRestored -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
         }
         // Story 2.20 (AC-5): lastActiveDeckId carries forward unchanged for every command except
@@ -331,6 +398,8 @@ object MixerReducer {
         is Command.CrossfaderChanged -> null
         is Command.MixWindowChanged -> null
         is Command.AutoDjEngagedChanged -> null
+        is Command.ResetDecks -> null
+        is Command.SyncToPlaying -> null
         is Command.SessionRestored -> null
     }
 }

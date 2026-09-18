@@ -140,7 +140,7 @@ class DeckTest {
     }
 
     @Test
-    fun `a primed deck fills the decode ring while still STOPPED and play reuses the running thread (deck-hold pre-decode 2026-09-09)`() {
+    fun `a primed deck fills the decode ring while HELD and play reuses the running thread (Story 3_12 HELD state)`() {
         val pushedFrameCount = AtomicInteger(0)
         // Thread.sleep(1) per push = backpressure, so the fake (no real ring) can't race the
         // whole file to EOS before the test calls play() (same technique as the pause test above).
@@ -152,9 +152,10 @@ class DeckTest {
         deck.load(source())
         deck.prime()
         val expectedThread = deck.ioThread
-        // The held deck stays STOPPED (deferred start) but its decode-ahead thread must be running
-        // and filling the ring (pre-decode ahead of the mix), not idling.
-        assertEquals(DeckTransportState.STOPPED, deck.transportState, "a primed deck must remain STOPPED")
+        // Story 3.12 (Decision A): the held deck moves to HELD (deferred start) - a real, reported
+        // state, not the pre-3.12 STOPPED+primed-flag shim - but its decode-ahead thread must be
+        // running and filling the ring (pre-decode ahead of the mix), not idling.
+        assertEquals(DeckTransportState.HELD, deck.transportState, "a primed deck must report HELD")
         assertNotNull(expectedThread, "prime() must start the decode-ahead thread")
         val deadline = System.currentTimeMillis() + 2_000
         while (pushedFrameCount.get() == 0 && System.currentTimeMillis() < deadline) {
@@ -166,15 +167,15 @@ class DeckTest {
         // appears out of phase by the ~2-3s prefill when it actually starts.
         assertEquals(0L, deck.positionFrames, "a primed deck must keep its position at 0:00 while held")
 
-        // play() on a primed deck must not start a second thread — it reuses the running one.
+        // play() on a HELD deck must not start a second thread — it reuses the running one.
         deck.play()
         assertEquals(DeckTransportState.PLAYING, deck.transportState)
-        assertFalse(deck.ioThread !== expectedThread, "play() on a primed deck must reuse the running decode-ahead thread")
+        assertFalse(deck.ioThread !== expectedThread, "play() on a HELD deck must reuse the running decode-ahead thread")
         deck.stop()
     }
 
     @Test
-    fun `stop clears the primed state so a held deck stops filling the ring`() {
+    fun `stop clears the HELD state so a held deck stops filling the ring`() {
         val pushedFrameCount = AtomicInteger(0)
         val deck = Deck(FakeDecodePort(totalFrames = 5_000_000)) { _, count ->
             Thread.sleep(1)

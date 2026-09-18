@@ -14,6 +14,14 @@ import com.ocbpautomixer.core.metadata.db.AppDatabase
  */
 class AnalysisRepository(private val database: AppDatabase) {
     fun saveAnalysis(trackId: Long, result: AnalysisResult) {
+        // Diagnosis fix 2026-09-15: the verified decode length is MERGED, never nulled by a
+        // fast-path save. A tag/sidecar instant resolution re-saves the row with
+        // decodedTotalFrames == null (it never decodes); clobbering an existing verified length
+        // there would throw away ground truth (and silently re-arm the planner's over-reporting
+        // fallback) for no benefit — the verified value stays true until a genuine re-detection
+        // writes a fresh one, exactly the Story 1.4 waveform-merge pattern above.
+        val existingDecodedTotalFrames = database.analysisQueries.selectByTrackId(trackId)
+            .executeAsOneOrNull()?.decoded_total_frames
         database.analysisQueries.insertOrReplace(
             track_id = trackId,
             bpm = result.bpm?.toDouble(),
@@ -22,6 +30,7 @@ class AnalysisRepository(private val database: AppDatabase) {
             beat_grid_interval_frames = result.beatGrid?.intervalFrames,
             analysis_version = result.analysisVersion.toLong(),
             raw_bpm = result.rawBpm?.toDouble(),
+            decoded_total_frames = result.decodedTotalFrames ?: existingDecodedTotalFrames,
         )
     }
 
@@ -38,6 +47,7 @@ class AnalysisRepository(private val database: AppDatabase) {
             musicalKey = row.musical_key,
             beatGrid = beatGrid,
             rawBpm = row.raw_bpm?.toFloat(),
+            decodedTotalFrames = row.decoded_total_frames,
         )
     }
 }

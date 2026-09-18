@@ -248,12 +248,50 @@ sealed interface Command {
     data class AutoDjEngagedChanged(val engaged: Boolean) : Command
 
     /**
+     * Story 2.27: one-touch "Reset Decks" — stops BOTH decks and clears every per-deck control
+     * back to its fresh-state default, then recenters the crossfader. Each deck is stopped like
+     * [DeckStopped] (transport STOPPED, now-playing identity, status message, resolved BPM/grid,
+     * and decode-ahead position all cleared — no decoded track survives), and in addition the full
+     * clean-state reset applies: `tempo` → 1f, `eq` → flat [EqState], `gain` → 1f,
+     * `gainEnvelope` → null, `jogPhaseOffset` → 0f, `totalFrames` → -1 (a fresh deck's value — no
+     * stale duration or "hasTrack" read survives a reset), and **every** `automationEngaged` flag
+     * → false (a reset is a hard hand-back of every control, AD-4).
+     *
+     * Deliberately does NOT touch [MixerState.masterVolume] (AD-21: user-only, never reset by an
+     * automation-adjacent action) or [MixerState.mixWindowBars] (the user's BARS preference
+     * survives). It deterministically sets [MixerState.autoDjEngaged] → false (review decision
+     * 2026-09-15): a reset returns automation to a disengaged state, and because an interrupted
+     * armed transition releases its HELD deck asynchronously the reducer owns the change so every
+     * ordering converges — this is NOT a substitute for the user's own engage/disengage toggle.
+     * The fifth global (deck-less) command, alongside [MasterVolumeChanged]/[CrossfaderChanged]/
+     * [MixWindowChanged]/[AutoDjEngagedChanged] — the reducer handles it before the deckId guard;
+     * `deckIdOrNull()` maps it to `null`.
+     */
+    data object ResetDecks : Command
+
+    /**
      * Story 5.1: user-initiated seek to [targetFrame] (48 kHz output frames) within the loaded
      * track. Dispatched by the progress-line tap/drag gesture; handled by `MixerController` which
      * performs the actual decoder reposition. The reducer treats this as a pure pass-through — the
      * real position update arrives on the next `DeckTransportSynced` tick.
      */
     data class DeckSeekRequested(val deckId: DeckId, val targetFrame: Long) : Command
+
+    /**
+     * Story 2.30 (request 12): manual click-to-sync. [deckId] names the deck to be synced (the
+     * NON-playing, freed/next deck — tapping the SYNC label on a deck always names THAT deck,
+     * regardless of its own transport state). The reducer resolves the other deck as the
+     * reference: if [deckId]'s own deck is actually the one currently PLAYING, or either deck
+     * lacks a resolved BPM, this is a no-op (AC-4) — the guard lives in the reducer, not the UI,
+     * so a stale/duplicate tap can never mis-fire. On success the reducer computes
+     * `lockedTempo = playingDeck.bpm * playingDeck.tempo / freedDeck.bpm` (the same formula
+     * `armCommittedTransition` already uses for its own auto-lock,
+     * `MixerController.kt:1692-1693`) and applies it exactly like
+     * `Command.DeckTempoChanged(deckId, lockedTempo, isUserInitiated = false)` — engaging
+     * `ControlId.TEMPO`'s automation-engaged flag with no resume timer (an auto-lock, not a user
+     * drag).
+     */
+    data class SyncToPlaying(val deckId: DeckId) : Command
 
     /**
      * Story 4.1 (AD-5): replaces the ENTIRE [MixerState] with a restored session snapshot's

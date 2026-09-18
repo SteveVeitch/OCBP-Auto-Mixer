@@ -114,6 +114,15 @@ class MediaSessionProjectionTest {
     }
 
     @Test
+    fun `Story 3_12 - project transportState maps HELD to PAUSED (Decision C)`() {
+        // HELD is automation-only "warmed and about to play" with no user-facing meaning of its
+        // own - the media notification/AA surface must report it exactly like PAUSED, never a
+        // new label, and "Stopped" is reserved for a genuine STOPPED only.
+        val state = stateWithTransport(DeckTransportState.HELD)
+        assertEquals(MediaSessionProjection.TransportState.PAUSED, MediaSessionProjection.project(state)!!.transportState)
+    }
+
+    @Test
     fun project_artistIsEmpty() {
         val state = MixerState(
             decks = mapOf(DeckId.DECK_1 to deck(title = "Test")),

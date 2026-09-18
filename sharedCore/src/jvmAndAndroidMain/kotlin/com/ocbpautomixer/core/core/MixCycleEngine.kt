@@ -147,6 +147,12 @@ class MixCycleEngine(
          *  track onto [freedDeckId] with [MatchType.OVERRIDE]. The normal commit mechanics
          *  (clear → load → use → plan → no-repeat) are unchanged. */
         forceTrackId: Long? = null,
+        /** Actual-audible reference BPM (this session's fix): the raw [playingBpm] scaled by the
+         *  playing deck's live tempo slider (e.g. 176 BPM x 1.023 ≈ 180 audible). Passed straight
+         *  through to [HarmonicBpmPicker.rankCandidates] so scoring compares candidates against
+         *  what is REALLY playing; null keeps the raw-value behavior. Never touches the recorded
+         *  [MixPlan.playingBpm], which stays the raw analyzed value. */
+        playingEffectiveBpm: Float? = null,
     ): MixCycleOutcome {
         val freedDeck = decks[freedDeckId] ?: return MixCycleOutcome.Refused
         if (freedDeck.transportState != DeckTransportState.STOPPED) {
@@ -222,6 +228,7 @@ class MixCycleEngine(
             activeFilter = activeFilter,
             playingTrackId = playingTrackId ?: -1L,
             playingBpm = playingBpm,
+            playingEffectiveBpm = playingEffectiveBpm,
         )
         // Decision-time snapshot first: guarantees the pool_state row exists so the exhaustion
         // path's markExhausted UPDATE can never be a silent no-op on a missing row.

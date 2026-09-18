@@ -188,6 +188,73 @@ class SessionPersistenceTest {
         assertEquals(snapshot.mixerState, SessionEpochMapper.applyEpochReanchor(snapshot))
     }
 
+    // ── Story 3.12 (Decision B): a persisted HELD deck collapses to PAUSED on restore ─
+
+    @Test
+    fun `Story 3_12 - a persisted HELD deck collapses to PAUSED on restore alongside the carrying deck's own re-anchor`() {
+        val snapshot = SessionSnapshot(
+            mixerState = MixerState(
+                decks = mapOf(
+                    DeckId.DECK_1 to DeckState(
+                        id = DeckId.DECK_1,
+                        transportState = DeckTransportState.PLAYING,
+                        nowPlayingTrackId = 10L,
+                        positionFrames = 400_000L,
+                    ),
+                    // The armed candidate: warmed and held, waiting for a boundary that died
+                    // with the process. positionFrames stays 0 while held (Deck.kt's own
+                    // pre-decode guard), matching a real mid-hold snapshot.
+                    DeckId.DECK_2 to DeckState(
+                        id = DeckId.DECK_2,
+                        transportState = DeckTransportState.HELD,
+                        nowPlayingTrackId = 20L,
+                        positionFrames = 0L,
+                    ),
+                ),
+            ),
+            epochProgress = EpochProgress(currentTrackId = 10L, timeInCurrentTrackMs = 8_000L),
+        )
+
+        val reanchored = SessionEpochMapper.applyEpochReanchor(snapshot)
+
+        assertEquals(
+            DeckTransportState.PAUSED,
+            reanchored.decks.getValue(DeckId.DECK_2).transportState,
+            "the live hold coroutine waiting on the master frame clock never survives a process " +
+                "restart - a persisted HELD deck must collapse to PAUSED, a real resumable state",
+        )
+        // Story 3.12 (Decision B, owner-approved): the warm ring is unrecoverable, but the deck's
+        // own identity/position are otherwise untouched by the HELD collapse.
+        assertEquals(20L, reanchored.decks.getValue(DeckId.DECK_2).nowPlayingTrackId)
+        // The carrying deck's own re-anchor is unaffected by the collapse on the other deck.
+        assertEquals(8_000L * 48_000L / 1_000L, reanchored.decks.getValue(DeckId.DECK_1).positionFrames)
+    }
+
+    @Test
+    fun `Story 3_12 - a persisted HELD deck collapses to PAUSED even when no current track is recorded`() {
+        // Decision B is unconditional (applies before/regardless of the currentTrackId branch) -
+        // a HELD deck with no recorded "current" track (e.g. both decks paused/held at snapshot
+        // time) must still collapse, not slip through via the no-op verbatim-return path.
+        val snapshot = SessionSnapshot(
+            mixerState = MixerState(
+                decks = mapOf(
+                    DeckId.DECK_1 to DeckState(id = DeckId.DECK_1),
+                    DeckId.DECK_2 to DeckState(
+                        id = DeckId.DECK_2,
+                        transportState = DeckTransportState.HELD,
+                        nowPlayingTrackId = 20L,
+                    ),
+                ),
+            ),
+            epochProgress = EpochProgress(currentTrackId = null, timeInCurrentTrackMs = 0L),
+        )
+
+        val reanchored = SessionEpochMapper.applyEpochReanchor(snapshot)
+
+        assertEquals(DeckTransportState.PAUSED, reanchored.decks.getValue(DeckId.DECK_2).transportState)
+        assertEquals(20L, reanchored.decks.getValue(DeckId.DECK_2).nowPlayingTrackId)
+    }
+
     // ── Task 7: mid-transition restore — both decks + envelope (AC: 3) ────────────
 
     @Test

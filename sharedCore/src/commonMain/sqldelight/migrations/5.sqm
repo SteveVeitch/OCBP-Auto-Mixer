@@ -1,0 +1,7 @@
+-- Diagnosis fix 2026-09-15 (post-fix live run): the track's VERIFIED decoded length in 48 kHz
+-- output frames, recorded by the analysis lane's full-stream decode so the auto-mix planner can
+-- size transition windows against the audio that genuinely decodes instead of the decoder's
+-- header-reported totalFrames (which overestimated Wide Awake's run by ~43 s, producing a
+-- late/silent crossfade). NULL = never verified; existing rows keep planning on the old
+-- decoder-reported total until they next pass through a real detection pass.
+ALTER TABLE analysis ADD COLUMN decoded_total_frames INTEGER;

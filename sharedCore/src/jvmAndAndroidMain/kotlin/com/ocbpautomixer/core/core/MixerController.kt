@@ -14,6 +14,7 @@ import com.ocbpautomixer.core.core.schedule.BarPhaseMath
 import com.ocbpautomixer.core.core.schedule.DeckEqAutomation
 import com.ocbpautomixer.core.core.schedule.TransitionPattern
 import com.ocbpautomixer.core.core.schedule.TransitionPatternRegistry
+import com.ocbpautomixer.core.core.schedule.TransitionPlan
 import com.ocbpautomixer.core.core.schedule.TransitionPlanner
 import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
@@ -27,6 +28,8 @@ import com.ocbpautomixer.core.persist.SessionSnapshot
 import com.ocbpautomixer.core.persist.SessionStore
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.logging.Level
+import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +78,25 @@ internal val ANALYSIS_DISPATCHER: kotlinx.coroutines.CoroutineDispatcher by lazy
             priority = Thread.MIN_PRIORITY
         }
     }.asCoroutineDispatcher()
+}
+
+/**
+ * Instrumentation logger for the auto-DJ mix cycle (transition observation log): pattern selection
+ * and the full per-phase control-surface plan (gain + EQ ramp start/end frames and values) are
+ * emitted at INFO on a desktop console run; INFO is the observable level on both JVM targets.
+ */
+private val LOG = Logger.getLogger("OcbpMixer")
+
+/**
+ * Observation-log emission: writes the transition/mix-cycle observation to BOTH the [LOG] logger
+ * and stdout ([println]). Stdout is the reliable half — the engine's own underrun counter already
+ * proves Gradle's `run` task relays app stdout but NOT necessarily JUL's stderr ConsoleHandler to
+ * the terminal on every target; printing both makes the instrumentation visible wherever the app
+ * console lands without depending on a logging facade.
+ */
+private fun logObs(message: String) {
+    LOG.info(message)
+    println("[OCBP-MIX] $message")
 }
 
 /** handoff/sprint-change 2026-09-09 (Fix 3): per-deck natural-EOS teardown latch — carries the
@@ -148,6 +170,19 @@ class MixerController(
     // Story 2.7: test-injection seam ONLY — do not expose as a user-facing setting (see KDoc on
     // `onEqChanged`). Default is the real AD-4/AC-3 "3 seconds" requirement.
     private val automationResumeDelayMs: Long = 3_000L,
+    /**
+     * Auto-DJ "grace" before a fresh set's first pick (this session's fix, user decision "only
+     * after manual action"): after a HUMAN track selection ([onTrackTap]) engages a hands-free
+     * set, the bootstrap waits this long before its first auto pick — leaving the user room to
+     * set the playing deck's tempo / confirm the first track without the cycle committing a
+     * second track out from under them immediately. Applies ONLY to the bootstrap seam
+     * ([maybeEngageAutoDj]): loop continuation between auto-picks ([maybeContinueAutoDjLoop]) and
+     * the session-restore re-arm ([maybeReArmRestoredSet]) keep the historical immediate cadence
+     * (FR-4.1: no dead air), and skip/force-track stay instant (a manual override asking for an
+     * immediate result). Deliberately wall-clock (this is a human pause, not musical scheduling —
+     * AD-20 owns musical timing and never sees this value). Test-injection seam: 0 = off.
+     */
+    private val autoDjPickGraceMs: Long = 0L,
     // Story 3.3: the one-shot mix-cycle engine (pick → gate → commit → fall-through). Nullable
     // only in the sense that tests of earlier stories construct the controller without one —
     // production wiring (Task 5) always supplies it; a null engine makes requestMixCycle a no-op.
@@ -233,12 +268,83 @@ class MixerController(
     private var lastMixCycleFilter: LibraryFilter = LibraryFilter()
 
     /**
+     * Wall-clock nanosecond timestamp of the last MANUAL track selection ([onTrackTap] past its
+     * can-load gate) — the anchor for [autoDjPickGraceMs]'s "wait after a human pick" window.
+     * Deliberately wall-clock (this is a human pause, not musical scheduling — AD-20 owns musical
+     * timing and never reads this). Only [maybeEngageAutoDj] consults it, and only when the grace
+     * is configured.
+     */
+    @Volatile
+    private var lastManualSelectionNanos = 0L
+
+    /**
+     * The deferred first auto pick when [autoDjPickGraceMs] gates it, or null when none is
+     * pending. Cancelled by any [interruptArmedTransition] so a manual action during the grace
+     * window (a second tap, a stop, a skip) supersedes the pending first pick — the user is
+     * still choosing. The delayed runner clears this to null BEFORE asking for a cycle, so the
+     * requestMixCycle-internal interrupt cannot cancel its own launch (self-cancellation).
+     */
+    @Volatile
+    private var pendingGracePickJob: Job? = null
+
+    /**
+     * The deferred retry of a FAILED/REFUSED mix cycle, when one is pending (diagnosis fix
+     * 2026-09-15 — post-fix live run, 3rd-cycle silent stall). A single cycle that dies in the
+     * pick/commit pipeline used to dead-end the whole auto-DJ loop: the exception/refusal was
+     * swallowed into a bare [Command.DeckMessage], nothing ever re-armed, and the set sat in dead
+     * air while the playing deck ran to its true end. [scheduleCycleRetry] now schedules a bounded
+     * re-pick (same playing/freed decks, no force-track) that replaces this job; cancelled by any
+     * [interruptArmedTransition] (a user action or superseding cycle wins over a stale retry, AD-4).
+     */
+    @Volatile
+    private var pendingMixCycleRetryJob: Job? = null
+
+    /**
+     * Consecutive failed/refused mix cycles since the last success (diagnosis fix 2026-09-15). The
+     * auto-DJ loop retries a bounded number of times before giving up and disengaging with a log
+     * — never silent dead air. Reset on every committed cycle and whenever auto-DJ (re-)engages.
+     */
+    private var mixCycleFailedAttempts = 0
+
+    /**
+     * The committed candidate of the currently-armed mix cycle, when one is in flight — set by
+     * [armCommittedTransition] at entry, cleared on interrupt/completion/degrade. [onTempoChanged]
+     * uses it to re-anchor the armed transition IN PLACE under the new tempo instead of
+     * discarding the chosen candidate (this session's fix; see [reAnchorOrInterruptArmedTransition]).
+     * `@Volatile` — written by the arm coroutine, read from other `Dispatchers.Default` coroutines.
+     */
+    @Volatile
+    private var lastArmedCommit: MixCycleOutcome.Committed? = null
+
+    /**
+     * Story 3.11: tracks whether the CURRENTLY-armed transition ([lastArmedCommit], if non-null)
+     * has crossed its bar boundary yet — `false` from the moment it is committed until
+     * [awaitAudibleBoundary] releases the freed deck ([armCommittedTransition] sets it `true`
+     * right there); reset `false` whenever nothing is armed (a fresh commit, an interrupt, or
+     * natural completion). Lets [requestMixCycle] distinguish a still-silent, safely-supersedable
+     * commit from a genuinely mid-fade ("windowed") one — see [requestMixCycle]'s own KDoc for the
+     * three-way guard this backs. `@Volatile` for the same cross-coroutine-read reason as
+     * [lastArmedCommit] above.
+     */
+    @Volatile
+    private var armedTransitionBoundaryCrossed = false
+
+    /**
      * Story 3.4 review fix: monotonic generation counter for armed transitions. Incremented on
      * every interrupt; armCommittedTransition captures the current generation and its finally block
      * only revokes envelopes when the generation still matches — preventing a superseded cycle's
      * finally from wiping the successor's freshly-armed envelopes.
      */
     private var armedGeneration = 0
+
+    // review, code review 2026-09-15 (Story 2.27): reentrancy guard for onResetDecks. The chip is
+    // always enabled (AC-4) and the teardown runs asynchronously; without a guard two rapid taps
+    // run two concurrent Deck.stop() sequences — the second can double-close a decoder whose
+    // instance is read/written outside loadLock. A second tap while a reset is in flight is
+    // dropped entirely (ignored), and the flag clears in the same coroutine that dispatches the
+    // reset. Written under the UI-thread entry (and read/modified from the controller scope, which
+    // is confined to the same event loop), so plain (non-volatile) visibility is sufficient.
+    private var resetInFlight = false
 
     // review, code review 2026-08-15: ConcurrentHashMap (not a plain mutableMapOf) — read/written
     // from launched coroutines running on Dispatchers.Default's multi-threaded pool; a plain
@@ -704,6 +810,10 @@ class MixerController(
             store.dispatch(Command.DeckMessage(deckId, Command.CANNOT_PLAY_MESSAGE))
             return
         }
+        // Auto-DJ grace (this session's fix): a genuine manual track pick past the can-load gate
+        // anchors the grace-before-first-auto-pick window — the user just told the mixer what to
+        // play and may still be setting the tempo; the bootstrap's first pick waits a beat.
+        lastManualSelectionNanos = System.nanoTime()
         // Story 3.5 Task 6 (FR-4.1): snapshot BEFORE any dispatch below whether the mixer was
         // otherwise fully idle — every deck not-playing and auto-DJ not already engaged. Taken up
         // front (not after the load completes) so nothing this function itself dispatches can
@@ -744,6 +854,13 @@ class MixerController(
                 store.dispatch(Command.DeckMessage(deckId, loadError))
                 return@launch
             }
+            // review, code review 2026-09-15 (Story 2.27): cooperative checkpoint AFTER the
+            // blocking deck.load() — a reset/stop/track-switch that cancelled this job while the
+            // decode-ahead thread was still opening the track cannot be observed until here, and
+            // without a checkpoint the tail (useDecodedTrackSource → DeckTrackLoaded → DeckPlaying →
+            // deck.play) would land on a deck a reset just emptied and resurrect it as PLAYING
+            // against a dead decoder. Same pattern as the mix-cycle checkpoints below.
+            coroutineContext.ensureActive()
             audioEnginePort.useDecodedTrackSource(deckId)
             store.dispatch(Command.DeckTrackLoaded(deckId, trackId, title, artist))
             store.dispatch(Command.DeckPlaying(deckId))
@@ -865,23 +982,30 @@ class MixerController(
         disengageAutoDjIfBothStopped()
     }
 
-    /** Ports `App.kt#onStopDeck`'s exact pre-Story-2.5 logic. */
+    /**
+     * Ports `App.kt#onStopDeck`'s exact pre-Story-2.5 logic. Reworked to Pause-resumable
+     * semantics by Story 3.12 (AC-3, AD-17): the on-screen Stop, the media-notification Stop, and
+     * the Android Auto Stop all drive this identical command path, and it now acts exactly like
+     * [onPlayPause]'s own pause branch — it never tears the deck down. The decode-ahead ring,
+     * `positionFrames`, resolved `bpm`/`beatGrid`, and `nowPlayingTrackId` are all retained; the
+     * deck stays fully restorable. Genuine teardown (decoder close, position reset, now-playing
+     * identity cleared) survives only via a fresh [onTrackTap] load or [onResetDecks].
+     */
     fun onStop(deckId: DeckId) {
         val deck = decks[deckId] ?: return
-        // Story 3.4 Task 6: a user stop interrupts any armed transition — user action wins over
-        // automation (AD-4), and both decks' committed envelopes are revoked so neither deck can
-        // keep fading against a mix that no longer exists.
+        // Story 3.4 Task 6 / Story 3.12: a user stop interrupts any armed transition exactly like
+        // Pause does (AD-4 user wins) — interruptArmedTransition also releases any HELD candidate
+        // on either deck to a genuine STOPPED (its own KDoc), keeping 3-11's envelope-abort
+        // ordering intact (AC-5: no gain-pop regression).
         interruptArmedTransition()
-        // Cancelling the load job also cancels its structured-child analysis job, if any (see
-        // onTrackTap's KDoc).
-        loadJobs[deckId]?.cancel()
-        // review, code review 2026-08-16: same stale-glow-after-track-change guard as onTrackTap.
-        cancelEqResumeJobs(deckId)
-        cancelTempoResumeJobs(deckId)
-        cancelPhaseResumeJobs(deckId)
-        // Story 2.26: same stale-glow guard for the gain fader's resume timer.
-        cancelGainResumeJobs(deckId)
-        scope.launch { completeStopDeckCore(deckId) }
+        if (deck.transportState == DeckTransportState.PLAYING) {
+            deck.pause()
+            audioEnginePort.setDecodedSourcePaused(deckId, true)
+            store.dispatch(Command.DeckPaused(deckId))
+        }
+        // Story 3.5 (FR-4.1/AC-3): if both decks are now not-playing and auto-DJ is engaged,
+        // disengage it. The dispatch above is synchronous, so the state is already updated.
+        disengageAutoDjIfBothStopped()
     }
 
     /**
@@ -903,6 +1027,62 @@ class MixerController(
         // disengage it — the user explicitly stopped the set. Runs inside the same coroutine
         // that dispatched DeckStopped, so the state is already updated.
         disengageAutoDjIfBothStopped()
+    }
+
+    /**
+     * Story 2.27: one-touch "Reset Decks" — stops BOTH decks and clears every per-deck control
+     * back to its fresh default. The reducer's [Command.ResetDecks] rewrites [MixerState]; this
+     * side owns the actual deck teardown and render-graph cleanup that pure state can't.
+     *
+     * User action wins over automation (AD-4): any in-flight mix cycle / pending grace pick is
+     * interrupted and every committed envelope revoked up front, so an orphaned ramp can never
+     * keep fading against a mix that a reset just wiped.
+     *
+     * Ordering mirrors [onStop]: cancels each deck's load job (and therefore its structured-child
+     * analysis job) and every per-deck resume timer (EQ/tempo/phase/gain — a reset is a hard
+     * hand-back of each control, so no stale resume may fire later and re-engage a glow or flag),
+     * drops any stale true-envelope record, then the blocking [Deck.stop] +
+     * `clearDecodedTrackSource` land on the controller scope (a reset empties both decks — no
+     * decoded track survives), and finally ONE [Command.ResetDecks] dispatch applies the reset
+     * atomically. Both decks' committed schedules are republished away afterwards (their
+     * now-playing identity is null after the dispatch, so the publisher revokes them), and —
+     * review patch 2026-09-15 — the recentered crossfader and both decks' flat EQ coefficients are
+     * republished to the render snapshot too, so the render side never keeps mixing through stale
+     * values a reset just wiped from state (AD-3).
+     *
+     * The reducer deterministically disengages [MixerState.autoDjEngaged] as part of the reset
+     * (review decision 2026-09-15): [interruptArmedTransition] below releases any HELD deck
+     * asynchronously via [completeStopDeckCore], whose tail may dispatch a trailing
+     * [Command.AutoDjEngagedChanged] — every ordering must converge to the same disengaged end
+     * state, so the reducer (not this side) owns the change. This side still never calls
+     * [disengageAutoDjIfBothStopped] and never dispatches per-deck [Command.DeckStopped]: a reset
+     * is a single atomic global transition, not two sequential stops — it is "the set was wiped",
+     * not "the user stopped the set".
+     */
+    fun onResetDecks() {
+        if (resetInFlight) return // reentrancy guard (double-tap, AC-4 always-enabled) — see the field's comment
+        resetInFlight = true
+        interruptArmedTransition()
+        decks.keys.forEach { deckId ->
+            loadJobs[deckId]?.cancel()
+            cancelEqResumeJobs(deckId)
+            cancelTempoResumeJobs(deckId)
+            cancelPhaseResumeJobs(deckId)
+            cancelGainResumeJobs(deckId)
+            automationEnvelopes.remove(deckId)
+        }
+        scope.launch {
+            try {
+                decks.keys.forEach { deckId -> decks[deckId]?.stop() }
+                decks.keys.forEach { deckId -> audioEnginePort.clearDecodedTrackSource(deckId) }
+                store.dispatch(Command.ResetDecks)
+                publishMixerLevels()
+                decks.keys.forEach { deckId -> publishEqCoefficients(deckId) }
+                decks.keys.forEach { deckId -> publishScheduleIfDue(deckId) }
+            } finally {
+                resetInFlight = false
+            }
+        }
     }
 
     /** Cancels every pending EQ automation-resume timer for [deckId] (Story 2.7 code review). */
@@ -992,6 +1172,9 @@ class MixerController(
         eqResumeJobs[key]?.cancel()
         eqResumeJobs[key] = scope.launch {
             delay(automationResumeDelayMs)
+            // review, code review 2026-09-15: cooperative checkpoint — a reset/stop that cancels
+            // a timer already past its delay must not let this dispatch re-light the flag.
+            coroutineContext.ensureActive()
             store.dispatch(Command.EqAutomationResumed(deckId, band))
         }
     }
@@ -1040,6 +1223,17 @@ class MixerController(
      */
     fun onSelectTransportDeck(deckId: DeckId) {
         store.dispatch(Command.SelectTransportDeck(deckId))
+    }
+
+    /**
+     * Story 2.30 (request 12): manual click-to-sync. A thin dispatch — the reducer owns the
+     * entire lockedTempo computation and the no-op guards (target-is-playing / missing BPM), so
+     * there is no state to duplicate here (unlike [onResetDecks], there is no controller-side
+     * teardown to perform: syncing a tempo touches no decoded source, no armed transition, no
+     * resume timer).
+     */
+    fun onSyncToPlaying(deckId: DeckId) {
+        store.dispatch(Command.SyncToPlaying(deckId))
     }
 
     /**
@@ -1119,28 +1313,43 @@ class MixerController(
      * (`MIN_PRIORITY`, single-threaded, paced) — this is the one lane this app already trusts to
      * coexist safely with a playing deck; no second competing lane is created.
      *
+     * Diagnosis fix 2026-09-15 (scan→verify escalation): a resolve() [TrackAnalysisResolver.Resolution.Instant]
+     * row whose sidecar lacks the VERIFIED decode length (`decodedTotalFrames == null` — a library
+     * analyzed before that column existed, or any cached/tag row that never ran a full-stream
+     * decode) is escalated to the decode-ONLY [TrackAnalysisResolver.verifyDecodedLength] pass and
+     * the measured length merged into the row. This is the one mechanism that converges a
+     * pre-analyzed library onto verified runways (without it the planner keeps trusting the
+     * decoder's over-reporting header length for every legacy row, the exact overrun this
+     * escalation fixes); it deliberately does NOT re-detect BPM/key — resolve() already resolved
+     * those — and it never touches the load path, which stays instant (NFR-3).
+     *
      * Returns `false` (a pure no-op — neither callback ever fires) when: a scan is already running
      * ([libraryScanJob] still active — a scan runs to completion, it is not superseded by a second
      * call), no [libraryRepository] is wired, or any deck is currently PLAYING. The last guard
      * backs up the caller-facing "the button is disabled whilst any deck is playing" requirement
      * as a defensive check against any UI/state race — the primary enforcement is the UI disabling
-     * the button itself.
+     * the button itself. It also makes the scan's fast [SCAN_VERIFY_PACING_MS] decode safe: no deck
+     * can be concurrently playing to starve.
      *
-     * [onProgress] fires after each track is checked (whether or not it needed detection) with
+     * [onProgress] fires after each track is checked (whether or not it needed work) with
      * `(tracksProcessed, totalTracks)`. [onComplete] fires exactly once, at the end (or if the
-     * scan is cancelled early — see below), with `(tracksAnalyzed, totalTracks)`, where
-     * `tracksAnalyzed` counts only tracks that genuinely needed and completed detection
-     * ([TrackAnalysisResolver.Resolution.Detected]) — an already-resolved or failed track does not
-     * count. Both callbacks fire on whatever thread this scan's own coroutine
-     * (`scope`/`Dispatchers.Default`) happens to run on; a caller needing a specific thread (e.g.
-     * a UI main-thread hop) must arrange that itself.
+     * scan is cancelled early — see below), with `(tracksAnalyzed, tracksVerified, totalTracks)`,
+     * where `tracksAnalyzed` counts only tracks that genuinely needed and completed detection
+     * ([TrackAnalysisResolver.Resolution.Detected]) and `tracksVerified` counts resolved tracks
+     * for which this scan measured and persisted a fresh verified decode length. Both callbacks
+     * fire on whatever thread this scan's own coroutine (`scope`/`Dispatchers.Default`) happens to
+     * run on; a caller needing a specific thread (e.g. a UI main-thread hop) must arrange that
+     * itself.
      *
      * A running scan is cooperatively cancellable (checks `isActive` between tracks) but this
      * method exposes no cancel entry point itself — cancellation today only happens if the whole
      * controller/its `scope` is torn down. A user-facing "cancel scan" affordance is a reasonable
      * follow-up, deliberately not built here (not requested).
      */
-    fun onScanLibrary(onProgress: (tracksProcessed: Int, totalTracks: Int) -> Unit, onComplete: (tracksAnalyzed: Int, totalTracks: Int) -> Unit): Boolean {
+    fun onScanLibrary(
+        onProgress: (tracksProcessed: Int, totalTracks: Int) -> Unit,
+        onComplete: (tracksAnalyzed: Int, tracksVerified: Int, totalTracks: Int) -> Unit,
+    ): Boolean {
         if (libraryScanJob?.isActive == true) return false
         val libraryRepository = libraryRepository ?: return false
         if (store.state.value.decks.values.any { it.transportState == DeckTransportState.PLAYING }) return false
@@ -1148,19 +1357,40 @@ class MixerController(
             val tracks = runCatching { libraryRepository.list() }.getOrDefault(emptyList())
             val total = tracks.size
             var analyzedCount = 0
+            var verifiedCount = 0
             for ((index, track) in tracks.withIndex()) {
                 if (!isActive) break
                 val source = audioSourceFor(track.uri)
                 val resolution = runCatching { trackAnalysisResolver.resolve(track.id, source) }.getOrNull()
-                if (resolution is TrackAnalysisResolver.Resolution.NeedsDetection) {
-                    val detected = withContext(ANALYSIS_DISPATCHER) {
-                        runCatching { trackAnalysisResolver.detectAndPersist(track.id, source) }.getOrNull()
+                when (resolution) {
+                    is TrackAnalysisResolver.Resolution.NeedsDetection -> {
+                        val detected = withContext(ANALYSIS_DISPATCHER) {
+                            runCatching { trackAnalysisResolver.detectAndPersist(track.id, source) }.getOrNull()
+                        }
+                        if (detected is TrackAnalysisResolver.Resolution.Detected) analyzedCount++
                     }
-                    if (detected is TrackAnalysisResolver.Resolution.Detected) analyzedCount++
+                    is TrackAnalysisResolver.Resolution.Instant -> {
+                        // Scan→verify escalation: resolved but never fully decoded — measure the
+                        // TRUE length once and merge it into the row (nothing else changes; the
+                        // copy() keeps the resolved bpm/key/grid), so the planner stops trusting
+                        // the header-reported length for this track.
+                        if (resolution.result.decodedTotalFrames == null) {
+                            val verified = withContext(ANALYSIS_DISPATCHER) {
+                                runCatching { trackAnalysisResolver.verifyDecodedLength(source, SCAN_VERIFY_PACING_MS) }.getOrNull()
+                            }
+                            if (verified != null) {
+                                runCatching { analysisRepository.saveAnalysis(track.id, resolution.result.copy(decodedTotalFrames = verified)) }
+                                verifiedCount++
+                            }
+                        }
+                    }
+                    // Detected (already persisted by this scan) or Failed (this scan checked it,
+                    // detection could not complete) — nothing further to escalate.
+                    else -> Unit
                 }
                 onProgress(index + 1, total)
             }
-            onComplete(analyzedCount, total)
+            onComplete(analyzedCount, verifiedCount, total)
         }
         return true
     }
@@ -1180,13 +1410,18 @@ class MixerController(
         publishScheduleIfDue(deckId)
         // Story 3.4 review fix: a tempo change mid-window desyncs committed envelopes and the
         // completion frame (GainRamps are static frame targets computed at arm-time tempo).
-        // Interrupt any armed transition so envelopes are revoked and a fresh mix cycle can
-        // replan with the updated tempo — the user explicitly changed tempo, so the old plan
-        // no longer applies (AD-4 user-wins spirit).
-        interruptArmedTransition()
+        // This session's fix (user decision "re-anchor in place"): when a mix cycle is genuinely
+        // armed and its committed candidate still sits HELD on the freed deck, re-anchor the arm
+        // IN PLACE — recomputing the boundary, hold pre-roll, tempo lock, and envelopes at the
+        // new tempo — instead of discarding the candidate and revoking the envelopes (which is
+        // exactly the audible-gain-jump + orphaned-loop bug reported at 180 BPM). Only when there
+        // is nothing to re-anchor does the historical interrupt (revoke + let a fresh cycle replan)
+        // apply — the user explicitly changed tempo, so a stale plan never survives (AD-4 user-wins).
+        reAnchorOrInterruptArmedTransition()
         tempoResumeJobs[deckId]?.cancel()
         tempoResumeJobs[deckId] = scope.launch {
             delay(automationResumeDelayMs)
+            coroutineContext.ensureActive() // review, code review 2026-09-15: no post-reset stale dispatch
             store.dispatch(Command.TempoAutomationResumed(deckId))
         }
     }
@@ -1214,6 +1449,7 @@ class MixerController(
         phaseResumeJobs[deckId]?.cancel()
         phaseResumeJobs[deckId] = scope.launch {
             delay(automationResumeDelayMs)
+            coroutineContext.ensureActive() // review, code review 2026-09-15: no post-reset stale dispatch
             store.dispatch(Command.PhaseAutomationResumed(deckId))
         }
     }
@@ -1316,6 +1552,7 @@ class MixerController(
         gainResumeJobs[deckId]?.cancel()
         gainResumeJobs[deckId] = scope.launch {
             delay(automationResumeDelayMs)
+            coroutineContext.ensureActive() // review, code review 2026-09-15: no post-reset stale resume
             resumeGainAutomation(deckId)
         }
     }
@@ -1359,6 +1596,7 @@ class MixerController(
      * wait cancels it (the swap re-checks [automationEnvelopes] before publishing anyway).
      */
     private suspend fun resumeGainAutomation(deckId: DeckId) {
+        coroutineContext.ensureActive() // review, code review 2026-09-15: defense-in-depth for the post-delay entry
         val automationRamp = automationEnvelopes[deckId]
         val held = store.state.value.decks[deckId]?.gain?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f
         val start = audioEnginePort.audiblePositionFrames(deckId).coerceAtLeast(0L)
@@ -1458,6 +1696,28 @@ class MixerController(
      * the existing `statusMessage` channel in UX-DR25 tone; an unexpected engine failure
      * dispatches [Command.MIX_CYCLE_FAILED_MESSAGE] instead of escaping the scope. No-op when no
      * engine was wired.
+     *
+     * **Story 3.11 (conditional interrupt — the auto-mix-rearm fix):** the entry-time interrupt
+     * above is no longer unconditional — it is a genuine three-way guard against
+     * [armedTransitionBoundaryCrossed]/[lastArmedCommit]:
+     * 1. Nothing currently armed ([lastArmedCommit] `== null`) — proceed straight to picking;
+     *    there is nothing to interrupt. This is the ordinary case for every caller, including the
+     *    auto-DJ loop's own natural continuation ([maybeContinueAutoDjLoop], which only ever
+     *    fires strictly AFTER a transition has fully completed and cleared this exact field).
+     * 2. Something committed but still pre-boundary (silent, not yet windowed) — superseded via
+     *    [interruptArmedTransition]; nothing audible has changed yet, so swapping the pick is
+     *    always safe.
+     * 3. Something committed AND already past its boundary (genuinely mid-fade, "windowed") —
+     *    this function returns immediately without picking or interrupting anything. User entry
+     *    points ([onSkip]/[onForceTrack]) already called [interruptArmedTransition] themselves,
+     *    unconditionally, before ever reaching this function — by the time they get here,
+     *    [lastArmedCommit] is already `null` and case 1 applies (AD-4 user-wins is fully
+     *    preserved). Case 3 is therefore reached ONLY by a stray/racing continuation call arriving
+     *    while a real fade is still genuinely live — a scenario this story's root-cause analysis
+     *    found could otherwise fire a spurious [interruptArmedTransition] with no user action,
+     *    bumping [armedGeneration] and revoking a still-live envelope out from under an active
+     *    fade. The completion hook of that still-live fade will call [maybeContinueAutoDjLoop]
+     *    itself, exactly once, when it genuinely finishes — this no-op prevents a duplicate.
      */
     fun requestMixCycle(
         activeFilter: LibraryFilter,
@@ -1469,10 +1729,26 @@ class MixerController(
         forceTrackId: Long? = null,
     ) {
         val engine = mixCycleEngine ?: return
-        interruptArmedTransition()
+        // Story 3.11: see this function's own KDoc for the full three-way rationale.
+        if (lastArmedCommit != null && armedTransitionBoundaryCrossed) {
+            logObs("MIX CYCLE: requestMixCycle no-op - an armed transition is already windowed (mid-fade); its own completion will re-arm the next cycle")
+            return
+        }
+        if (lastArmedCommit != null) {
+            interruptArmedTransition()
+        }
         lastMixCycleFilter = activeFilter // Story 3.5: captured for auto-DJ loop re-trigger
         val playingState = store.state.value.decks[playingDeckId]
-        mixCycleJob = scope.launch {
+        // This session's fix: the picker must score against the ACTUAL audible tempo — the raw
+        // analyzed BPM scaled by the user's live tempo slider (e.g. 176 BPM x 1.023 slider ≈ 180
+        // audible). The plan/lock formulas keep the RAW value (see [playingBpm] in runCycle/the
+        // plan) — the lock at arm time already reads the live deck tempo itself — so a tempo
+        // adjustment changes which candidate ranks best without changing what the lock computes.
+        val playingEffectiveBpm = playingState?.bpm?.let { bpm ->
+            val tempo = playingState.tempo.takeIf { it > 0f } ?: 1f
+            if (bpm > 0f) bpm * tempo else bpm
+        }
+        val job = scope.launch {
             val outcome = try {
                 engine.runCycle(
                     sessionId = sessionId,
@@ -1481,6 +1757,7 @@ class MixerController(
                     freedDeckId = freedDeckId,
                     playingTrackId = playingState?.nowPlayingTrackId,
                     playingBpm = playingState?.bpm,
+                    playingEffectiveBpm = playingEffectiveBpm,
                     autoplay = false,
                     onEvent = { event ->
                         when (event) {
@@ -1490,15 +1767,32 @@ class MixerController(
                     forceTrackId = forceTrackId,
                 )
             } catch (e: CancellationException) {
+                // Diagnosis fix 2026-09-15 (dead-stop): a cycle job cancelled AFTER launch used to
+                // die fully silently — nobody downstream logs it, so a lost successor (rapid
+                // superseding user actions) was indistinguishable from a healthy supersede. Log it
+                // before rethrowing; a superseder is normal, but a stranded loop must leave a trace.
+                logObs("MIX CYCLE: cycle cancelled after launch${e.message?.let { " — $it" }.orEmpty()}")
                 throw e
             } catch (e: Exception) {
+                // diagnosis fix 2026-09-15 (post-fix live run, 3rd-cycle silent stall): a cycle
+                // that dies in the pick/commit pipeline used to vanish here — swallowed into a
+                // bare DeckMessage with NO retry and NO log, dead-ending the loop into dead air
+                // (the player ran to its true end while the freed deck idled). Log the throw and
+                // run the same bounded retry the Refused outcome uses; only a streak of failures
+                // disengages.
+                logObs("MIX CYCLE: cycle failed in the pick/commit pipeline — ${e::class.simpleName}: ${e.message}")
                 store.dispatch(Command.DeckMessage(freedDeckId, Command.MIX_CYCLE_FAILED_MESSAGE))
-                null
-            } ?: return@launch
+                scheduleCycleRetry(activeFilter, playingDeckId, freedDeckId)
+                return@launch
+            }
             when (outcome) {
-                is MixCycleOutcome.Committed -> armCommittedTransition(outcome, playingDeckId, freedDeckId)
+                is MixCycleOutcome.Committed -> {
+                    mixCycleFailedAttempts = 0
+                    armCommittedTransition(outcome, playingDeckId, freedDeckId)
+                }
 
                 is MixCycleOutcome.Exhausted -> {
+                    mixCycleFailedAttempts = 0
                     store.dispatch(Command.DeckMessage(freedDeckId, Command.POOL_EXHAUSTED_MESSAGE))
                     // Story 3.5 review patch 2026-08-27: exhaustion is a terminal condition for
                     // the auto-DJ loop — nothing more can be committed, so the engaged flag must
@@ -1508,8 +1802,62 @@ class MixerController(
                     store.dispatch(Command.AutoDjEngagedChanged(false))
                 }
 
-                is MixCycleOutcome.Refused -> store.dispatch(Command.DeckMessage(freedDeckId, Command.MIX_CYCLE_REFUSED_MESSAGE))
+                is MixCycleOutcome.Refused -> {
+                    // Diagnosis fix 2026-09-15: a refusal (e.g. the freed deck was not actually
+                    // STOPPED yet at the instant the continuation ran) must NOT end the loop.
+                    // Surface the hold message and re-pick after a bounded delay — FR-4.1's "no
+                    // dead air" owns the recovery pace.
+                    store.dispatch(Command.DeckMessage(freedDeckId, Command.MIX_CYCLE_REFUSED_MESSAGE))
+                    scheduleCycleRetry(activeFilter, playingDeckId, freedDeckId)
+                }
             }
+        }
+        mixCycleJob = job
+        // Liveness truth (diagnosis fix 2026-09-15): on NORMAL completion/failure the job ref
+        // must go away too, not just on interrupt — otherwise the interrupt log's
+        // `hadArmedJob = mixCycleJob != null` reports a stale, already-finished job and every
+        // post-cycle interrupt over-reports. Identity-checked so a superseding cycle's own
+        // completion can never null the successor's reference.
+        job.invokeOnCompletion { if (mixCycleJob === job) mixCycleJob = null }
+    }
+
+    /**
+     * Diagnosis fix 2026-09-15 (post-fix live run, 3rd-cycle silent stall): bounded retry for a
+     * mix cycle that refused or threw before committing. Without this, a single such cycle dead-
+     * ended the auto-DJ loop forever — nothing re-armed, the playing deck ran to its true end,
+     * and the set sat in dead air until user intervention. This schedules ONE more [requestMixCycle]
+     * after [MIX_CYCLE_RETRY_DELAY_MS] on the same playing/freed decks (force-track is one-shot and
+     * deliberately NOT reused), guarded by the live auto-DJ state so a user stop or a superseding
+     * completion/interrupt along the way wins (AD-4). After [MIX_CYCLE_RETRY_MAX_ATTEMPTS]
+     * consecutive failures the loop disengages with a log rather than retrying forever (the pool-
+     * exhausted surface then applies semantics anyway — nothing is committing).
+     */
+    private fun scheduleCycleRetry(activeFilter: LibraryFilter, playingDeckId: DeckId, freedDeckId: DeckId) {
+        if (!store.state.value.autoDjEngaged) return
+        val attempt = mixCycleFailedAttempts + 1
+        if (attempt > MIX_CYCLE_RETRY_MAX_ATTEMPTS) {
+            logObs(
+                "MIX CYCLE: $MIX_CYCLE_RETRY_MAX_ATTEMPTS consecutive failed mix cycles — disengaging auto-DJ (no more retries)",
+            )
+            store.dispatch(Command.AutoDjEngagedChanged(false))
+            return
+        }
+        mixCycleFailedAttempts = attempt
+        logObs("MIX CYCLE: mix cycle failed (attempt $attempt/$MIX_CYCLE_RETRY_MAX_ATTEMPTS) — re-picking in ${MIX_CYCLE_RETRY_DELAY_MS}ms")
+        pendingMixCycleRetryJob?.cancel()
+        pendingMixCycleRetryJob = scope.launch {
+            delay(MIX_CYCLE_RETRY_DELAY_MS)
+            // Clear BEFORE asking for a cycle: requestMixCycle calls interruptArmedTransition,
+            // which would otherwise cancel this very coroutine (self-cancellation) — same pattern
+            // as the grace-pick runner.
+            pendingMixCycleRetryJob = null
+            if (!store.state.value.autoDjEngaged) return@launch
+            if (lastArmedCommit != null) return@launch
+            requestMixCycle(
+                activeFilter = activeFilter,
+                playingDeckId = playingDeckId,
+                freedDeckId = freedDeckId,
+            )
         }
     }
 
@@ -1525,7 +1873,20 @@ class MixerController(
         outcome: MixCycleOutcome.Committed,
         playingDeckId: DeckId,
         freedDeckId: DeckId,
+        /** Tempo-change re-anchor (this session's fix): when `false` — the re-anchor ran while the
+         *  user currently holds the freed deck's tempo slider (its automation flag already
+         *  dropped) — the automatic tempo lock is NOT re-dispatched: the user's manual value stands
+         *  and the plan/envelopes recompute around it (AD-4 user-wins). `true` on the first arm and
+         *  on re-anchors where automation still owns the freed deck's tempo. */
+        relockTempo: Boolean = true,
     ) {
+        // Tempo-change re-anchor: remember the exact committed outcome so
+        // [reAnchorOrInterruptArmedTransition] can re-run THIS candidate in place instead of
+        // discarding it. Cleared on interrupt/completion/degrade (its null-ness tells the
+        // re-anchor guard "nothing armed").
+        lastArmedCommit = outcome
+        // Story 3.11: a fresh arm always starts pre-boundary (silent, still supersedable).
+        armedTransitionBoundaryCrossed = false
         cancelEqResumeJobs(freedDeckId)
         cancelTempoResumeJobs(freedDeckId)
         cancelPhaseResumeJobs(freedDeckId)
@@ -1555,7 +1916,7 @@ class MixerController(
         val playingDeckTempo = store.state.value.decks[playingDeckId]?.tempo ?: 1f
         val lockedTempo = outcome.plan.playingBpm?.takeIf { it > 0f && outcome.plan.chosenBpm != null && outcome.plan.chosenBpm > 0f }
             ?.let { playingBpm -> playingBpm * playingDeckTempo / outcome.plan.chosenBpm!! }
-        if (lockedTempo != null) {
+        if (lockedTempo != null && relockTempo) {
             store.dispatch(Command.DeckTempoChanged(freedDeckId, lockedTempo, isUserInitiated = false))
         }
         publishScheduleIfDue(freedDeckId)
@@ -1583,7 +1944,8 @@ class MixerController(
             if (playingGrid == null) {
                 // Story 3.5 review patch 2026-08-27 (decision 1): the auto-DJ loop lives on
                 // through a degrade — play the candidate now, swap the roles, and re-arm the next
-                // cycle (see [degradeAndContinueLoop]). 
+                // cycle (see [degradeAndContinueLoop]).
+                lastArmedCommit = null
                 degradeAndContinueLoop(playingDeckId, freedDeckId, Command.MIX_CYCLE_NO_GRID_MESSAGE)
                 return
             }
@@ -1604,26 +1966,44 @@ class MixerController(
             // [Deck.load] lands, which is exactly the runway the planner must see (AD-2/AD-20).
             val totalFrames = livePlaying?.totalFrames?.takeIf { it > 0L } ?: 0L
             val tempo = syncedPlaying?.tempo ?: 1f
+            // Diagnosis fix 2026-09-15: never trust the decoder's header-reported totalFrames alone
+            // for the transition runway — it can overestimate (the live run's mix-3 planned Wide
+            // Awake's crossfade ~43 s past its genuine end). When this track's analysis row carries
+            // a VERIFIED decoded length (measured by the analysis lane's own full-stream decode
+            // through the same DecodePort the render path uses), that governs instead; single
+            // SQLDelight statement, safe on the control thread.
+            val verifiedSourceFrames = runCatching {
+                analysisRepository.loadAnalysis(outcome.plan.playingTrackId)?.decodedTotalFrames
+            }.getOrNull()
             val remainingAudibleFrames = if (tempo > 0f && totalFrames > 0L) {
-                (totalFrames / tempo).toLong() - audibleNow
+                TransitionPlanner.remainingAudibleFrames(
+                    verifiedSourceFrames = verifiedSourceFrames,
+                    metadataSourceFrames = totalFrames,
+                    tempo = tempo,
+                    audibleNow = audibleNow,
+                )
             } else {
                 0L
             }
+            val pattern = transitionPatternSelector()
             val transitionPlan = TransitionPlanner.planTransition(
                 playingGrid = playingGrid,
                 playingTempo = tempo,
                 playingAudibleNow = audibleNow,
                 playingRemainingAudibleFrames = remainingAudibleFrames,
                 mixWindowBars = store.state.value.mixWindowBars,
-                pattern = transitionPatternSelector(),
+                pattern = pattern,
             )
             if (transitionPlan == null) {
+                logObs("MIX CYCLE: no viable transition plan for pattern=${pattern.id} (${pattern.displayName}) — degrading to immediate play")
+                lastArmedCommit = null
                 degradeAndContinueLoop(playingDeckId, freedDeckId, Command.MIX_CYCLE_NO_EXIT_MESSAGE)
                 return
             }
             // Mix-patterns: the committed plan's ordered phases (the classic single-phase plan is
             // a one-element list — this block then degenerates to exactly the historical flow).
             val phases = transitionPlan.phases
+            logArmedTransition(pattern, transitionPlan, preRollFrames, playingDeckId, freedDeckId, outcome)
             armed = true
             coroutineContext.ensureActive() // cooperative checkpoints: an interrupted arm never half-commits ramps
             // Story 2.26 review patch: each envelope commit now records its TRUE ramp into
@@ -1665,6 +2045,11 @@ class MixerController(
             val startAt = if (preRollFrames > 0L) (transitionPlan.startBoundaryFrame - preRollFrames).coerceAtLeast(0L) else transitionPlan.startBoundaryFrame
             awaitAudibleBoundary(playingDeckId, startAt)
             coroutineContext.ensureActive()
+            logObs("MIX CYCLE: bar boundary crossed at ${frameLabel(startAt)} — releasing deck $freedDeckId (phase-roll $preRollFrames pre-roll)")
+            // Story 3.11: from here on this arm is genuinely mid-fade ("windowed") — a stray
+            // requestMixCycle call (only ever a racing loop-continuation; user paths already
+            // interrupted before reaching requestMixCycle) must no-op rather than supersede it.
+            armedTransitionBoundaryCrossed = true
             startHeldDeck(freedDeckId)
 
             // MIX-PATTERN PHASE LOOP: phase 1's envelopes are already armed above; each later
@@ -1679,6 +2064,7 @@ class MixerController(
             for ((index, phase) in phases.withIndex()) {
                 coroutineContext.ensureActive()
                 if (index > 0) {
+                    logObs("MIX CYCLE: entering phase $index at ${frameLabel(phase.startFrame)} — publishing swap envelopes")
                     publishEnvelopeChangeAndRecord(playingDeckId, phase.outgoing)
                     publishEnvelopeChangeAndRecord(freedDeckId, phase.incoming.shiftedBy(preRollFrames))
                     store.dispatch(Command.DeckGainEnvelopeChanged(playingDeckId, phase.outgoing))
@@ -1715,6 +2101,7 @@ class MixerController(
             // COMPLETION: once the last phase's outgoing ramp has fully faded, stop the outgoing
             // deck exactly like a user stop, then revoke both decks' envelopes.
             coroutineContext.ensureActive()
+            logObs("MIX CYCLE: transition complete at ${frameLabel(transitionPlan.phases.last().outgoing.endFrame)} — stopping deck $playingDeckId, revoking envelopes")
             loadJobs[playingDeckId]?.cancel()
             cancelEqResumeJobs(playingDeckId)
             cancelTempoResumeJobs(playingDeckId)
@@ -1724,6 +2111,11 @@ class MixerController(
             completeStopDeckCore(playingDeckId)
             revokeAllEnvelopes()
             armed = false
+            // Tempo-change re-anchor: the transition is over - nothing is armed anymore.
+            lastArmedCommit = null
+            // Story 3.11: nothing armed means nothing windowed either — the natural-continuation
+            // call to maybeContinueAutoDjLoop just below must see a clean slate.
+            armedTransitionBoundaryCrossed = false
 
             // Story 3.5 (FR-4.1, AD-2) + review patch 2026-08-27: auto-DJ loop — when engaged, immediately
             // begin the next mix cycle on the opposite deck. The outgoing deck (now stopped)
@@ -1739,8 +2131,76 @@ class MixerController(
         } finally {
             // Story 3.4 review fix: only revoke if this cycle is still the current one — a
             // superseded cycle's finally must not wipe the successor's freshly-armed envelopes.
-            if (armed && generation == armedGeneration) revokeAllEnvelopes()
+            if (armed && generation == armedGeneration) {
+                lastArmedCommit = null
+                armedTransitionBoundaryCrossed = false
+                revokeAllEnvelopes()
+            }
         }
+    }
+
+    /**
+     * Observation/instrumentation (transition log): emits the FULL armed-transition plan — the
+     * chosen mix pattern, the planned transition start point, and for every phase the planned
+     * start/end for each control surface (both decks' gain + per-band EQ ramps). Incoming ramps
+     * are shown in their PUBLISHED (pre-roll-shifted) form, exactly what the render side + gain
+     * fader see. Pure read/logging — no state change.
+     */
+    private fun logArmedTransition(
+        pattern: TransitionPattern,
+        transitionPlan: TransitionPlan,
+        preRollFrames: Long,
+        playingDeckId: DeckId,
+        freedDeckId: DeckId,
+        outcome: MixCycleOutcome.Committed,
+    ) {
+        val playing = store.state.value.decks[playingDeckId]
+        val playingTitle = playing?.nowPlayingTitle ?: "deck $playingDeckId"
+        val playingArtist = playing?.nowPlayingArtist
+        val windowEnd = transitionPlan.phases.last().outgoing.endFrame
+        val lockTempo = store.state.value.decks[freedDeckId]?.tempo ?: 1f
+        val b = StringBuilder()
+        b.append("MIX CYCLE: armed ").append(playingTitle)
+        if (playingArtist != null) b.append(" - ").append(playingArtist)
+        b.append(" (BPM ").append(outcome.plan.playingBpm?.let { formatValue(it) } ?: "?").append(", deck tempo ")
+            .append(formatValue(playing?.tempo ?: 1f)).append(")")
+        b.append(" -> ").append(outcome.track.title).append(" - ").append(outcome.track.artist)
+        b.append(" (BPM ").append(outcome.plan.chosenBpm?.let { formatValue(it) } ?: "?").append(", locked to ")
+            .append(formatValue(lockTempo)).append(")")
+        b.append("\n  pattern=").append(pattern.id).append(" (").append(pattern.displayName).append(")")
+        b.append("  mixWindow=").append(store.state.value.mixWindowBars).append(" bars")
+        b.append("  preRoll=").append(frameLabel(preRollFrames))
+        b.append("\n  transition start at ").append(frameLabel(transitionPlan.startBoundaryFrame))
+            .append(" on playing deck, window through ").append(frameLabel(windowEnd))
+        for ((index, phase) in transitionPlan.phases.withIndex()) {
+            b.append("\n  phase[").append(index).append("] start=").append(frameLabel(phase.startFrame))
+            b.append("\n    playing gain: ").append(gainBrief(phase.outgoing))
+            b.append("\n    incoming gain: ").append(gainBrief(phase.incoming.shiftedBy(preRollFrames)))
+            b.append("\n    playing EQ: ").append(eqBrief(phase.outgoingEq))
+            b.append("\n    incoming EQ: ").append(eqBrief(phase.incomingEq?.shiftedBy(preRollFrames)))
+        }
+        logObs(b.toString())
+    }
+
+    /** `frames` as "N frames (Ns)" at the fixed 48 kHz output anchor (AD-15). */
+    private fun frameLabel(frames: Long): String =
+        "$frames (${java.lang.String.format(java.util.Locale.US, "%.1f", frames / AUDIO_SAMPLE_RATE_HZ.toDouble())}s)"
+
+    /** Two-decimal value formatting for gain/EQ log columns. */
+    private fun formatValue(v: Float): String = java.lang.String.format(java.util.Locale.US, "%.2f", v)
+
+    /** One gain ramp's planned span: start value -> end value over its start/end frames. */
+    private fun gainBrief(ramp: GainRamp): String =
+        "${formatValue(ramp.startGain)} -> ${formatValue(ramp.endGain)} over ${frameLabel(ramp.startFrame)} .. ${frameLabel(ramp.endFrame)}"
+
+    /** One deck's per-band EQ automation for a phase; "none" when the pattern leaves EQ alone. */
+    private fun eqBrief(automation: DeckEqAutomation?): String {
+        if (automation == null) return "none"
+        val parts = mutableListOf<String>()
+        automation.bass?.let { parts += "bass ${formatValue(it.startValue)} -> ${formatValue(it.endValue)} over ${frameLabel(it.startFrame)} .. ${frameLabel(it.endFrame)}" }
+        automation.mid?.let { parts += "mid ${formatValue(it.startValue)} -> ${formatValue(it.endValue)} over ${frameLabel(it.startFrame)} .. ${frameLabel(it.endFrame)}" }
+        automation.treble?.let { parts += "treble ${formatValue(it.startValue)} -> ${formatValue(it.endValue)} over ${frameLabel(it.startFrame)} .. ${frameLabel(it.endFrame)}" }
+        return parts.joinToString("; ")
     }
 
     /**
@@ -1749,6 +2209,18 @@ class MixerController(
      * with an unchanged reading (frozen output clock) expire the wait and return anyway - the
      * caller then acts immediately, which beats hanging the transition forever. Cancellation
      * propagates through the pacing delay (structured-concurrency clean).
+     *
+     * Natural-end-of-stream arrival (diagnosis fix 2026-09-15): when [deckId] has genuinely run out
+     * of decoded audio ([Deck.isAtEndOfStream] - decoder null + STOPPED, the same edge the
+     * [sweepNaturalEndOfStream] tracker relies on) AND the audible tail has fully drained
+     * (`now == lastReading`, the same freeze condition), the scheduled target frame will NEVER be
+     * reached. Bail on the first such poll instead of accruing the stall budget: the transition
+     * completes at the deck's true end rather than sitting silent for `transitionMaxStalledPolls`
+     * polls with the ring empty. That is the diagnosed bug - on a tempo-locked deck near its real
+     * end of stream the decode ring drains to 0, the audible clock freezes below the planned end
+     * frame, and every chunk has underruns until the guard eventually fires long after dead air.
+     * Genuine mid-track stalls (clock frozen, playback healthy) keep the historical budget;
+     * [Deck.isAtEndOfStream] is false there.
      */
     private suspend fun awaitAudibleBoundary(deckId: DeckId, targetFrame: Long) {
         var lastReading = audioEnginePort.audiblePositionFrames(deckId)
@@ -1756,6 +2228,7 @@ class MixerController(
         while (audioEnginePort.audiblePositionFrames(deckId) < targetFrame) {
             delay(transitionPollIntervalMs)
             val now = audioEnginePort.audiblePositionFrames(deckId)
+            if (now == lastReading && decks[deckId]?.isAtEndOfStream == true) return
             stalledPolls = if (now == lastReading) stalledPolls + 1 else 0
             lastReading = now
             if (stalledPolls >= transitionMaxStalledPolls) return
@@ -1792,8 +2265,10 @@ class MixerController(
      * (`automationEngaged` drops to false) and this lane skips it; the resume timer may re-engage
      * it later exactly like any other automation hand-back. Same liveness guard as
      * [awaitAudibleBoundary] — frozen clock expires the lane, writing the phase's end value before
-     * returning so the deck is never left mid-curve. Runs as a child of the transition coroutine,
-     * so interruption cancels it with the cycle.
+     * returning so the deck is never left mid-curve; a frozen clock at natural end-of-stream
+     * (`now == lastReading && [Deck.isAtEndOfStream]`) also expires the lane immediately (same
+     * 2026-09-15 rule — the target frame will never arrive, so the phase's end value lands now).
+     * Runs as a child of the transition coroutine, so interruption cancels it with the cycle.
      */
     private suspend fun glideEqAutomation(
         deckId: DeckId,
@@ -1807,6 +2282,7 @@ class MixerController(
         while (lastAudible < toAudible) {
             delay(transitionPollIntervalMs)
             val audible = audioEnginePort.audiblePositionFrames(deckId)
+            if (audible == lastAudible && decks[deckId]?.isAtEndOfStream == true) break
             stalledPolls = if (audible == lastAudible) stalledPolls + 1 else 0
             lastAudible = audible
             if (stalledPolls >= transitionMaxStalledPolls) break
@@ -1886,12 +2362,48 @@ class MixerController(
         if (store.state.value.decks[otherDeckId]?.transportState != DeckTransportState.STOPPED) return
         if (loadJobs[otherDeckId]?.isActive == true) return
         store.dispatch(Command.AutoDjEngagedChanged(true))
+        // Diagnosis fix 2026-09-15: a fresh engagement must not inherit a stale failure streak
+        // from a pre-disengagement run — the retry budget counts only within one engagement.
+        mixCycleFailedAttempts = 0
         val activeFilter = runCatching { libraryConfigStore?.load()?.activeFilter }.getOrNull() ?: LibraryFilter()
-        requestMixCycle(
-            activeFilter = activeFilter,
-            playingDeckId = deckId,
-            freedDeckId = otherDeckId,
-        )
+        // This session's fix (user decision "only after manual action"): a fresh set started by a
+        // HUMAN tap waits [autoDjPickGraceMs] before its first auto pick, so the user can set the
+        // playing deck's tempo / confirm the first track without the cycle committing a second
+        // track out from under them. The wait counts from [lastManualSelectionNanos] (the tap); if
+        // the analysis lane took long enough that the grace already elapsed, the first pick stays
+        // immediate, exactly as before. Loop continuation ([maybeContinueAutoDjLoop]) and restore
+        // re-arm ([maybeReArmRestoredSet]) deliberately skip this — only a fresh human pick is
+        // grace-gated (FR-4.1: no dead air between auto-picks).
+        val remainingGraceMs = (autoDjPickGraceMs - (System.nanoTime() - lastManualSelectionNanos) / 1_000_000L)
+            .coerceAtLeast(0L)
+        if (remainingGraceMs <= 0L) {
+            requestMixCycle(
+                activeFilter = activeFilter,
+                playingDeckId = deckId,
+                freedDeckId = otherDeckId,
+            )
+            return
+        }
+        pendingGracePickJob?.cancel()
+        pendingGracePickJob = scope.launch {
+            delay(remainingGraceMs)
+            // Clear BEFORE asking for a cycle: requestMixCycle calls interruptArmedTransition,
+            // which would otherwise cancel this very coroutine (self-cancellation).
+            pendingGracePickJob = null
+            // Live re-checks — the user may have stopped/skipped/tapped again during the grace;
+            // any of those already cancelled this job via interruptArmedTransition anyway, but a
+            // manual resume/second tap that did not supersede the cycle should still let the
+            // pending pick re-evaluate before firing.
+            if (!store.state.value.autoDjEngaged) return@launch
+            if (store.state.value.decks[deckId]?.transportState != DeckTransportState.PLAYING) return@launch
+            if (store.state.value.decks[otherDeckId]?.transportState != DeckTransportState.STOPPED) return@launch
+            if (loadJobs[otherDeckId]?.isActive == true) return@launch
+            requestMixCycle(
+                activeFilter = activeFilter,
+                playingDeckId = deckId,
+                freedDeckId = otherDeckId,
+            )
+        }
     }
 
     /**
@@ -1902,12 +2414,22 @@ class MixerController(
      * requestMixCycle calls interruptArmedTransition() which cancels THIS caller) AND re-checks
      * the live state inside the launch, so a user stop or a superseding transition that landed
      * between the completer and the block running cannot resurrect a ghost cycle (AD-4).
+     *
+     * **Story 3.11 (generation-keyed continuation — the second half of the auto-mix-rearm fix):**
+     * snapshots [armedGeneration] at the moment the PRIOR transition completed (before this
+     * function's own launch is even scheduled), then re-checks it inside the launched coroutine.
+     * If [armedGeneration] has already moved on by the time this coroutine actually runs — a
+     * racing user command (a skip, a force-track) or a second completion/degrade hook landed in
+     * the gap and already claimed a fresh arm — this stale continuation drops out rather than
+     * calling [requestMixCycle] and potentially cancelling that newer, just-launched successor.
      */
     private fun maybeContinueAutoDjLoop(nextPlayingDeckId: DeckId, nextFreedDeckId: DeckId) {
         if (!store.state.value.autoDjEngaged) return
         val filter = lastMixCycleFilter
+        val generationAtCompletion = armedGeneration
         scope.launch {
             if (!store.state.value.autoDjEngaged) return@launch
+            if (armedGeneration != generationAtCompletion) return@launch
             if (store.state.value.decks[nextPlayingDeckId]?.transportState != DeckTransportState.PLAYING) return@launch
             requestMixCycle(
                 activeFilter = filter,
@@ -2004,10 +2526,144 @@ class MixerController(
      * converge even when cancellation lands between the two envelope publishes.
      */
     private fun interruptArmedTransition() {
+        val hadArmedJob = mixCycleJob != null
+        logObs(
+            "MIX CYCLE: interruptArmedTransition (generation ${armedGeneration + 1}) — cancelled armed job=$hadArmedJob, revoking envelopes",
+        )
         mixCycleJob?.cancel()
         mixCycleJob = null
         armedGeneration++ // story 3.4 review fix: orphaned finally blocks see stale generation
+        pendingGracePickJob?.cancel()
+        pendingGracePickJob = null
+        // Diagnosis fix 2026-09-15: a pending cycle retry must die with the interrupt too — a
+        // user action or superseding cycle wins; the retry's own live-state re-check would drop
+        // it anyway, but cancelling here keeps a stale retry from double-arming a successor.
+        pendingMixCycleRetryJob?.cancel()
+        pendingMixCycleRetryJob = null
+        // Tempo-change re-anchor: whatever was armed is gone — nothing left to re-anchor.
+        lastArmedCommit = null
+        // Story 3.11: nothing armed means nothing windowed either.
+        armedTransitionBoundaryCrossed = false
         revokeAllEnvelopes()
+        // Story 3.12 (Decision A / Implementation rule 1, architect Winston 2026-09-14): a HELD
+        // candidate has no boundary left to resume onto once its transition is interrupted — its
+        // schedule died with the cycle cancelled above. Promoting HELD to a real, reported state
+        // (rather than the pre-3.12 STOPPED+`primed`-flag shim) means it must be explicitly
+        // released here, or the projection would report that deck as HELD forever with no
+        // wake-up mechanism left to ever leave it (startHeldDeck is the only caller that ever
+        // resumes a HELD deck, and its coroutine is exactly what was just cancelled above).
+        // Released via the same [completeStopDeckCore] the natural end-of-transition path
+        // already uses — full teardown (decoder closed, decode-ahead thread joined,
+        // nowPlayingTrackId cleared) — launched on the controller scope so a synchronous caller
+        // ([onPlayPause]/[onStop]/[onResetDecks]) is never blocked by [Deck.stop]'s bounded
+        // thread join.
+        decks.keys.forEach { heldDeckId ->
+            if (decks[heldDeckId]?.transportState == DeckTransportState.HELD) {
+                scope.launch { completeStopDeckCore(heldDeckId) }
+            }
+        }
+    }
+
+    /**
+     * Tempo-change entry point (this session's fix, user decision "re-anchor in place"): replaces
+     * [interruptArmedTransition] on [onTempoChanged]. When a mix cycle is genuinely armed and its
+     * committed candidate still sits HELD on the freed deck (Story 3.12: a real
+     * [DeckTransportState.HELD], same track — no longer the pre-3.12 STOPPED+`primed`-flag
+     * shim), the in-flight arm is cancelled and re-run with the SAME outcome — recomputing the boundary, hold pre-roll,
+     * tempo lock, and envelopes at the new tempo. The chosen candidate is never discarded, and the
+     * envelopes are never revoked: revoking mid-window is exactly the audible-gain-jump +
+     * orphaned-loop bug the user reported at 180 BPM (a revoke restores identity gain while the
+     * fade was still scheduled, and nothing re-requests a cycle afterwards).
+     *
+     * The freed deck's tempo is re-locked only when automation still owns it ([relockTempo]); a
+     * user currently holding that deck's slider keeps their manual value and the arm recomputes
+     * around it. When there is nothing to re-anchor (no armed commit, or the candidate already
+     * left the held state — it started, or was swapped by a newer pick), falls back to the
+     * historical interrupt: stale envelopes never survive a tempo change (AD-4 user-wins).
+     */
+    private fun reAnchorOrInterruptArmedTransition() {
+        val committed = lastArmedCommit
+        if (committed == null) {
+            // Grace window (this session's fix): the first pick is still pending and nothing is
+            // armed — a tempo tweak must NOT cancel it, because the pending runner deliberately
+            // re-checks live state (including the fresh tempo the user is setting) when it fires.
+            // The manual interrupts that DO cancel a pending pick remain onTrackTap/onStop etc.
+            if (pendingGracePickJob != null) return
+            interruptArmedTransition()
+            return
+        }
+        val freedDeckId = committed.deckId
+        val freedState = store.state.value.decks[freedDeckId]
+        // The candidate must still be HELD on the freed deck - if it already started playing
+        // (boundary crossed) or was swapped for a newer pick, there is no armed transition left
+        // to re-anchor and the interrupt path applies. Story 3.12: the held candidate's real,
+        // reported transport state is DeckTransportState.HELD (no longer the pre-3.12
+        // STOPPED+`primed`-flag shim) - checking STOPPED here would always be false post-3.12,
+        // permanently defeating the in-place re-anchor and silently falling through to the
+        // interrupt path on every tempo change during an armed transition.
+        //
+        // Reads the LIVE Deck's own transportState (never store.state.value's mirror) - Deck.prime()
+        // sets it synchronously the instant MixCycleEngine.commit runs, while the MixerState
+        // projection only catches up on the next 200 ms DeckTransportSynced poll tick. A tempo
+        // change arriving within that window (a very real case - onTempoChanged has no reason to
+        // wait on the poller) would otherwise read the deck's stale pre-commit default and always
+        // fall through to interrupt, exactly the bug this comment now documents against
+        // regressing.
+if (decks[freedDeckId]?.transportState != DeckTransportState.HELD ||
+            freedState?.nowPlayingTrackId != committed.track.id
+        ) {
+            // Diagnosis fix 2026-09-15 (dead-stop): the committed candidate either already left the
+            // HELD state (its boundary was crossed and it is audibly mid-fade on the freed deck) or
+            // was swapped for a newer pick. A plain interrupt STRANDS the loop in the windowed case:
+            // the envelope revoke leaves both decks at identity gain, and nothing ever re-requests a
+            // cycle — the mixer keeps sounding but the set stops advancing until the user acts (the
+            // reported dead-stop). A swapped candidate was superseded by a successor that already
+            // owns the freed deck, so no advance applies.
+            val candidateWindowed = freedState?.nowPlayingTrackId == committed.track.id &&
+                decks[freedDeckId]?.transportState != DeckTransportState.HELD
+            interruptArmedTransition()
+            if (candidateWindowed && store.state.value.autoDjEngaged) {
+                // Advance like onSkip (AD-17: a mid-transition abort re-picks at the next bar
+                // boundary; FR-4.1: no dead air): the candidate deck is now the de-facto playing
+                // deck — stop the OLD fade-out deck and re-arm the next cycle onto it. The
+                // role-swapped continuation re-checks live engagement, armed generation, and the
+                // candidate deck still PLAYING before firing, so a racing user command still wins.
+                val oldPlayingDeckId = store.state.value.decks.entries
+                    .firstOrNull { it.value.transportState == DeckTransportState.PLAYING && it.key != freedDeckId }
+                    ?.key
+                if (oldPlayingDeckId != null) {
+                    if (store.state.value.decks[oldPlayingDeckId]?.transportState != DeckTransportState.STOPPED) {
+                        completeStopDeckCore(oldPlayingDeckId)
+                    }
+                    maybeContinueAutoDjLoop(
+                        nextPlayingDeckId = freedDeckId,
+                        nextFreedDeckId = oldPlayingDeckId,
+                    )
+                }
+            }
+            return
+        }
+        val playingDeckId = store.state.value.decks.entries
+            .firstOrNull { it.value.transportState == DeckTransportState.PLAYING }?.key
+        if (playingDeckId == null || playingDeckId == freedDeckId) {
+            interruptArmedTransition()
+            return
+        }
+        // In-place re-anchor: cancel the arm, bump the generation so the old coroutine's finally
+        // sees the mismatch and does NOT revoke (the re-arm republishes the envelopes within
+        // milliseconds, so there is no revoke-mid-window gain jump — revoking is the bug), then
+        // run the arm again with the same candidate. The armed envelopes are never revoked here.
+        mixCycleJob?.cancel()
+        mixCycleJob = null
+        armedGeneration++
+        val relockTempo = freedState.automationEngaged[ControlId.TEMPO] == true
+        logObs(
+            "MIX CYCLE: tempo change — re-anchoring armed transition in place (candidate '" +
+                "${committed.track.title}' kept, generation ${armedGeneration}, relockTempo=$relockTempo)",
+        )
+        mixCycleJob = scope.launch {
+            armCommittedTransition(committed, playingDeckId, freedDeckId, relockTempo = relockTempo)
+        }
     }
 
     /**
@@ -2048,6 +2704,21 @@ class MixerController(
          * immediately instead of hanging the transition.
          */
         const val DEFAULT_TRANSITION_MAX_STALLED_POLLS = 12
+
+        /** Diagnosis fix 2026-09-15: how long a failed/refused mix cycle waits before re-picking. */
+        const val MIX_CYCLE_RETRY_DELAY_MS = 2_000L
+
+        /** Diagnosis fix 2026-09-15: consecutive failed cycles tolerated before disengaging. */
+        const val MIX_CYCLE_RETRY_MAX_ATTEMPTS = 3
+
+        /**
+         * Diagnosis fix 2026-09-15 (scan→verify escalation): pacing for
+         * [TrackAnalysisResolver.verifyDecodedLength] during a [onScanLibrary] scan. The scan's own
+         * guard refuses to start while any deck is PLAYING, so the real-time-friendly 50 ms pacing
+         * of a live detection pass is unnecessary — 2 ms (~85 ms of audio per 4,096-frame chunk
+         * decodes per 2 ms) finishes a 3-minute track's length check in a handful of seconds.
+         */
+        const val SCAN_VERIFY_PACING_MS = 2L
 
         /**
          * Story 2.26: how far a static user HOLD ramp extends (48 kHz frames). ~1 hour of output

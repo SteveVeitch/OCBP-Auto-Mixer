@@ -190,6 +190,31 @@ object TransitionPlanner {
     }
 
     /**
+     * Diagnosis fix 2026-09-15: the truthful post-stretch runway for [planTransition] — the
+     * source-space total it derives from prefers the analysis lane's VERIFIED decoded length
+     * ([AnalysisResult.decodedTotalFrames], measured by a real full-stream decode through the same
+     * DecodePort the render path uses) over the decoder's header-reported [metadataSourceFrames],
+     * which can overestimate (a mis-estimating VBR/Xing duration planned the live run's mix-3
+     * crossfade ~43 s past the track's real end). Returns non-negative POST-STRETCH audible frames
+     * (`totalSourceFrames / tempo - audibleNow`), matching the space [planTransition] searches in;
+     * fail-closed to `0` for degenerate tempo/audibleNow or when neither total is positive (the
+     * caller then degrades its transition exactly as the pre-fix zero-runway case did).
+     */
+    fun remainingAudibleFrames(
+        verifiedSourceFrames: Long?,
+        metadataSourceFrames: Long,
+        tempo: Float,
+        audibleNow: Long,
+    ): Long {
+        if (tempo <= 0f || audibleNow < 0L) return 0L
+        val sourceFrames = verifiedSourceFrames?.takeIf { it > 0L }
+            ?: metadataSourceFrames.takeIf { it > 0L }
+            ?: return 0L
+        val remaining = (sourceFrames / tempo.toDouble()).toLong() - audibleNow
+        return remaining.coerceAtLeast(0L)
+    }
+
+    /**
      * Progress-bar mix-start preview (UX-DR12 extension): the frame — in the SAME SOURCE/decode-
      * ahead frame space as `DeckState.positionFrames`/`DeckState.totalFrames` — at which the
      * auto-mix engine would begin transitioning out of this track, given its beat grid, committed

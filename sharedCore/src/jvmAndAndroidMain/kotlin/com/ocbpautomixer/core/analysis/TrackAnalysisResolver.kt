@@ -56,7 +56,22 @@ class TrackAnalysisResolver(
      * range behavior pass a custom provider.
      */
     private val analysisRangeProvider: () -> AnalysisRange = { AnalysisRange.RANGE_80_180 },
+    /**
+     * Diagnosis fix 2026-09-15: the [Thread.sleep] pace between decode chunks (see class KDoc —
+     * never starve a concurrently *playing* deck's decoder during analysis). Injectable so the
+     * full-stream verification pass (which can span minutes of wall-clock at the real 50 ms pace
+     * for a long track) is testable at zero pacing — same narrow, defaulted pattern as
+     * [analysisRangeProvider]; prod call sites keep the default.
+     */
+    private val chunkPacingMs: Long = CHUNK_PACING_MS,
 ) {
+    /**
+     * Diagnosis fix 2026-09-15: [sampleForAnalysis]'s return shape — the monos-downmixed analysis
+     * samples plus the count of every frame the same decode session genuinely delivered to
+     * end-of-stream (the track's VERIFIED decoded length, [AnalysisResult.decodedTotalFrames]).
+     */
+    private data class AnalysisDecode(val samples: FloatArray, val sampleRate: Int, val decodedTotalFrames: Long)
+
     sealed interface Resolution {
         /** A result is already known — from the sidecar (fastest) or the tag (fast, AC-1). No detection ran. */
         data class Instant(val result: AnalysisResult) : Resolution
@@ -217,7 +232,7 @@ class TrackAnalysisResolver(
      */
     fun detectAndPersist(trackId: Long, source: AudioSource): Resolution {
         return try {
-            val (samples, sampleRate) = sampleForAnalysis(source) ?: return Resolution.Failed
+            val (samples, sampleRate, decodedTotalFrames) = sampleForAnalysis(source) ?: return Resolution.Failed
             if (samples.isEmpty()) return Resolution.Failed
             // Story 2.23 (AC-3/AC-4/AC-5): search genuinely within the selected band AND correct
             // the detector's raw output into it, both before anything is persisted, so the sidecar
@@ -244,16 +259,20 @@ class TrackAnalysisResolver(
                         // pre-correction detected value so a future range switch can recompute from
                         // here (see resolve()'s sidecar-hit branch).
                         rawBpm = bpm,
+                        // Diagnosis fix 2026-09-15: record the stream's VERIFIED decoded length on
+                        // every genuine detection pass — even a BPM-less/out-of-range result keeps
+                        // it (an unquantifiable tempo never invalidates a measured length).
+                        decodedTotalFrames = decodedTotalFrames,
                     )
                 } else {
                     // Story 2.23 code review (AC-8 decision resolution): even when no correction was
                     // needed THIS time, still record rawBpm — an in-range detection today can become
                     // out-of-range after a future range switch, and only a recorded ground truth lets
                     // that be recomputed correctly then.
-                    raw.copy(rawBpm = bpm)
+                    raw.copy(rawBpm = bpm, decodedTotalFrames = decodedTotalFrames)
                 }
             } else {
-                raw
+                raw.copy(decodedTotalFrames = decodedTotalFrames)
             }
             runCatching { analysisRepository.saveAnalysis(trackId, result) }
             val savedBpm = result.bpm
@@ -271,12 +290,79 @@ class TrackAnalysisResolver(
     }
 
     /**
-     * Decodes up to [TARGET_SECONDS] of audio (or the whole track, if shorter) through a fresh
-     * [com.ocbpautomixer.core.audio.TrackDecoder], downmixing to mono for [Analyzer]. Returns
-     * `null` if the source cannot be opened at all (mirrors `canLoad`'s false-positive risk that
-     * `Deck.load` already guards against — see Story 2.3's Dev Notes on `MediaCodec.configure`).
+     * Scan→verify escalation (post-fix live run, 2026-09-15): a decode-ONLY pass that counts the
+     * stream's genuine decoded length — every frame to end-of-stream — WITHOUT the 60 s sampling
+     * window and WITHOUT any BPM/key DSP. The planner's verified-length runway
+     * ([AnalysisResult.decodedTotalFrames]) is written by [detectAndPersist] only for tracks that
+     * genuinely needed detection; a library analyzed before that column existed (or any resolved
+     * row lacking the verified length) never re-detects on load, so this pass exists to converge
+     * those rows through [MixerController.onScanLibrary]'s explicit scan action.
+     *
+     * The caller supplies [pacingMs]. The scan passes a small value — a scan never runs while any
+     * deck is PLAYING ([MixerController.onScanLibrary]'s guard guarantees it), so the
+     * real-time-friendly pacing of [sampleForAnalysis] is unnecessary and the pass can finish in
+     * seconds per track instead of minutes. The default here mirrors [chunkPacingMs] so any future
+     * caller that does NOT hold that guarantee inherits the same safe paced behavior.
+     *
+     * Returns `null` (never throws) when the source cannot be decoded at all (mirrors
+     * [sampleForAnalysis]'s fail-closed contract), or zero frames (an empty/truncated stream —
+     * nothing is recorded, the row stays unverified and the next scan retries it).
      */
-    private fun sampleForAnalysis(source: AudioSource): Pair<FloatArray, Int>? {
+    fun verifyDecodedLength(source: AudioSource, pacingMs: Long = chunkPacingMs): Long? {
+        if (!decodePort.canDecode(source)) return null
+        val decoder = try {
+            decodePort.openDecoder(source)
+        } catch (e: Exception) {
+            return null
+        }
+        try {
+            val chunk = FloatArray(CHUNK_FRAMES * CHANNELS)
+            var decodedTotalFrames = 0L
+            // Diagnosis fix 2026-09-16: real VBR files can carry a corrupt/padded tail region that
+            // makes the underlying decoder THROW mid-stream (observed as a JLayer
+            // `LayerIIIDecoder` ArrayIndexOutOfBoundsException on real library files that decode
+            // perfectly for minutes then blow up on a garbage frame near the end). Before this fix
+            // the throw escaped `verifyDecodedLength`, the scan's runCatching swallowed it as
+            // `null`, and EVERY such track came back "unverified" — the length-verification pass
+            // silently did nothing for them. The verifiable ceiling is the last frame the stream
+            // genuinely decoded, so the pass now STOPS on a decode throw and records that ceiling
+            // (`takeIf { it > 0L }` below): upbeat, planner-safe — the planner never schedules a
+            // transition past audibly-decodable audio (the failing tail is exactly the overrun
+            // region this escalation exists to keep the planner out of). A throw on the very FIRST
+            // chunk (a genuinely undecodable file) still yields `null` = fail-closed. Playback is
+            // unaffected by the change: with the verified ceiling in place the planner mixes away
+            // before those tails are ever reached.
+            while (true) {
+                val framesDecoded = try {
+                    decoder.decodeNextChunk(chunk)
+                } catch (e: Exception) {
+                    break // verified up to the last good chunk
+                }
+                if (framesDecoded <= 0) break
+                decodedTotalFrames += framesDecoded
+                Thread.sleep(pacingMs)
+            }
+            return decodedTotalFrames.takeIf { it > 0L }
+        } finally {
+            decoder.close()
+        }
+    }
+
+    /**
+     * Decodes up to [TARGET_SECONDS] of audio (or the whole track, if shorter) through a fresh
+     * [com.ocbpautomixer.core.audio.TrackDecoder], downmixing to mono for [Analyzer], and then —
+     * Diagnosis fix 2026-09-15 — keeps decoding through the SAME open decoder to the stream's
+     * genuine end, counting every frame, so [AnalysisResult.decodedTotalFrames] can record the
+     * track's VERIFIED decoded length (the auto-mix planner's truthful runway; the decoder's
+     * header-reported `totalFrames` can overestimate on a mis-estimating VBR/Xing duration, which
+     * planned the live run's mix-3 crossfade ~43 s past the real end). Returns `null` if the source
+     * cannot be opened at all (mirrors `canLoad`'s false-positive risk that `Deck.load` already
+     * guards against — the Story 2.3 Dev Notes on `MediaCodec.configure` apply). The full-stream
+     * pass adds roughly `(trackLength − 60 s) × pacing` to the one-time analysis wall-clock (a
+     * 3-minute track ≈ 2 extra minutes in the background, never on the playing thread — a once per
+     * never-analyzed track cost, cached forever afterward).
+     */
+    private fun sampleForAnalysis(source: AudioSource): AnalysisDecode? {
         if (!decodePort.canDecode(source)) return null
         val decoder = try {
             decodePort.openDecoder(source)
@@ -292,9 +378,11 @@ class TrackAnalysisResolver(
             // already known (`targetFrames`), so no growable structure is needed.
             val monoFrames = FloatArray(targetFrames)
             var framesCollected = 0
+            var decodedTotalFrames = 0L
             while (framesCollected < targetFrames) {
                 val framesDecoded = decoder.decodeNextChunk(chunk)
                 if (framesDecoded <= 0) break // end of stream — analyze whatever was collected
+                decodedTotalFrames += framesDecoded
                 val mono = stereoToMono(chunk, framesDecoded)
                 val toCopy = minOf(mono.size, targetFrames - framesCollected)
                 mono.copyInto(monoFrames, destinationOffset = framesCollected, endIndex = toCopy)
@@ -302,9 +390,19 @@ class TrackAnalysisResolver(
                 // Paced, not back-to-back (see class KDoc): yields codec/CPU time between chunks
                 // so a concurrently *playing* deck's own decoder is never starved by this
                 // analysis-only decode session competing for the same limited platform resources.
-                Thread.sleep(CHUNK_PACING_MS)
+                Thread.sleep(chunkPacingMs)
             }
-            return monoFrames.copyOf(framesCollected) to OUTPUT_SAMPLE_RATE
+            // Diagnosis fix 2026-09-15: the sampling window is collected; now drain the SAME open
+            // decoder to genuine end-of-stream (this is the one place a real full-stream decode
+            // happens, reuse it instead of opening a second session) — pacing preserved throughout
+            // so a long verification pass never starves a concurrently playing deck.
+            var framesDecoded = decoder.decodeNextChunk(chunk)
+            while (framesDecoded > 0) {
+                decodedTotalFrames += framesDecoded
+                Thread.sleep(chunkPacingMs)
+                framesDecoded = decoder.decodeNextChunk(chunk)
+            }
+            return AnalysisDecode(monoFrames.copyOf(framesCollected), OUTPUT_SAMPLE_RATE, decodedTotalFrames)
         } finally {
             decoder.close()
         }

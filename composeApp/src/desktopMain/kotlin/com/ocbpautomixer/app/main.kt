@@ -54,7 +54,16 @@ internal fun windowSizeFor(viewState: MixerViewState): DpSize = when (viewState)
     MixerViewState.FOLDED -> FOLDED_WINDOW_SIZE
 }
 
-fun main() = application {
+// Diagnostic sink installed BEFORE the Compose runtime starts, so every stdout/stderr write from
+// any thread (the watcher's [DesktopAudioEngine] diag flood, [OCBP-MIX] logObs) lands in
+// build/logs/ocbp-diag.log as well as the console. `exitProcess`/crashes aside, the log is
+// flushed on each println; a hard kill may lose the last unflushed bytes.
+fun main() {
+    DiagLogSink.install()
+    application {
+        // Observation-log marker: proves on launch which build is running AND whether app stdout
+        // reaches the console (the transition logs emit on stdout via logObs, same channel).
+        println("[OCBP-MIX] OCBP Auto Mixer desktop starting (mix-patterns instrumentation build)")
     // Story 2.22 (AC-1/AC-2/AC-3/AC-6): window opens at the ocbp_fold AVD's unfolded inner-screen
     // proportions (852dp × 883dp, derived from hw.lcd 2076×2152 @ 390dpi); hoisted into a named
     // val so onViewStateChanged (below) can resize the window imperatively per view state.
@@ -153,6 +162,9 @@ fun main() = application {
                 // Story 3.5 Task 6, review patch 2026-08-27: the production default is `false`
                 // (test-injection seam); the composition root opts the real app in explicitly.
                 autoDjBootstrapEnabled = true,
+                // This session's fix (user decision "only after manual action"): 30 s of room for
+                // tempo-setting after a manual track pick before the auto-DJ's first pick lands.
+                autoDjPickGraceMs = 30_000L,
                 mixCycleEngine = mixCycleEngine,
                 sessionStore = sessionStore,
             )
@@ -195,5 +207,6 @@ fun main() = application {
                 }
             },
         )
+        }
     }
 }

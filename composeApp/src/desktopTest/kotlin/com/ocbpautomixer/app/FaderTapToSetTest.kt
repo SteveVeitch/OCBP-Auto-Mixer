@@ -20,10 +20,13 @@ import org.junit.Test
 
 /**
  * Story 2.21 (AC-9): gesture tests proving tap-to-set jumps to the tapped absolute position on
- * all three components — MasterVolumeFader and Crossfader directly, and the private `EqFader`
- * (plus TempoSlider) through the public [DeckColumn] surface — and that a drag past
- * touch-slop stays relative to the pre-drag value. TempoSlider's drag-only contract is
- * also asserted: a plain tap on its track must deliver NO value (AC-6/AC-9c).
+ * the Crossfader directly, and the private `EqFader` (plus TempoSlider) through the public
+ * [DeckColumn] surface — and that a drag past touch-slop stays relative to the pre-drag value.
+ * TempoSlider's drag-only contract is also asserted: a plain tap on its track must deliver NO
+ * value (AC-6/AC-9c). Story 2.29: `MasterVolumeFader`'s own tap-to-set/drag tests were removed
+ * here — the component itself was deleted, replaced by `MasterVolumeKnob` (see
+ * `MasterVolumeKnobTest.kt` for that control's own gesture coverage — a different contract
+ * entirely, double-tap-toggle + relative drag, not tap-to-set).
  *
  * Uses the Compose Desktop UI-test harness (`compose.desktop.uiTestJUnit4`) driving real pointer
  * events through `performTouchInput` against the Skiko renderer.
@@ -32,30 +35,6 @@ class FaderTapToSetTest {
 
     @get:Rule
     val rule = createComposeRule()
-
-    @Test
-    fun masterVolumeFader_tapUnderSlop_setsAbsolutePosition() {
-        val values = mutableListOf<Float>()
-        rule.setContent {
-            MasterVolumeFader(value = 0f, onValueChange = { values += it })
-        }
-        rule.onNodeWithContentDescription("Master volume, 0 percent")
-            .performTouchInput {
-                // Track is 120dp tall. Tap at 30dp down => value = 1 - (30/120) = 0.75.
-                down(Offset(center.x, 30f * density))
-                up()
-            }
-        rule.onNodeWithContentDescription("Master volume, 0 percent")
-            .performTouchInput {
-                // Tap at 90dp down => value = 1 - (90/120) = 0.25.
-                down(Offset(center.x, 90f * density))
-                up()
-            }
-        rule.waitForIdle()
-        assertEquals("Each tap must deliver a value exactly once", 2, values.size)
-        assertEquals("Tap-to-set jumps to the tapped absolute position", 0.75f, values[0], 0.02f)
-        assertEquals("Tap-to-set jumps to the tapped absolute position", 0.25f, values[1], 0.02f)
-    }
 
     @Test
     fun crossfader_tapUnderSlop_setsAbsolutePosition() {
@@ -81,39 +60,19 @@ class FaderTapToSetTest {
         assertEquals("Tap-to-set jumps to the tapped absolute position", 0.75f, values[1], 0.02f)
     }
 
-    @Test
-    fun masterVolumeFader_dragPastSlop_movesRelativeToPreDragValue() {
-        val values = mutableListOf<Float>()
-        rule.setContent {
-            MasterVolumeFader(value = 0.5f, onValueChange = { values += it })
-        }
-        var expected = -1f
-        rule.onNodeWithContentDescription("Master volume, 50 percent")
-            .performTouchInput {
-                // Start at value 0.5 (track 50% down = 60dp from top). Drag UP by 20dp then 10dp
-                // (total 30dp > 8dp slop) => value = 0.5 + 30/120 = 0.75.
-                val startY = 60f * density
-                expected = 0.5f + 30f / 120f
-                down(Offset(center.x, startY))
-                moveBy(Offset(0f, -20f * density))
-                moveBy(Offset(0f, -10f * density))
-                up()
-            }
-        rule.waitForIdle()
-        assertTrue("Drag past slop must deliver at least one value", values.isNotEmpty())
-        assertEquals("Drag moves relative to the pre-drag value, never snaps to touch-down point",
-            expected, values.last(), 0.05f)
-        // AC-2: none of the delivered drag values may equal the tap-down position (1 - 60/120),
-        // proving the drag is relative to the pre-drag value and never re-snaps to the touch point.
-        val touchDownPosition = 1f - 60f / 120f
-        assertTrue("Drag must never deliver the raw touch-down position",
-            values.none { kotlin.math.abs(it - touchDownPosition) < 0.001f })
-    }
-
     // EqFader is private inside DeckColumn.kt; its taps are exercised through the public
     // DeckColumn surface (all three bands share this single composable, AC-4).
+    //
+    // Story 2.28 (request 5, AC-3): tap-to-set is REMOVED for EqFader/GainFader (they share the
+    // same composable) — the three `_tapUnderSlop_setsAbsolutePosition` tests that used to live
+    // here (eqFader bass, eqFader treble, gainFader) are replaced below by double-tap-toggle
+    // coverage. MasterVolumeFader/Crossfader are separate composables, unaffected by this story —
+    // their own tap-to-set tests above are untouched.
+
+    // Story 2.28 (AC-3): a lone tap (no second tap follows) must deliver NO value at all — the
+    // old tap-to-set gesture no longer exists.
     @Test
-    fun eqFader_tapUnderSlop_setsAbsolutePosition() {
+    fun eqFader_singleTap_deliversNoValue() {
         val values = mutableListOf<Float>()
         rule.setContent {
             Box(Modifier.width(300.dp).height(720.dp)) {
@@ -132,32 +91,56 @@ class FaderTapToSetTest {
                 )
             }
         }
-        var expected = -1f
         rule.onNodeWithContentDescription("Deck 1 bass EQ, 50 percent")
             .performTouchInput {
-                // Track is 120dp tall. Tap at 90dp down from the top => value = 1 - (90/120).
-                val tapY = 90f * density
-                expected = 1f - tapY / (120f * density)
-                down(Offset(center.x, tapY))
+                down(Offset(center.x, 90f * density))
                 up()
             }
         rule.waitForIdle()
-        assertEquals("EQ tap must deliver a value exactly once", 1, values.size)
-        assertEquals("EQ tap-to-set jumps to the tapped absolute position", expected, values[0], 0.02f)
+        assertTrue("A single tap must never deliver a value (tap-to-set is removed)", values.isEmpty())
     }
 
-    // Story 2.21 second-pass review (patch): EqFaderRow's three bands (bass/mid/treble) are each
-    // independently wired at their own call site (own value/automationEngaged/onValueChange/
-    // contentDescriptionLabel) even though they share this one EqFader composable - testing bass
-    // alone would miss a copy-paste slip at another band's call site. Covers treble too.
+    // Story 2.28 (AC-3): double-tap toggles 0.0f<->0.5f and any other value -> 0.0f.
     @Test
-    fun eqFader_treble_tapUnderSlop_setsAbsolutePosition() {
+    fun eqFader_doubleTap_atFlat_toggles_to_fullCut() {
         val values = mutableListOf<Float>()
         rule.setContent {
             Box(Modifier.width(300.dp).height(720.dp)) {
                 DeckColumn(
                     deckId = DeckId.DECK_1,
-                    state = DeckState(id = DeckId.DECK_1, eq = EqState(treble = 0.5f)),
+                    state = DeckState(id = DeckId.DECK_1, eq = EqState(bass = 0.5f)),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { band, v -> if (band == EqBand.BASS) values.add(v) },
+                    onGainChanged = {},
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Deck 1 bass EQ, 50 percent")
+            .performTouchInput {
+                down(Offset(center.x, 60f * density))
+                up()
+                down(Offset(center.x, 60f * density))
+                up()
+            }
+        rule.waitForIdle()
+        assertEquals("A double-tap must deliver exactly one toggled value", 1, values.size)
+        assertEquals("Flat (0.5f) double-tapped must toggle to full cut (0.0f)", 0.0f, values[0])
+    }
+
+    @Test
+    fun eqFader_doubleTap_atFullCut_toggles_to_flat() {
+        val values = mutableListOf<Float>()
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = DeckState(id = DeckId.DECK_1, eq = EqState(treble = 0.0f)),
                     isLive = true,
                     onLoad = {},
                     onEqChanged = { band, v -> if (band == EqBand.TREBLE) values.add(v) },
@@ -170,19 +153,122 @@ class FaderTapToSetTest {
                 )
             }
         }
-        var expected = -1f
-        rule.onNodeWithContentDescription("Deck 1 treble EQ, 50 percent")
+        rule.onNodeWithContentDescription("Deck 1 treble EQ, 0 percent")
             .performTouchInput {
-                // Track is 120dp tall. Tap at 30dp down from the top => value = 1 - (30/120).
-                val tapY = 30f * density
-                expected = 1f - tapY / (120f * density)
-                down(Offset(center.x, tapY))
+                down(Offset(center.x, 30f * density))
+                up()
+                down(Offset(center.x, 30f * density))
                 up()
             }
         rule.waitForIdle()
-        assertEquals("Treble EQ tap must deliver a value exactly once", 1, values.size)
-        assertEquals("Treble EQ tap-to-set jumps to the tapped absolute position", expected, values[0], 0.02f)
+        assertEquals("A double-tap must deliver exactly one toggled value", 1, values.size)
+        assertEquals("Full cut (0.0f) double-tapped must toggle to flat (0.5f)", 0.5f, values[0])
     }
+
+    @Test
+    fun eqFader_doubleTap_atAnyOtherValue_snapsToFullCut() {
+        val values = mutableListOf<Float>()
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = DeckState(id = DeckId.DECK_1, eq = EqState(mid = 0.8f)),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { band, v -> if (band == EqBand.MID) values.add(v) },
+                    onGainChanged = {},
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Deck 1 mid EQ, 80 percent")
+            .performTouchInput {
+                down(Offset(center.x, 24f * density))
+                up()
+                down(Offset(center.x, 24f * density))
+                up()
+            }
+        rule.waitForIdle()
+        assertEquals("A double-tap must deliver exactly one toggled value", 1, values.size)
+        assertEquals("Any non-flat, non-zero value double-tapped must snap to full cut (0.0f)", 0.0f, values[0])
+    }
+
+    // Story 2.28 (AC-3): two taps beyond the double-tap timeout window are two independent
+    // ignored single taps, never a toggle.
+    @Test
+    fun eqFader_twoTapsBeyondTimeout_deliverNoValue() {
+        val values = mutableListOf<Float>()
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = DeckState(id = DeckId.DECK_1, eq = EqState(bass = 0.5f)),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { band, v -> if (band == EqBand.BASS) values.add(v) },
+                    onGainChanged = {},
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Deck 1 bass EQ, 50 percent")
+            .performTouchInput {
+                down(Offset(center.x, 60f * density))
+                up()
+                advanceEventTime(400)
+                down(Offset(center.x, 60f * density))
+                up()
+            }
+        rule.waitForIdle()
+        assertTrue(
+            "Two taps beyond the double-tap timeout must never toggle (each is an independent ignored single tap)",
+            values.isEmpty(),
+        )
+    }
+
+    // Story 2.28: the gain fader is an EqFader-shell (same double-tap toggle contract as the EQ
+    // bands, request 5's own scope covers it since it reuses the identical composable).
+    @Test
+    fun gainFader_doubleTap_atFlat_toggles_to_fullCut() {
+        val values = mutableListOf<Float>()
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = DeckState(id = DeckId.DECK_1, gain = 0.5f),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { _, _ -> },
+                    onGainChanged = { values.add(it) },
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Deck 1 gain, 50 percent")
+            .performTouchInput {
+                down(Offset(center.x, 60f * density))
+                up()
+                down(Offset(center.x, 60f * density))
+                up()
+            }
+        rule.waitForIdle()
+        assertEquals("A double-tap must deliver exactly one toggled value", 1, values.size)
+        assertEquals("Flat (0.5f) double-tapped must toggle to full cut (0.0f)", 0.0f, values[0])
+    }
+
+
 
     // AC-9c: TempoSlider keeps its drag-only (no tap-to-jump) contract — a plain tap on its track
     // must deliver no tempo value at all.
@@ -281,43 +367,10 @@ class FaderTapToSetTest {
             values.none { kotlin.math.abs(it - touchDownPosition) < 0.001f })
     }
 
-    // Story 2.26 review patch: the gain fader is an EqFader-shell (same dual-gesture contract as
-    // the EQ bands) — tap-to-set and relative-drag are asserted explicitly so the gesture
-    // contract is covered, not just assumed by construction (blind-hunter finding).
-    @Test
-    fun gainFader_tapUnderSlop_setsAbsolutePosition() {
-        val values = mutableListOf<Float>()
-        rule.setContent {
-            Box(Modifier.width(300.dp).height(720.dp)) {
-                DeckColumn(
-                    deckId = DeckId.DECK_1,
-                    state = DeckState(id = DeckId.DECK_1, gain = 0.5f),
-                    isLive = true,
-                    onLoad = {},
-                    onEqChanged = { _, _ -> },
-                    onGainChanged = { values.add(it) },
-                    onTempoChanged = {},
-                    onSpeedBump = {},
-                    onJogNudge = {},
-                    onSeekRequested = {},
-                    mixWindowBars = 16,
-                )
-            }
-        }
-        var expected = -1f
-        rule.onNodeWithContentDescription("Deck 1 gain, 50 percent")
-            .performTouchInput {
-                // Gain fader shell uses the same 120dp-tall track. Tap at 90dp down from the top
-                // => value = 1 - (90/120) = 0.25.
-                val tapY = 90f * density
-                expected = 1f - tapY / (120f * density)
-                down(Offset(center.x, tapY))
-                up()
-            }
-        rule.waitForIdle()
-        assertEquals("Gain tap must deliver a value exactly once", 1, values.size)
-        assertEquals("Gain tap-to-set jumps to the tapped absolute position", expected, values[0], 0.02f)
-    }
+    // Story 2.28 (request 5, AC-3): the gain fader's own tap-to-set test used to live here
+    // (Story 2.26 review patch) — removed together with EqFader's, replaced by
+    // `gainFader_doubleTap_atFlat_toggles_to_fullCut` above (tap-to-set no longer exists for
+    // either). The gain fader's drag contract below is UNCHANGED by this story.
 
     @Test
     fun gainFader_dragPastSlop_movesRelativeToPreDragValue() {
@@ -357,5 +410,79 @@ class FaderTapToSetTest {
         val touchDownPosition = 1f - 100f / 120f
         assertTrue("Gain drag must never deliver the raw touch-down position",
             values.none { kotlin.math.abs(it - touchDownPosition) < 0.001f })
+    }
+
+    // Story 2.29: MasterVolumeKnob's own gesture contract — horizontal-relative drag (never
+    // tap-to-set) + double-tap-toggle (Story 2.28's EqFader contract, not the older fader's).
+
+    @Test
+    fun masterVolumeKnob_dragRight_increasesRelativeToPreDragValue() {
+        val values = mutableListOf<Float>()
+        rule.setContent {
+            MasterVolumeKnob(value = 0.5f, onValueChange = { values += it })
+        }
+        rule.onNodeWithContentDescription("Master volume, 5.0")
+            .performTouchInput {
+                // Drag range is 160dp. Drag RIGHT by 20dp then 10dp (past the 8dp slop) =>
+                // value = 0.5 + 30/160 = 0.6875.
+                down(center)
+                moveBy(Offset(20f * density, 0f))
+                moveBy(Offset(10f * density, 0f))
+                up()
+            }
+        rule.waitForIdle()
+        assertTrue("Drag past slop must deliver at least one value", values.isNotEmpty())
+        assertEquals("Drag moves relative to the pre-drag value", 0.5f + 30f / 160f, values.last(), 0.02f)
+    }
+
+    @Test
+    fun masterVolumeKnob_verticalDrag_doesNothing() {
+        val values = mutableListOf<Float>()
+        rule.setContent {
+            MasterVolumeKnob(value = 0.5f, onValueChange = { values += it })
+        }
+        rule.onNodeWithContentDescription("Master volume, 5.0")
+            .performTouchInput {
+                // AC-3: a vertical drag must do nothing — horizontal-drag semantics only.
+                down(center)
+                moveBy(Offset(0f, 40f * density))
+                moveBy(Offset(0f, 20f * density))
+                up()
+            }
+        rule.waitForIdle()
+        assertTrue("A purely vertical drag must never deliver a value", values.isEmpty())
+    }
+
+    @Test
+    fun masterVolumeKnob_doubleTap_togglesToZeroThenBackToLastNonZero() {
+        val values = mutableListOf<Float>()
+        rule.setContent {
+            MasterVolumeKnob(value = 0.8f, onValueChange = { values += it })
+        }
+        rule.onNodeWithContentDescription("Master volume, 8.0")
+            .performTouchInput {
+                down(center)
+                up()
+                down(center)
+                up()
+            }
+        rule.waitForIdle()
+        assertEquals("A double-tap must deliver exactly one toggled value", 1, values.size)
+        assertEquals("A non-zero value double-tapped must toggle to 0.0f", 0.0f, values[0])
+    }
+
+    @Test
+    fun masterVolumeKnob_singleTap_deliversNoValue() {
+        val values = mutableListOf<Float>()
+        rule.setContent {
+            MasterVolumeKnob(value = 0.5f, onValueChange = { values += it })
+        }
+        rule.onNodeWithContentDescription("Master volume, 5.0")
+            .performTouchInput {
+                down(center)
+                up()
+            }
+        rule.waitForIdle()
+        assertTrue("A single tap must never deliver a value (no tap-to-set contract)", values.isEmpty())
     }
 }

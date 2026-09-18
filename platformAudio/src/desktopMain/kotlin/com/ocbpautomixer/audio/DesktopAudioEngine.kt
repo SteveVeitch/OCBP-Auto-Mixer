@@ -983,6 +983,11 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         val diagEnabled = System.getenv("OCBP_DESKTOP_DIAG")?.let {
             it.equals("1", ignoreCase = true) || it.equals("true", ignoreCase = true)
         } ?: false
+        // Per-tick diagnostic deltas (watcher-thread-owned - never touched by the writer).
+        var lastTickNanos = System.nanoTime()
+        val lastAudDeviation = HashMap<DeckId, Long>()
+        val lastGrownDeviation = HashMap<DeckId, Int>()
+        val lastPostDeviation = HashMap<DeckId, Int>()
         while (running.get()) {
             val current = underrunCounter.get()
             if (current != lastLogged) {
@@ -993,17 +998,37 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
                 line?.let { l ->
                     val chunks = writerChunks
                     if (chunks > 0) {
-                        val d1 = deckSources[DeckId.DECK_1]
-                        val d2 = deckSources[DeckId.DECK_2]
-                        println(
-                            "[DesktopAudioEngine] writer diag: avgMs=${"%.2f".format(writerSumNanos / chunks / 1_000_000.0)} " +
-                                "maxMs=${"%.2f".format(writerMaxNanos / 1_000_000.0)} avail=${l.available()} " +
-                                "deckUr=$deckUnderruns lineUr=$lineUnderruns d1Ur=$deckUr1 d2Ur=$deckUr2 " +
-                                "d1grown=${d1?.decodeRingBuffer?.availableToRead()} d1post=${d1?.postStretchRing?.availableToRead()} d1using=${d1?.usingDecodedTrackSource} d1eng=${d1?.stretchProducerEngaged} " +
-                                "d1starve=${d1?.stretchProducerDecodeStarvation} " +
-                                "d2grown=${d2?.decodeRingBuffer?.availableToRead()} d2post=${d2?.postStretchRing?.availableToRead()} d2using=${d2?.usingDecodedTrackSource} d2eng=${d2?.stretchProducerEngaged} " +
-                                "d2starve=${d2?.stretchProducerDecodeStarvation}",
-                        )
+                        val nowNanos = System.nanoTime()
+                        val wallSec = (nowNanos - lastTickNanos) / 1_000_000_000.0
+                        lastTickNanos = nowNanos
+                        val sb = StringBuilder(256)
+                        sb.append("d1Ur=$deckUr1 d2Ur=$deckUr2 ")
+                        sb.append("wallMs=").append("%.0f".format(wallSec * 1_000.0))
+                        for (deckId in DeckId.entries) {
+                            val s = deckSources[deckId] ?: continue
+                            val aud = s.audibleFramesConsumed.get()
+                            val audDelta = aud - (lastAudDeviation[deckId] ?: aud)
+                            lastAudDeviation[deckId] = aud
+                            val grown = s.decodeRingBuffer.availableToRead()
+                            val grownDelta = grown - (lastGrownDeviation[deckId] ?: grown)
+                            lastGrownDeviation[deckId] = grown
+                            val post = s.postStretchRing.availableToRead()
+                            val postDelta = post - (lastPostDeviation[deckId] ?: post)
+                            lastPostDeviation[deckId] = post
+                            // The decisive probe: audible advanced per wall-clock second (lockstep
+                            // rate = 48000/s at tempo 1.0; < would mean lag/stall, > a catch-up burst).
+                            val audDeltaPerSec = if (wallSec > 0.0) audDelta / wallSec else 0.0
+                            val rateVsLockstep = if (wallSec > 0.0) audDeltaPerSec / SAMPLE_RATE else 0.0
+                            sb.append("| $deckId aud=+$audDelta[")
+                                .append("%.2f".format(rateVsLockstep))
+                                .append("x] grow=").append(grown)
+                                .append("(").append(if (grownDelta >= 0) "+" else "").append(grownDelta)
+                                .append(") post=").append(post)
+                                .append("(").append(if (postDelta >= 0) "+" else "").append(postDelta)
+                                .append(") using=${s.usingDecodedTrackSource} paused=${s.decodedSourcePaused}")
+                                .append(" eng=${s.stretchProducerEngaged} starve=${s.stretchProducerDecodeStarvation} ")
+                        }
+                        println("[DesktopAudioEngine] writer diag: $sb")
                     }
                 }
             }

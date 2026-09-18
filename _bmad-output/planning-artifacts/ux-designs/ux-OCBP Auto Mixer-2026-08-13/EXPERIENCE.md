@@ -80,6 +80,7 @@ Behavioral. Visual specs live in `DESIGN.md.components`.
 | Pool exhausted / no good match | Mixer | Engine widens tolerance stepwise and picks the least-bad candidate; the current track is never the fallback (AD-7). |
 | Underrun silence | Mixer | Silence emitted while the clock keeps advancing; no replan, no hold (AD-13). |
 | Paused = stop | Mixer + AA | Stop is pause — always resumable. |
+| Held at boundary | Mixer + AA | Deck warmed and paused until the next bar of the playing pattern; shows Play to resume (AD-20). |
 | Mid-transition skip | Mixer + AA | Aborts the current envelope; picker re-picks at the next bar boundary (AD-17). |
 | New set | AA (secondary) | Clears to a fresh set; primary path remains resume. |
 

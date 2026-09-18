@@ -328,4 +328,75 @@ class TransitionPlannerTest {
         assertEquals(56000L, plan.phases.last().outgoing.endFrame)
         assertEquals(0f, plan.phases.last().outgoing.endGain)
     }
+
+    // --- Diagnosis fix 2026-09-15: remainingAudibleFrames (verified-length runway) ---
+
+    @Test
+    fun `remainingAudibleFrames prefers the verified decoded length over an inflated header total`() {
+        // The live run's failing shape: the decoder's header-reported totalFrames overestimates
+        // (a mis-estimating VBR/Xing duration) while the analysis lane later verified the genuine
+        // length. The verified value must govern — the mix must end inside the verified runway.
+        val remaining = TransitionPlanner.remainingAudibleFrames(
+            verifiedSourceFrames = 9_000_000L, // verified ≈ 187.5 s @ 48 kHz
+            metadataSourceFrames = 12_000_000L, // inflating header ≈ 250 s
+            tempo = 1f,
+            audibleNow = 250_000L,
+        )
+        assertEquals((9_000_000L - 250_000L), remaining)
+    }
+
+    @Test
+    fun `remainingAudibleFrames falls back to the metadata total when nothing is verified`() {
+        // Legacy rows (pre-fix DBs) and tag/sidecar fast-path saves carry no verified length — the
+        // planner must behave exactly as before (header total), never plan zero or fail closed.
+        val remaining = TransitionPlanner.remainingAudibleFrames(
+            verifiedSourceFrames = null,
+            metadataSourceFrames = 5_000_000L,
+            tempo = 1.25f,
+            audibleNow = 1_000_000L,
+        )
+        assertEquals((5_000_000L / 1.25).toLong() - 1_000_000L, remaining)
+        assertEquals(3_000_000L, remaining)
+    }
+
+    @Test
+    fun `remainingAudibleFrames post-stretches the verified total by the committed tempo`() {
+        // A candidate sitting on a BPM-locked deck runs at the committed tempo > 1; the audible
+        // runway is the source total divided by that stretch (integer-division semantics, exact
+        // values chosen so the quotient is integral and tempo is exactly representable in Float)
+        // — the mix window must never be sized against the longer source-space duration.
+        assertEquals(
+            4_000_000L,
+            TransitionPlanner.remainingAudibleFrames(
+                verifiedSourceFrames = 8_000_000L,
+                metadataSourceFrames = 8_000_000L,
+                tempo = 2f,
+                audibleNow = 0L,
+            ),
+        )
+    }
+
+    @Test
+    fun `remainingAudibleFrames never returns a negative runway - already past the end clamps to zero`() {
+        assertEquals(
+            0L,
+            TransitionPlanner.remainingAudibleFrames(
+                verifiedSourceFrames = 1_000_000L,
+                metadataSourceFrames = 1_000_000L,
+                tempo = 1f,
+                audibleNow = 1_500_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `remainingAudibleFrames fails closed to zero on degenerate inputs`() {
+        assertEquals(0L, TransitionPlanner.remainingAudibleFrames(null, 0L, 1f, 0L), "no source total at all")
+        assertEquals(
+            5_000_000L, TransitionPlanner.remainingAudibleFrames(0L, 5_000_000L, 1f, 0L),
+            "an explicitly zero verified total is ignored in favor of the metadata total, never fail-closed",
+        )
+        assertEquals(0L, TransitionPlanner.remainingAudibleFrames(null, 5_000_000L, 0f, 0L), "tempo <= 0")
+        assertEquals(0L, TransitionPlanner.remainingAudibleFrames(null, 5_000_000L, 1f, -1L), "negative audibleNow")
+    }
 }

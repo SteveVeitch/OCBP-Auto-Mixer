@@ -3,6 +3,7 @@ package com.ocbpautomixer.app
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -70,6 +71,30 @@ private const val JOG_HOLD_REPEAT_INTERVAL_MS = 120L
 private val TAP_TO_SET_TOUCH_SLOP = 8.dp
 
 /**
+ * Story 2.28 (AC-3): the double-tap detection window for [EqFader]'s double-tap-to-toggle
+ * gesture — two releases (each under [TAP_TO_SET_TOUCH_SLOP], i.e. genuine taps, not drags)
+ * within this many milliseconds of each other count as one double-tap. `300L` matches Android's
+ * own standard double-tap timeout (`ViewConfiguration.getDoubleTapTimeout()`), kept as an
+ * explicit project-owned constant (like [TAP_TO_SET_TOUCH_SLOP] above) so the value is identical
+ * on Android and Windows (NFR-1) rather than drifting with a platform default.
+ */
+private const val DOUBLE_TAP_TIMEOUT_MS = 300L
+
+/**
+ * Story 2.28 (AC-3): the pure double-tap toggle rule [EqFader] applies — extracted so it is
+ * unit-testable from `composeApp`'s desktop test source set without a Compose harness. Exact
+ * `0.0f`/`0.5f` equality is safe here: both are values only ever reached by this same function's
+ * own prior output, a drag/load/reset landing on flat (`EqState()`'s default `0.5f`), or a
+ * previous full-cut (this function's own `0.0f` branch) — never an arbitrary float a real-world
+ * drag would leave behind (which correctly falls into the `else -> 0.0f` branch below).
+ */
+internal fun eqDoubleTapToggle(value: Float): Float = when (value) {
+    0.0f -> 0.5f
+    0.5f -> 0.0f
+    else -> 0.0f
+}
+
+/**
  * Story 2.8: DESIGN.md's speed-bump token names a literal "−0.1/+0.1" delta, which cannot be a raw
  * multiplier step against this codebase's `[0.92, 1.08]` tempo range (a single bump would jump
  * more than half the entire range). `0.01f` is a 1%-of-normal-speed step per press, matching real
@@ -130,6 +155,13 @@ fun DeckColumn(
     isLive: Boolean,
     isTransportTargeted: Boolean = false,
     onSelectTransportDeck: (() -> Unit)? = null,
+    // Story 2.30 (AC-1/AC-2): the OTHER deck's state, needed to derive live BPM accuracy
+    // (`syncAccuracy`) and a tap-to-sync handler for THIS deck's own SyncIndicator. Nullable with
+    // a `null` default so the many pre-existing test call sites (FaderTapToSetTest.kt) that don't
+    // care about sync accuracy need no changes — a `null` otherState renders GRAY unless this
+    // deck's own automation-engaged flag carries the single-deck fallback.
+    otherState: DeckState? = null,
+    onSyncToPlaying: () -> Unit = {},
     onLoad: () -> Unit,
     onEqChanged: (EqBand, Float) -> Unit,
     onGainChanged: (Float) -> Unit,
@@ -159,6 +191,8 @@ fun DeckColumn(
                 state = state,
                 isTransportTargeted = isTransportTargeted,
                 onSelect = onSelectTransportDeck,
+                otherState = otherState,
+                onSyncToPlaying = onSyncToPlaying,
             )
             NowPlaying(state = state)
             // Story 2.26 (gain fader, sprint-change-proposal-2026-09-10-gain-fader.md): the
@@ -211,7 +245,14 @@ fun DeckColumn(
  * convention — a one-line label could otherwise be as short as ~24-34dp).
  */
 @Composable
-private fun DeckHeader(deckLabel: String, state: DeckState, isTransportTargeted: Boolean, onSelect: (() -> Unit)?) {
+private fun DeckHeader(
+    deckLabel: String,
+    state: DeckState,
+    isTransportTargeted: Boolean,
+    onSelect: (() -> Unit)?,
+    otherState: DeckState?,
+    onSyncToPlaying: () -> Unit,
+) {
     val modifier = if (onSelect != null) {
         val select = onSelect
         Modifier
@@ -245,7 +286,7 @@ private fun DeckHeader(deckLabel: String, state: DeckState, isTransportTargeted:
             color = if (isTransportTargeted) UiColors.AccentActive else UiColors.InkPrimary,
             style = UiType.ControlLabel,
         )
-        SyncIndicator(deckLabel = deckLabel, state = state)
+        SyncIndicator(deckLabel = deckLabel, state = state, otherState = otherState, onSyncToPlaying = onSyncToPlaying)
     }
 }
 
@@ -259,35 +300,122 @@ internal fun syncBpmText(bpm: Float?, tempo: Float): String =
     bpm?.let { kotlin.math.round(it * tempo).toInt().toString() } ?: "--"
 
 /**
- * UX-DR13: the sync indicator (Story 2.8, AC-4; Story 2.11 / Prep B, AC-3). Color reflects
- * `ControlId.TEMPO`'s automation-engaged flag: `AccentActive` when engaged ("locked"),
- * `InkSecondary` otherwise ("unlocked") — a genuine, live, test-verifiable proxy for lock state
- * (there is no real automation engine yet to actually auto-lock BPM against, Epic 3's job — see
- * Story 2.8's Dev Notes). Story 2.20 (AC-2): the numeral is now the tempo-ADJUSTED, effective BPM
- * (`round(bpm * tempo)`, e.g. a 165 bpm track at `tempo = 1.05f` reads "SYNC 173") — the mockup's
- * literal "SYNC 174" — not the raw resolved [DeckState.bpm] any more (that moved to [NowPlaying]).
- * `"SYNC --"` while no BPM is resolved (analysis pending, or no track loaded) — the same
- * placeholder convention as before, unchanged. The contentDescription carries the BPM value so the
- * readout is machine-verifiable via uiautomator dump on-device (Task 8).
+ * Story 2.30 (request 11): the derived BPM-accuracy state a [SyncIndicator] renders as its
+ * leading accent circle. A pure ternary classification kept OUT of the composable so it stays
+ * unit-testable from `composeApp`'s desktop test source set without a Compose harness (Task 2).
+ */
+internal enum class SyncAccuracy { GREEN, RED, GRAY }
+
+/**
+ * Story 2.30 (AC-1): the accuracy tolerance — decks whose *effective* (tempo-adjusted) BPMs sit
+ * within this many BPM of each other read as genuinely in-sync (GREEN); beyond it, RED. Proposal
+ * §4.4's design decision: "loose enough to accommodate rounding... tight enough to be musically
+ * meaningful," explicitly called out as adjustable here if the owner ever wants a tighter value.
+ */
+internal const val SYNC_ACCURACY_TOLERANCE_BPM = 0.5f
+
+/**
+ * Story 2.30 (AC-1): derives [SyncAccuracy] for ONE deck (`ownBpm`/`ownTempo`) relative to the
+ * OTHER deck (`otherBpm`/`otherTempo`) — never a raw-`bpm`-only comparison (see the worked example
+ * in this story's Dev Notes: bpm=174/tempo=1.0 vs bpm=174/tempo=1.02 is a genuine ~3.5 BPM drift,
+ * invisible to a raw-bpm-only check). GREEN when both decks resolve a BPM and the drift is within
+ * [SYNC_ACCURACY_TOLERANCE_BPM]; RED when both resolve but drift beyond it; GRAY when neither deck
+ * resolves a BPM or THIS deck itself has none. The single-deck fallback (only one deck resolved):
+ * GREEN iff this deck's own `ControlId.TEMPO` automation-engaged flag is already true (the exact
+ * pre-2.30 color proxy, preserved verbatim as a graceful degradation), GRAY otherwise — there is no
+ * comparison to make yet, so no accuracy claim is safe to render as green.
+ */
+internal fun syncAccuracy(
+    ownBpm: Float?,
+    ownTempo: Float,
+    ownAutomationLocked: Boolean,
+    otherBpm: Float?,
+    otherTempo: Float,
+): SyncAccuracy {
+    if (ownBpm == null) return SyncAccuracy.GRAY
+    if (otherBpm == null) return if (ownAutomationLocked) SyncAccuracy.GREEN else SyncAccuracy.GRAY
+    val drift = kotlin.math.abs(ownBpm * ownTempo - otherBpm * otherTempo)
+    return if (drift <= SYNC_ACCURACY_TOLERANCE_BPM) SyncAccuracy.GREEN else SyncAccuracy.RED
+}
+
+/** Story 2.30 (AC-1): the accent circle's fixed size — `UiShapes.Full`, 12dp diameter. */
+private val SYNC_ACCURACY_CIRCLE_DIAMETER = 12.dp
+
+/**
+ * UX-DR13: the sync indicator (Story 2.8, AC-4; Story 2.11 / Prep B, AC-3; Story 2.30, requests
+ * 11/12). Story 2.30 replaces the prior `ControlId.TEMPO`-automation-engaged color proxy (a deck
+ * could read "locked" while its effective BPM actually drifted) with a genuine derived-accuracy
+ * circle ([syncAccuracy]) rendered immediately left of the "SYNC nnn" numeral — green
+ * (`accent-active`, accurate), red (`failure`, inaccurate), or gray (`ink-disabled`, no comparison
+ * possible yet). The numeral itself is unchanged (Story 2.20 AC-2: tempo-ADJUSTED effective BPM,
+ * `round(bpm * tempo)`, `"SYNC --"` while unresolved).
+ *
+ * Request 12: tapping the label always dispatches [onSyncToPlaying] for THIS deck — the no-op
+ * guard for "this deck is actually the one playing" lives entirely in
+ * `MixerReducer`'s `SyncToPlaying` branch (AC-3/AC-4), not here, so a stale/duplicate tap can
+ * never mis-fire from a UI-side race. `Modifier.clickable` is used deliberately here (unlike
+ * [DeckHeader]'s own outer row) — [DeckHeader]'s KDoc already documents its own manual
+ * `pointerInput` + non-merging `semantics` specifically so this composable's OWN independent
+ * accessibility stop is never swallowed into [DeckHeader]'s combined announcement; `clickable`'s
+ * merge only reaches down into THIS composable's own two children (the decorative circle `Box`,
+ * which carries no semantics of its own, and the `Text` numeral), never up into the deck-label
+ * row around it.
  */
 @Composable
-private fun SyncIndicator(deckLabel: String, state: DeckState) {
-    val locked = state.automationEngaged.getValue(ControlId.TEMPO)
-    val bpmText = syncBpmText(state.bpm, state.tempo)
-    Text(
-        text = "SYNC $bpmText",
-        color = if (locked) UiColors.AccentActive else UiColors.InkSecondary,
-        // Story 2.25: SYNC BPM sits at the same size as the deck-id label beside it (ControlLabel)
-        // so the deck header reads cohesively — no oversized numeral dominating the row (W4).
-        style = UiType.ControlLabel,
-        modifier = Modifier.semantics {
-            // The spoken readout avoids the literal "--" placeholder for TalkBack (code review
-            // 2026-08-16): unresolved BPM reads as "no BPM resolved", never "dash dash BPM". The
-            // visible text keeps the "--" placeholder per Story 2.8's AC-4.
-            val spoken = if (state.bpm == null) "no BPM resolved" else "$bpmText BPM"
-            contentDescription = "$deckLabel sync indicator, $spoken, " + if (locked) "locked" else "unlocked"
-        },
+private fun SyncIndicator(deckLabel: String, state: DeckState, otherState: DeckState?, onSyncToPlaying: () -> Unit) {
+    val accuracy = syncAccuracy(
+        ownBpm = state.bpm,
+        ownTempo = state.tempo,
+        ownAutomationLocked = state.automationEngaged.getValue(ControlId.TEMPO),
+        otherBpm = otherState?.bpm,
+        otherTempo = otherState?.tempo ?: 1f,
     )
+    val circleColor = when (accuracy) {
+        SyncAccuracy.GREEN -> UiColors.AccentActive
+        SyncAccuracy.RED -> UiColors.Failure
+        SyncAccuracy.GRAY -> UiColors.InkDisabled
+    }
+    val accuracyDescription = when (accuracy) {
+        SyncAccuracy.GREEN -> "accurate"
+        SyncAccuracy.RED -> "inaccurate"
+        SyncAccuracy.GRAY -> "no BPM"
+    }
+    val bpmText = syncBpmText(state.bpm, state.tempo)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(UiSpacing.S1),
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onSyncToPlaying)
+            .semantics {
+                role = Role.Button
+                // The spoken readout avoids the literal "--" placeholder for TalkBack (code review
+                // 2026-08-16 precedent): unresolved BPM reads as "no BPM resolved", never "dash
+                // dash BPM". The visible text keeps the "--" placeholder per Story 2.8's AC-4.
+                val spoken = if (state.bpm == null) "no BPM resolved" else "$bpmText BPM"
+                contentDescription = "$deckLabel sync indicator, $spoken, $accuracyDescription"
+                onClick(label = "Sync to playing deck") {
+                    onSyncToPlaying()
+                    true
+                }
+            },
+    ) {
+        Box(
+            modifier = Modifier
+                .size(SYNC_ACCURACY_CIRCLE_DIAMETER)
+                .background(circleColor, UiShapes.Full),
+        )
+        Text(
+            text = "SYNC $bpmText",
+            color = UiColors.InkPrimary,
+            // Story 2.25: SYNC BPM sits at the same size as the deck-id label beside it
+            // (ControlLabel) so the deck header reads cohesively — no oversized numeral
+            // dominating the row (W4). Unchanged by Story 2.30 — only the color MEANING moved
+            // (from this text's own color to the leading circle's color); the numeral's own
+            // color is now the neutral ink-primary token, matching the deck-id label beside it.
+            style = UiType.ControlLabel,
+        )
+    }
 }
 
 /**
@@ -392,24 +520,37 @@ private fun EqFaderRow(deckLabel: String, state: DeckState, onEqChanged: (EqBand
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(UiSpacing.S1, Alignment.CenterHorizontally),
     ) {
-        EqFader(
-            value = state.eq.bass,
-            automationEngaged = state.automationEngaged.getValue(EqBand.BASS.controlId),
-            onValueChange = { onEqChanged(EqBand.BASS, it) },
-            contentDescriptionLabel = "$deckLabel bass EQ",
-        )
-        EqFader(
-            value = state.eq.mid,
-            automationEngaged = state.automationEngaged.getValue(EqBand.MID.controlId),
-            onValueChange = { onEqChanged(EqBand.MID, it) },
-            contentDescriptionLabel = "$deckLabel mid EQ",
-        )
-        EqFader(
-            value = state.eq.treble,
-            automationEngaged = state.automationEngaged.getValue(EqBand.TREBLE.controlId),
-            onValueChange = { onEqChanged(EqBand.TREBLE, it) },
-            contentDescriptionLabel = "$deckLabel treble EQ",
-        )
+        // Story 2.28 (request 6, AC-4): each band's fader + visual-only "LF"/"MF"/"HF" label sits
+        // in its own Column, spaced UiSpacing.S1 below the fader's own 48dp touch zone. Purely
+        // decorative — TalkBack still carries the full role name via the fader's own
+        // contentDescription (unchanged), never duplicated onto these Text labels.
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
+            EqFader(
+                value = state.eq.bass,
+                automationEngaged = state.automationEngaged.getValue(EqBand.BASS.controlId),
+                onValueChange = { onEqChanged(EqBand.BASS, it) },
+                contentDescriptionLabel = "$deckLabel bass EQ",
+            )
+            Text(text = "LF", color = UiColors.InkSecondary, style = UiType.ControlLabel)
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
+            EqFader(
+                value = state.eq.mid,
+                automationEngaged = state.automationEngaged.getValue(EqBand.MID.controlId),
+                onValueChange = { onEqChanged(EqBand.MID, it) },
+                contentDescriptionLabel = "$deckLabel mid EQ",
+            )
+            Text(text = "MF", color = UiColors.InkSecondary, style = UiType.ControlLabel)
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
+            EqFader(
+                value = state.eq.treble,
+                automationEngaged = state.automationEngaged.getValue(EqBand.TREBLE.controlId),
+                onValueChange = { onEqChanged(EqBand.TREBLE, it) },
+                contentDescriptionLabel = "$deckLabel treble EQ",
+            )
+            Text(text = "HF", color = UiColors.InkSecondary, style = UiType.ControlLabel)
+        }
     }
 }
 
@@ -428,12 +569,17 @@ private fun EqFaderRow(deckLabel: String, state: DeckState, onEqChanged: (EqBand
  */
 @Composable
 private fun GainFader(deckLabel: String, state: DeckState, onGainChanged: (Float) -> Unit) {
-    EqFader(
-        value = gainReadback(state),
-        automationEngaged = state.automationEngaged.getValue(ControlId.GAIN),
-        onValueChange = onGainChanged,
-        contentDescriptionLabel = "$deckLabel gain",
-    )
+    // Story 2.28 (request 6, AC-4): a visual-only "G" label below the fader's own touch zone,
+    // same Column/spacing technique as EqFaderRow's LF/MF/HF labels.
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
+        EqFader(
+            value = gainReadback(state),
+            automationEngaged = state.automationEngaged.getValue(ControlId.GAIN),
+            onValueChange = onGainChanged,
+            contentDescriptionLabel = "$deckLabel gain",
+        )
+        Text(text = "G", color = UiColors.InkSecondary, style = UiType.ControlLabel)
+    }
 }
 
 /** Story 2.26: the pure value-readback rule the gain fader displays — unit-testable from `composeApp` desktopTest without a Compose harness. */
@@ -452,14 +598,35 @@ internal fun gainReadback(state: DeckState): Float {
  * (UX-DR17/AC-3, `accent-active` halo) only while [automationEngaged] is true — never decorative,
  * always reflects the live flag.
  *
- * **Story 2.21: dual-gesture contract.** Tap-to-set and relative-delta drag are both now the
- * deliberate, intentional contract (see `sprint-change-proposal-2026-09-01.md` §4.2) — a tap
- * under [TAP_TO_SET_TOUCH_SLOP] jumps the value to the tapped absolute position
+ * **Story 2.28 (request 5, AC-3): double-tap toggle supersedes tap-to-set.** The Story 2.21
+ * tap-to-set gesture documented below is REMOVED — a plain single tap (release under
+ * [TAP_TO_SET_TOUCH_SLOP] with no second tap following within [DOUBLE_TAP_TIMEOUT_MS]) is now
+ * ignored entirely. In its place: two such taps in quick succession toggle the band —
+ * `0.0f → 0.5f` (flat), `0.5f → 0.0f` (full cut), any other value → `0.0f` (full cut is the
+ * first double-tap's action from a dragged position; toggle is the repeat action) — see
+ * [eqDoubleTapToggle]. The double-tap dispatches through the exact same [onValueChange] callback
+ * a drag already uses, so it engages the identical EQ automation-resume timer path
+ * (`isUserInitiated = true`) with no separate wiring needed. Deliberately implemented as
+ * hand-rolled timing state INSIDE this composable's own single `pointerInput` block (via
+ * `PointerInputChange.uptimeMillis`, comparing consecutive non-dragging releases) rather than a
+ * second, sibling `Modifier.pointerInput(Unit) { detectTapGestures(onDoubleTap = ...) }` block:
+ * the existing manual drag loop unconditionally consumes every pre-slop pointer move (see the
+ * "Story 2.21 second-pass review" comment below), and Compose's own `detectTapGestures` cancels
+ * its tap tracking on any already-consumed change during the press — a second, independent
+ * `pointerInput` block would therefore never reliably observe a clean tap/double-tap once ANY
+ * sibling block on the same node consumes press-phase events, an interference risk not worth
+ * taking when the single-block approach is just as simple and fully self-contained.
+ *
+ * **Story 2.21: dual-gesture contract (superseded above).** Tap-to-set and relative-delta drag
+ * were both the deliberate, intentional contract (see `sprint-change-proposal-2026-09-01.md`
+ * §4.2) — a tap under [TAP_TO_SET_TOUCH_SLOP] jumped the value to the tapped absolute position
  * (`1f - offset.y / heightPx`, bottom-anchored), and a press that passes the slop falls into the
- * existing relative-delta drag unchanged. This **supersedes** the "continuous drag, not
+ * existing relative-delta drag unchanged. This **superseded** the "continuous drag, not
  * tap-to-set" language and the Story 2.7 tap-to-jump-bug-fix history documented below as a
  * conscious product-direction change; the drag path here only engages after the slop is exceeded,
  * so it never re-snaps to the raw touch-down point (the bug Story 2.7's review found and fixed).
+ * Story 2.28 now supersedes tap-to-set itself with double-tap-to-toggle (above) — the DRAG path
+ * itself is completely unchanged by this story.
  *
  * **Story 2.20 second-pass review (user-reported patch #2).** The interactive hit-test zone is a
  * 48dp-wide outer `Box` (this project's own UX-DR20/FR-2.1 `>=48dp` touch-target floor —
@@ -495,6 +662,15 @@ private fun EqFader(
             .onSizeChanged { heightPx = it.height }
             .pointerInput(Unit) {
                 val touchSlopPx = TAP_TO_SET_TOUCH_SLOP.toPx()
+                // Story 2.28 (AC-3): persists ACROSS press-release cycles (this outer while(true)
+                // loop runs for the composable's whole lifetime, same as currentValue above) so a
+                // second tap's release can be compared against the first tap's release time.
+                // `null` (never a sentinel Long like 0L) means "no prior tap yet" - a real
+                // `uptimeMillis` can legitimately be near 0 early in a fresh gesture-event clock
+                // (this bit us in testing: a 0L sentinel made the very FIRST tap of a session
+                // register as a false "second tap" whenever the clock's first timestamp was
+                // itself under the timeout).
+                var lastTapUpTimeMs: Long? = null
                 while (true) {
                     awaitPointerEventScope {
                         val down = awaitFirstDown()
@@ -553,10 +729,25 @@ private fun EqFader(
                                 // The pointer is up or the gesture was cancelled. A cancelled
                                 // release arrives with its change consumed (same shape
                                 // `detectTapGestures`'s waitForUpOrCancellation checks) — never
-                                // interpret a cancellation as a tap-to-set.
-                                if (!dragging && !change.isConsumed && heightPx > 0) {
-                                    val tapped = (1f - change.position.y / heightPx).coerceIn(0f, 1f)
-                                    onValueChange(tapped)
+                                // interpret a cancellation as a tap.
+                                //
+                                // Story 2.28 (AC-3): tap-to-set is REMOVED — a genuine tap
+                                // (release under slop, uncancelled) no longer sets the value by
+                                // itself. Instead, two such taps within DOUBLE_TAP_TIMEOUT_MS of
+                                // each other toggle the band via eqDoubleTapToggle: 0.0f<->0.5f,
+                                // any other value -> 0.0f. A lone tap just records its own
+                                // release time and waits to see if a second tap follows.
+                                if (!dragging && !change.isConsumed) {
+                                    val now = change.uptimeMillis
+                                    val previous = lastTapUpTimeMs
+                                    if (previous != null && now - previous <= DOUBLE_TAP_TIMEOUT_MS) {
+                                        onValueChange(eqDoubleTapToggle(currentValue.value))
+                                        // Reset so a THIRD quick tap doesn't immediately register
+                                        // as yet another double-tap against this same release.
+                                        lastTapUpTimeMs = null
+                                    } else {
+                                        lastTapUpTimeMs = now
+                                    }
                                 }
                                 // Story 2.21 second-pass review (patch): consume the release too,
                                 // after the cancellation check above (which needs the ORIGINAL

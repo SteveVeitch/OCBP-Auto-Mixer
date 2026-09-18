@@ -21,6 +21,16 @@ data class AnalysisResult(
      * this field, or when there was no plausible raw value to record.
      */
     val rawBpm: Float? = null,
+    /**
+     * Diagnosis fix 2026-09-15: the track's VERIFIED decoded length in 48 kHz output frames, counted
+     * by the analysis lane's own full-stream decode (the same [DecodePort] the render path uses —
+     * the ground truth the auto-mix planner needs, because the decoder's header-reported
+     * `totalFrames` can overestimate, e.g. a mis-estimating VBR/Xing duration). Null = never
+     * verified; the planner then falls back to the decoder-reported total (status quo behavior for
+     * legacy rows and tag/sidecar fast-path saves, which never decode). Trailing + defaulted so
+     * every pre-existing construction site compiles unchanged.
+     */
+    val decodedTotalFrames: Long? = null,
 ) {
     companion object {
         // Bumped 1 -> 2 by the Story 3.10 code review (2026-09-10, decision D1): Story 3.10 F1/F4

@@ -1,5 +1,6 @@
 package com.ocbpautomixer.core.persist
 
+import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.core.MixerState
 
 /**
@@ -51,16 +52,31 @@ object SessionEpochMapper {
      * track differs from the recorded current track is left untouched (it was the freed/armed
      * or stopped deck of a mid-transition snapshot; its own position is restored as saved and
      * reconcile against the fresh timeline is the transition/arm machinery's job).
+     *
+     * Story 3.12 (Decision B, architect Winston 2026-09-14, owner-approved restore
+     * normalization): a persisted [DeckTransportState.HELD] deck always collapses to
+     * [DeckTransportState.PAUSED] here, unconditionally (including the early-return no-current-
+     * track case) — the live hold coroutine that was waiting on the master frame clock for a bar
+     * boundary (Story 3.2/AD-20) never survives a process restart, so there is no wake-up left
+     * that could ever resume it out of HELD. PAUSED is the closest real, stable, user-resumable
+     * state; [MixerController.reconnectRestoredDecks] already re-links a restored PAUSED deck
+     * loaded-but-silent (no autoplay), which is exactly the correct outcome for an ex-HELD deck
+     * too.
      */
     fun applyEpochReanchor(snapshot: SessionSnapshot): MixerState {
         val progress = snapshot.epochProgress
-        val currentTrackId = progress.currentTrackId ?: return snapshot.mixerState
-        val targetFrames = msToFrames(progress.timeInCurrentTrackMs)
+        val currentTrackId = progress.currentTrackId
+        val targetFrames = if (currentTrackId != null) msToFrames(progress.timeInCurrentTrackMs) else null
         val decks = snapshot.mixerState.decks.mapValues { (_, deckState) ->
-            if (deckState.nowPlayingTrackId == currentTrackId) {
-                deckState.copy(positionFrames = targetFrames)
+            val repositioned = if (currentTrackId != null && deckState.nowPlayingTrackId == currentTrackId) {
+                deckState.copy(positionFrames = targetFrames!!)
             } else {
                 deckState
+            }
+            if (repositioned.transportState == DeckTransportState.HELD) {
+                repositioned.copy(transportState = DeckTransportState.PAUSED)
+            } else {
+                repositioned
             }
         }
         return snapshot.mixerState.copy(decks = decks)

@@ -105,4 +105,52 @@ class AnalysisRepositoryTest {
 
         assertEquals(null, repository.loadAnalysis(trackId)?.rawBpm)
     }
+
+    @Test
+    fun `decodedTotalFrames round-trips through save and load (diagnosis fix 2026-09-15)`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://g")
+        val repository = AnalysisRepository(database)
+        val result = AnalysisResult(
+            analysisVersion = AnalysisResult.CURRENT_VERSION,
+            bpm = 174f,
+            musicalKey = "11A",
+            beatGrid = BeatGrid(startFrame = 0L, intervalFrames = 16_552L),
+            decodedTotalFrames = 15_129_210L,
+        )
+
+        repository.saveAnalysis(trackId, result)
+
+        assertEquals(result, repository.loadAnalysis(trackId))
+        assertEquals(15_129_210L, repository.loadAnalysis(trackId)?.decodedTotalFrames)
+    }
+
+    @Test
+    fun `a fast-path save with no decodedTotalFrames preserves a previously verified length (merges, never nulls)`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://h")
+        val repository = AnalysisRepository(database)
+
+        // Detection pass first — a real full-stream decode records the verified length.
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 174f,
+                musicalKey = "11A",
+                beatGrid = BeatGrid.fromBpm(174f, 48_000),
+                decodedTotalFrames = 15_129_210L,
+            ),
+        )
+        // Then a tag/sidecar fast-path save re-runs (e.g. a tag edit or a later instant load re-save)
+        // WITHOUT decoding — decodedTotalFrames is null again.
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(analysisVersion = AnalysisResult.CURRENT_VERSION, bpm = 174f, musicalKey = "11A", beatGrid = null),
+        )
+
+        val loaded = repository.loadAnalysis(trackId)
+        assertEquals(15_129_210L, loaded?.decodedTotalFrames, "the verified length must survive a null-carrying fast-path save")
+        assertEquals(null, loaded?.beatGrid, "the fast-path save's own fields still replace theirs")
+    }
 }

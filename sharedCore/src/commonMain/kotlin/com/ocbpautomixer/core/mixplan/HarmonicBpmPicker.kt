@@ -198,6 +198,14 @@ class HarmonicBpmPicker(
         activeFilter: LibraryFilter,
         playingTrackId: Long,
         playingBpm: Float?,
+        /** Actual-audible reference BPM (this session's fix): the user's live playing-deck tempo
+         *  slider has scaled the raw analyzed BPM (e.g. 176 BPM x 1.023 slider ≈ 180 audible) —
+         *  pass that effective value so scoring compares candidates against what is REALLY
+         *  playing the moment the pick runs. When null/non-positive, falls back to [playingBpm]
+         *  (the raw analyzed value), so every existing call site stays identical. The recorded
+         *  plan still carries the raw [playingBpm] (the controller's lock formula reads the live
+         *  tempo itself); only the RANKING reference is effective. */
+        playingEffectiveBpm: Float? = null,
     ): RankedPool {
         noRepeatPoolRepository.purgeExpired(
             currentFrame = decisionFrame,
@@ -207,6 +215,7 @@ class HarmonicBpmPicker(
         val excludedIds = noRepeatPoolRepository.excludedTrackIds(sessionId)
         val excludedSet = excludedIds.toSet()
         val playingKey = analysisRepository.loadAnalysis(playingTrackId)?.musicalKey
+        val referenceBpm = playingEffectiveBpm?.takeIf { it > 0f } ?: playingBpm
 
         val pool = libraryRepository.list(activeFilter).filter { track ->
             track.id != playingTrackId &&
@@ -221,7 +230,7 @@ class HarmonicBpmPicker(
         // Same per-candidate scoring inputs pickNext records in its trail, computed once here.
         val candidateRecords = pool.map { track ->
             val analysis = analysesById[track.id]
-            score(track, analysis?.bpm, analysis?.musicalKey, playingBpm, playingKey).toCandidateRecord()
+            score(track, analysis?.bpm, analysis?.musicalKey, referenceBpm, playingKey).toCandidateRecord()
         }
 
         data class LadderInput(val track: LibraryTrack, val bpm: Float?, val key: String?, val harmonic: Boolean)
@@ -248,9 +257,9 @@ class HarmonicBpmPicker(
             }
         }
 
-        if (playingBpm != null && playingBpm > 0f) {
+        if (referenceBpm != null && referenceBpm > 0f) {
             fun inTolerance(bpm: Float, fraction: Float): Float? =
-                bpmToleranceScore(bpm, playingBpm, fraction)
+                bpmToleranceScore(bpm, referenceBpm, fraction)
 
             val stage0 = inputs.mapNotNull { input ->
                 val bpm = input.bpm ?: return@mapNotNull null
@@ -277,7 +286,7 @@ class HarmonicBpmPicker(
 
             val stage3 = inputs.mapNotNull { input ->
                 val bpm = input.bpm ?: return@mapNotNull null
-                input to abs(bpm - playingBpm)
+                input to abs(bpm - referenceBpm)
             }.sortedBy { it.second }.map { it.first }
             admit(3, MatchType.LEAST_BAD, stage3) { 0f }
         }

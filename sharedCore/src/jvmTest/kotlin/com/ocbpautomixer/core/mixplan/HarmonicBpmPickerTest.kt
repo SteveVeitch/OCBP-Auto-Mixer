@@ -534,6 +534,45 @@ class HarmonicBpmPickerTest {
     }
 
     @Test
+    fun `rankCandidates ranks against the effective audible tempo rather than the raw analyzed BPM when supplied`() {
+        // This session's fix: the user's live tempo slider has scaled the playing deck (e.g. 128
+        // BPM x 1.10 slider ≈ 140.8 audible). A 154-BPM harmonic candidate sits 26 off the RAW
+        // 128 (outside even the widened 20% = 25.6 rung -> stage-3 LEAST_BAD only), but 13.2 off
+        // the EFFECTIVE value (inside its strict 10% = 14.08 window) -> stage 0 HARMONIC. The
+        // raw-value call sites (no effective arg) must stay byte-identical to the pre-fix behavior.
+        val fx = Fixture(inMemoryDatabase())
+        fx.ingest(
+            mapOf(
+                "/m/playing.mp3" to tags("Zero"),
+                "/m/candidate.mp3" to tags("Aone"),
+            ),
+        )
+        fx.analyze("/m/playing.mp3", bpm = 128f, key = "8A")
+        fx.analyze("/m/candidate.mp3", bpm = 154f, key = "9A")
+
+        val raw = fx.picker().rankCandidates(
+            sessionId = "s1",
+            decisionFrame = 0L,
+            activeFilter = LibraryFilter(),
+            playingTrackId = fx.id("/m/playing.mp3"),
+            playingBpm = 128f,
+        )
+        assertEquals(MatchType.LEAST_BAD, raw.ordered.single().matchType, "raw 128 leaves the 154 candidate a least-bad fallback")
+        assertEquals(3, raw.ordered.single().stage)
+
+        val effective = fx.picker().rankCandidates(
+            sessionId = "s1",
+            decisionFrame = 0L,
+            activeFilter = LibraryFilter(),
+            playingTrackId = fx.id("/m/playing.mp3"),
+            playingBpm = 128f,
+            playingEffectiveBpm = 140.8f,
+        )
+        assertEquals(MatchType.HARMONIC, effective.ordered.single().matchType, "effective 140.8 brings the 154 candidate to a strict harmonic match")
+        assertEquals(0, effective.ordered.single().stage)
+    }
+
+    @Test
     fun `stage 1 still requires harmonic compatibility at the widened tolerance`() {
         val fx = Fixture(inMemoryDatabase())
         fx.ingest(

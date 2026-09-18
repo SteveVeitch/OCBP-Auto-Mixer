@@ -382,16 +382,15 @@ fun App(
                 libraryScanProcessed = processed
                 libraryScanTotal = total
             },
-            onComplete = { analyzed, total ->
+            onComplete = { analyzed, verified, total ->
                 scanningLibrary = false
                 libraryScanProcessed = 0
                 libraryScanTotal = 0
-                message = if (total == 0) {
-                    "No tracks in the library to scan."
-                } else if (analyzed == 0) {
-                    "Library scan complete — every track already had BPM/key."
-                } else {
-                    "Library scan complete — analyzed $analyzed of $total tracks."
+                message = when {
+                    total == 0 -> "No tracks in the library to scan."
+                    analyzed == 0 && verified == 0 -> "Library scan complete — every track already analyzed and length-verified."
+                    analyzed == 0 -> "Library scan complete — verified decode lengths for $verified of $total tracks."
+                    else -> "Library scan complete — analyzed $analyzed of $total tracks."
                 }
             },
         )
@@ -445,6 +444,11 @@ fun App(
                             sharedTransportTargetDeckId = mixerState.transportTargetDeckId,
                             onSelectTransportDeck1 = { mixerController.onSelectTransportDeck(DeckId.DECK_1) },
                             onSelectTransportDeck2 = { mixerController.onSelectTransportDeck(DeckId.DECK_2) },
+                            // Story 2.30 (request 12): manual click-to-sync — a thin dispatch, the
+                            // reducer owns the no-op guards (target-is-playing / missing BPM) and
+                            // the lockedTempo math.
+                            onSyncToPlayingDeck1 = { mixerController.onSyncToPlaying(DeckId.DECK_1) },
+                            onSyncToPlayingDeck2 = { mixerController.onSyncToPlaying(DeckId.DECK_2) },
                             onLoadDeck1 = {
                                 if (tracksLoaded) {
                                     loadTargetDeck = DeckId.DECK_1
@@ -492,6 +496,11 @@ fun App(
                             libraryScanProcessed = libraryScanProcessed,
                             libraryScanTotal = libraryScanTotal,
                             onScanLibrary = ::onScanLibrary,
+                            // Story 2.27: one-touch Reset Decks — the controller interrupts any
+                            // armed transition, tears down both decks, and dispatches
+                            // Command.ResetDecks (master volume / mix window survive; auto-DJ is
+                            // deterministically disengaged by the reducer, review decision 2026-09-15).
+                            onResetDecks = { mixerController.onResetDecks() },
                         )
                     }
 

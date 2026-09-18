@@ -169,14 +169,18 @@ class MediaPlaybackService : MediaBrowserServiceCompat() {
         }
     }
 
-    /** True when [SessionStore] holds a snapshot with at least one live (PLAYING/PAUSED) deck —
-     *  the only state worth surfacing a "tap to resume" notification for. An all-STOPPED/no-track
-     *  snapshot is not a session to resume (UX-DR24 cold-open semantics). */
+    /** True when [SessionStore] holds a snapshot with at least one live (PLAYING/PAUSED/HELD)
+     *  deck — the only state worth surfacing a "tap to resume" notification for. An
+     *  all-STOPPED/no-track snapshot is not a session to resume (UX-DR24 cold-open semantics).
+     *  Story 3.12 (Decision C): HELD is included because this check reads the RAW persisted
+     *  snapshot directly (never through [SessionEpochMapper.applyEpochReanchor]'s HELD→PAUSED
+     *  restore collapse) — a session saved mid-hold must still be recognized as resumable. */
     private fun hasResumableSession(): Boolean {
         val snapshot = SessionStore(AndroidSessionPersistence(this)).load() ?: return false
         return snapshot.mixerState.decks.values.any {
             it.transportState == DeckTransportState.PLAYING ||
-                it.transportState == DeckTransportState.PAUSED
+                it.transportState == DeckTransportState.PAUSED ||
+                it.transportState == DeckTransportState.HELD
         }
     }
 
@@ -466,9 +470,14 @@ class MediaPlaybackService : MediaBrowserServiceCompat() {
 
         override fun onPlay() {
             val state = controller.state.value
-            // Play the first paused deck, or Deck 1 as fallback.
+            // Play the first paused/held deck, or Deck 1 as fallback. Story 3.12 (Decision C):
+            // HELD is included alongside PAUSED — a user-initiated Play from the notification/AA
+            // wins (AD-4) and force-starts a warmed-but-held deck immediately rather than waiting
+            // for the automation's own boundary.
             for ((deckId, deckState) in state.decks) {
-                if (deckState.transportState == DeckTransportState.PAUSED) {
+                if (deckState.transportState == DeckTransportState.PAUSED ||
+                    deckState.transportState == DeckTransportState.HELD
+                ) {
                     controller.onPlayPause(deckId)
                     return
                 }
@@ -487,11 +496,15 @@ class MediaPlaybackService : MediaBrowserServiceCompat() {
         }
 
         override fun onStop() {
-            // AD-17: stop = pause (resumable). Stop all playing/paused decks.
+            // AD-17: stop = pause (resumable). Stop all playing/paused/held decks. Story 3.12
+            // (Decision C): HELD included — controller.onStop's interruptArmedTransition already
+            // releases a HELD candidate to a genuine STOPPED, so including it here is
+            // belt-and-suspenders defense-in-depth, not load-bearing on its own.
             val state = controller.state.value
             for ((deckId, deckState) in state.decks) {
                 if (deckState.transportState == DeckTransportState.PLAYING ||
-                    deckState.transportState == DeckTransportState.PAUSED
+                    deckState.transportState == DeckTransportState.PAUSED ||
+                    deckState.transportState == DeckTransportState.HELD
                 ) {
                     controller.onStop(deckId)
                 }

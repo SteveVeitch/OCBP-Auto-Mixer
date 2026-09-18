@@ -200,6 +200,11 @@ class MixCycleEngineTest {
             analysisRepository = analysisRepository,
             tagExtractor = NoTagExtractor(),
             tagWriter = EngineTagWriter(),
+            // Diagnosis fix 2026-09-15: zero out the real 50 ms inter-chunk pacing — detection now
+            // full-decodes the stream to verify its length, and at the production pace this
+            // fixture's abstract 5_000_000-frame fake would stretch a one-time detection past the
+            // bounded-wait tests' timeouts (~61 s). Unit tests exercise the policy, not the pacing.
+            chunkPacingMs = 0L,
         )
         val picker = HarmonicBpmPicker(
             libraryRepository = libraryRepository,
@@ -313,9 +318,9 @@ class MixCycleEngineTest {
         val committed = assertIs<MixCycleOutcome.Committed>(outcome)
         assertEquals(committedId, committed.plan.chosenTrackId)
         assertEquals(
-            DeckTransportState.STOPPED,
+            DeckTransportState.HELD,
             fx.deck2.transportState,
-            "autoplay=false must hold the candidate stopped — the caller owns deferred playback start",
+            "autoplay=false must hold the candidate HELD (Story 3.12) - the caller owns deferred playback start",
         )
         assertEquals(
             listOf(

@@ -80,6 +80,30 @@ class MixerReducerTest {
     }
 
     @Test
+    fun `Story 3_12 - DeckTransportSynced mirrors HELD exactly like any other transport state`() {
+        // Story 3.12 (Decision A / Implementation rule 3): HELD flows through the same generic
+        // mirror-trust projection as PLAYING/PAUSED/STOPPED (deck.copy(transportState = ...)) -
+        // no special-cased reducer branch exists or is needed for it.
+        val synced = MixerReducer.reduce(
+            MixerState(),
+            Command.DeckTransportSynced(DeckId.DECK_1, DeckTransportState.HELD, lastError = null, isAtEndOfStream = false),
+        )
+        assertEquals(DeckTransportState.HELD, synced.decks.getValue(DeckId.DECK_1).transportState)
+    }
+
+    @Test
+    fun `Story 3_12 - DeckPlaying exits a HELD deck to PLAYING`() {
+        // Story 3.12 (Implementation rule 3): the "Command.DeckPlaying-style exit" -
+        // startHeldDeck's own explicit dispatch the moment a HELD deck's boundary arrives.
+        val held = MixerReducer.reduce(
+            MixerState(),
+            Command.DeckTransportSynced(DeckId.DECK_1, DeckTransportState.HELD, lastError = null, isAtEndOfStream = false),
+        )
+        val playing = MixerReducer.reduce(held, Command.DeckPlaying(DeckId.DECK_1))
+        assertEquals(DeckTransportState.PLAYING, playing.decks.getValue(DeckId.DECK_1).transportState)
+    }
+
+    @Test
     fun `DeckTransportSynced with a non-null lastError overwrites the status message`() {
         val state = MixerState()
         val synced = MixerReducer.reduce(
@@ -669,6 +693,195 @@ class MixerReducerTest {
 
         val deck2 = state.decks.getValue(DeckId.DECK_2)
         assertEquals(DeckState(id = DeckId.DECK_2), deck2, "an untouched deck must survive restore normalization intact")
+    }
+
+    @Test
+    fun `ResetDecks resets both decks and the crossfader, disengages auto-DJ, and never touches masterVolume or mixWindowBars`() {
+        val state = MixerState(
+            masterVolume = 0.4f,
+            crossfader = 0.8f,
+            mixWindowBars = 32,
+            autoDjEngaged = true,
+            // A stale transport override must be cleared — both decks are stopped, nothing left to target.
+            transportTargetDeckId = DeckId.DECK_2,
+            lastActiveDeckId = DeckId.DECK_1,
+            decks = mapOf(
+                DeckId.DECK_1 to DeckState(
+                    id = DeckId.DECK_1,
+                    transportState = DeckTransportState.PLAYING,
+                    nowPlayingTrackId = 1L,
+                    nowPlayingTitle = "A",
+                    nowPlayingArtist = "Artist A",
+                    statusMessage = "some message",
+                    eq = EqState(bass = 0.9f),
+                    gain = 0.3f,
+                    gainEnvelope = GainRamp(startFrame = 0L, endFrame = 1_000L, startGain = 0.3f, endGain = 1f),
+                    tempo = 0.94f,
+                    jogPhaseOffset = 0.2f,
+                    automationEngaged = ControlId.entries.associateWith { true },
+                    positionFrames = 48_000L,
+                    totalFrames = 480_000L,
+                    bpm = 128f,
+                    beatGrid = BeatGrid(startFrame = 0L, intervalFrames = 22_500L),
+                ),
+                DeckId.DECK_2 to DeckState(
+                    id = DeckId.DECK_2,
+                    transportState = DeckTransportState.PAUSED,
+                    nowPlayingTrackId = 2L,
+                    nowPlayingTitle = "B",
+                    statusMessage = Command.ANALYZING_MESSAGE,
+                    eq = EqState(treble = 0.2f),
+                    gain = 0.6f,
+                    tempo = 1.06f,
+                    jogPhaseOffset = 0.5f,
+                    positionFrames = 1_000L,
+                    totalFrames = 200_000L,
+                ),
+            ),
+        )
+
+        val reset = MixerReducer.reduce(state, Command.ResetDecks)
+
+        val deck1 = reset.decks.getValue(DeckId.DECK_1)
+        assertEquals(DeckTransportState.STOPPED, deck1.transportState)
+        assertEquals(null, deck1.nowPlayingTrackId)
+        assertEquals(null, deck1.nowPlayingTitle)
+        assertEquals(null, deck1.nowPlayingArtist)
+        assertEquals("", deck1.statusMessage)
+        assertEquals(EqState(), deck1.eq, "a reset must return EQ to flat")
+        assertEquals(1f, deck1.gain)
+        assertEquals(null, deck1.gainEnvelope, "a reset must clear the envelope mirror")
+        assertEquals(1f, deck1.tempo, "a reset must return tempo to identity")
+        assertEquals(0f, deck1.jogPhaseOffset)
+        assertTrue(deck1.automationEngaged.values.all { !it }, "a reset is a hard hand-back of every control")
+        assertEquals(0L, deck1.positionFrames)
+        assertEquals(-1L, deck1.totalFrames, "a reset returns totalFrames to a fresh deck's -1 (no stale duration survives - review decision 2026-09-15)")
+        assertEquals(null, deck1.bpm)
+        assertEquals(null, deck1.beatGrid)
+
+        val deck2 = reset.decks.getValue(DeckId.DECK_2)
+        assertEquals(DeckTransportState.STOPPED, deck2.transportState)
+        assertEquals(null, deck2.nowPlayingTrackId)
+        assertEquals(null, deck2.nowPlayingTitle)
+        assertEquals("", deck2.statusMessage)
+        assertEquals(EqState(), deck2.eq, "a reset must return EQ to flat on both decks")
+        assertEquals(1f, deck2.gain)
+        assertEquals(null, deck2.gainEnvelope)
+        assertEquals(1f, deck2.tempo)
+        assertEquals(0f, deck2.jogPhaseOffset)
+        assertTrue(deck2.automationEngaged.values.all { !it })
+        assertEquals(0L, deck2.positionFrames)
+        assertEquals(-1L, deck2.totalFrames)
+        assertEquals(null, deck2.bpm)
+        assertEquals(null, deck2.beatGrid)
+
+        assertEquals(0.5f, reset.crossfader, "a reset returns the crossfader to center")
+        assertEquals(null, reset.transportTargetDeckId, "no deck is targeted after both decks stop")
+        // Deliberately untouched (Story 2.27, AD-21) except the review-decided disengage: master
+        // volume is user-only, the BARS preference survives; auto-DJ is deterministically
+        // disengaged by the reset (2026-09-15 user decision — the reducer owns it so every
+        // interrupt/arm-release ordering converges on the same end state).
+        assertEquals(0.4f, reset.masterVolume, "master volume is user-only - a reset must never touch it")
+        assertEquals(32, reset.mixWindowBars, "the user's BARS preference survives a reset")
+        assertEquals(false, reset.autoDjEngaged, "a reset deterministically disengages the auto-DJ (review decision 2026-09-15)")
+        assertEquals(DeckId.DECK_1, reset.lastActiveDeckId, "lastActiveDeckId carries forward untouched like every non-transport command")
+    }
+
+    @Test
+    fun `ResetDecks is idempotent on an already-fresh state`() {
+        val state = MixerState(masterVolume = 0.7f, mixWindowBars = 64)
+        val once = MixerReducer.reduce(state, Command.ResetDecks)
+        val twice = MixerReducer.reduce(once, Command.ResetDecks)
+
+        assertEquals(once, twice, "resetting an already-reset state must be a no-op on every field")
+        assertEquals(state.decks.getValue(DeckId.DECK_1).copy(transportState = DeckTransportState.STOPPED), once.decks.getValue(DeckId.DECK_1))
+        assertEquals(0.7f, twice.masterVolume, "master volume must survive even repeated resets")
+        assertEquals(64, twice.mixWindowBars)
+        assertEquals(0.5f, twice.crossfader)
+    }
+
+    @Test
+    fun `SyncToPlaying locks the freed deck's tempo onto the playing deck's effective BPM`() {
+        val state = MixerState(
+            decks = mapOf(
+                // DECK_1 is playing at bpm=174, tempo=1.0 -> effective 174.0 BPM (the reference).
+                DeckId.DECK_1 to DeckState(id = DeckId.DECK_1, transportState = DeckTransportState.PLAYING, bpm = 174f, tempo = 1.0f),
+                // DECK_2 is the freed/next deck at a nearby raw bpm (within DJ-standard tolerance,
+                // so the locked ratio stays inside [Command.TEMPO_MIN, Command.TEMPO_MAX]) - it
+                // must lock onto the playing deck's effective BPM: lockedTempo = 174 / 165 ≈ 1.0545.
+                DeckId.DECK_2 to DeckState(id = DeckId.DECK_2, transportState = DeckTransportState.PAUSED, bpm = 165f, tempo = 1.0f),
+            ),
+        )
+
+        val result = MixerReducer.reduce(state, Command.SyncToPlaying(DeckId.DECK_2))
+
+        val deck2 = result.decks.getValue(DeckId.DECK_2)
+        assertEquals(174f * 1.0f / 165f, deck2.tempo, 0.0001f, "the freed deck's tempo must lock onto the playing deck's effective BPM ratio")
+        assertEquals(true, deck2.automationEngaged.getValue(ControlId.TEMPO), "a sync is an auto-lock (isUserInitiated = false), same as armCommittedTransition's own lock")
+        // Untouched: this is exactly Command.DeckTempoChanged(DECK_2, lockedTempo, isUserInitiated = false)'s
+        // effect - the playing deck (DECK_1) itself is never touched by a sync.
+        val deck1 = result.decks.getValue(DeckId.DECK_1)
+        assertEquals(1.0f, deck1.tempo)
+        assertEquals(false, deck1.automationEngaged.getValue(ControlId.TEMPO))
+    }
+
+    @Test
+    fun `SyncToPlaying accounts for the playing deck's own tempo, not just its raw bpm`() {
+        // DECK_1 playing at raw bpm=165, but already tempo-adjusted to 1.05 -> effective 173.25.
+        val state = MixerState(
+            decks = mapOf(
+                DeckId.DECK_1 to DeckState(id = DeckId.DECK_1, transportState = DeckTransportState.PLAYING, bpm = 165f, tempo = 1.05f),
+                DeckId.DECK_2 to DeckState(id = DeckId.DECK_2, transportState = DeckTransportState.STOPPED, bpm = 174f, tempo = 1.0f),
+            ),
+        )
+
+        val result = MixerReducer.reduce(state, Command.SyncToPlaying(DeckId.DECK_2))
+
+        val expectedLockedTempo = 165f * 1.05f / 174f
+        assertEquals(expectedLockedTempo, result.decks.getValue(DeckId.DECK_2).tempo, 0.0001f)
+    }
+
+    @Test
+    fun `SyncToPlaying is a no-op when the target deck is the one actually playing`() {
+        val state = MixerState(
+            decks = mapOf(
+                DeckId.DECK_1 to DeckState(id = DeckId.DECK_1, transportState = DeckTransportState.PLAYING, bpm = 174f, tempo = 1.0f),
+                DeckId.DECK_2 to DeckState(id = DeckId.DECK_2, transportState = DeckTransportState.PAUSED, bpm = 140f, tempo = 1.0f),
+            ),
+        )
+
+        // Tapping DECK_1's own SYNC label while DECK_1 is the playing deck must do nothing
+        // (AC-3: the playing deck is the reference, it never syncs to itself).
+        val result = MixerReducer.reduce(state, Command.SyncToPlaying(DeckId.DECK_1))
+
+        assertEquals(state, result, "a sync targeting the currently-playing deck must be a complete no-op")
+    }
+
+    @Test
+    fun `SyncToPlaying is a no-op when either deck has no resolved BPM`() {
+        val bothPresentButTargetMissing = MixerState(
+            decks = mapOf(
+                DeckId.DECK_1 to DeckState(id = DeckId.DECK_1, transportState = DeckTransportState.PLAYING, bpm = 174f, tempo = 1.0f),
+                DeckId.DECK_2 to DeckState(id = DeckId.DECK_2, transportState = DeckTransportState.PAUSED, bpm = null, tempo = 1.0f),
+            ),
+        )
+        assertEquals(
+            bothPresentButTargetMissing,
+            MixerReducer.reduce(bothPresentButTargetMissing, Command.SyncToPlaying(DeckId.DECK_2)),
+            "no-op when the target/freed deck has no resolved BPM yet (analysis pending)",
+        )
+
+        val playingMissing = MixerState(
+            decks = mapOf(
+                DeckId.DECK_1 to DeckState(id = DeckId.DECK_1, transportState = DeckTransportState.PLAYING, bpm = null, tempo = 1.0f),
+                DeckId.DECK_2 to DeckState(id = DeckId.DECK_2, transportState = DeckTransportState.PAUSED, bpm = 140f, tempo = 1.0f),
+            ),
+        )
+        assertEquals(
+            playingMissing,
+            MixerReducer.reduce(playingMissing, Command.SyncToPlaying(DeckId.DECK_2)),
+            "no-op when the playing/reference deck has no resolved BPM",
+        )
     }
 }
 

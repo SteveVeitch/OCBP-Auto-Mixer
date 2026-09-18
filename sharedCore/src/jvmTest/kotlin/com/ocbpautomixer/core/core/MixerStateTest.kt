@@ -77,6 +77,22 @@ class MixerStateTest {
     }
 
     @Test
+    fun `Story 3_12 - resolveSharedTransportDeck treats a HELD deck exactly like any other non-PLAYING loaded deck`() {
+        // Story 3.12 (Implementation rule 2, architect Winston 2026-09-14): no logic change here -
+        // HELD is non-PLAYING and the armed candidate still carries nowPlayingTrackId (set by
+        // Command.DeckTrackLoaded at commit time), so it falls into the existing loaded-deck
+        // bucket unchanged. This test only proves that already-true claim.
+        val state = MixerState(
+            decks = mapOf(
+                DeckId.DECK_1 to DeckState(id = DeckId.DECK_1, transportState = DeckTransportState.PLAYING, nowPlayingTrackId = 1L),
+                DeckId.DECK_2 to DeckState(id = DeckId.DECK_2, transportState = DeckTransportState.HELD, nowPlayingTrackId = 2L),
+            ),
+        )
+        // Deck 1 is unambiguously PLAYING - it wins regardless of Deck 2's HELD candidate.
+        assertEquals(DeckId.DECK_1, state.resolveSharedTransportDeck())
+    }
+
+    @Test
     fun `resolveSharedTransportDeck falls back to lastActiveDeckId when both decks are loaded, neither loaded, or both PLAYING`() {
         // Both loaded (neither uniquely identifiable).
         val bothLoaded = MixerState(

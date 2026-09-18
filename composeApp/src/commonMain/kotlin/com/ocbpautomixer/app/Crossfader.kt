@@ -57,6 +57,12 @@ private val TAP_TO_SET_TOUCH_SLOP = 8.dp
  * `EqFader`/`TempoSlider`), containing the unchanged 12dp visual track centered inside it —
  * `widthPx`/the drag-value math are UNCHANGED (still keyed off this outer `Box`'s own width,
  * still 160dp).
+ *
+ * **Story 2.29 (request 9): 60dp track/touch height.** The outer touch-target `Box` and the
+ * inner visual track both grew from 48dp/12dp to a uniform **60dp** — a visible horizontal band,
+ * comfortably past the `>=48dp` floor above rather than merely meeting it, matching the fader
+ * cluster's own visual weight. `widthPx`/the drag-value math are STILL unchanged (keyed off
+ * width, never height) — only the vertical dimension moved.
  */
 @Composable
 fun Crossfader(
@@ -70,7 +76,7 @@ fun Crossfader(
     Box(
         modifier = modifier
             .width(160.dp)
-            .height(48.dp)
+            .height(60.dp)
             .onSizeChanged { widthPx = it.width }
             .pointerInput(Unit) {
                 val touchSlopPx = TAP_TO_SET_TOUCH_SLOP.toPx()
@@ -156,14 +162,14 @@ fun Crossfader(
         Box(
             modifier = Modifier
                 .width(160.dp)
-                .height(12.dp)
+                .height(60.dp)
                 .background(UiColors.ControlTrack, UiShapes.Full),
             contentAlignment = Alignment.CenterStart,
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(value.coerceIn(0.01f, 0.99f))
-                    .height(12.dp)
+                    .height(60.dp)
                     .background(UiColors.ControlCap, UiShapes.Full),
             )
         }

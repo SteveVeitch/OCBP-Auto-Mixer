@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +29,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
@@ -99,6 +106,8 @@ fun MixerScreen(
     sharedTransportTargetDeckId: DeckId?,
     onSelectTransportDeck1: () -> Unit,
     onSelectTransportDeck2: () -> Unit,
+    onSyncToPlayingDeck1: () -> Unit,
+    onSyncToPlayingDeck2: () -> Unit,
     onLoadDeck1: () -> Unit,
     onPlayPauseDeck1: () -> Unit,
     onStopDeck1: () -> Unit,
@@ -129,6 +138,7 @@ fun MixerScreen(
     libraryScanProcessed: Int,
     libraryScanTotal: Int,
     onScanLibrary: () -> Unit,
+    onResetDecks: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // review, code review 2026-08-15 (on-device finding): statusBarsPadding() - MixerScreen is now
@@ -141,15 +151,24 @@ fun MixerScreen(
         }
         when (viewState) {
             MixerViewState.UNFOLDED -> Column(modifier = Modifier.weight(1f)) {
-                // Library BPM/Camelot-key scan trigger — unfolded-only (folded has no library-
-                // adjacent controls, UX-DR20), a top row above the deck pair. Disabled whenever
-                // either deck is PLAYING (a defensive UI-side mirror of MixerController.
-                // onScanLibrary's own guard) or while a scan is already running.
+                // Story 2.27 (AC-1): one-touch "Reset Decks" chip — leading (left-aligned) slot of
+                // the top toolbar row, BEFORE the library-adjacent scan cluster. Folded view
+                // renders no top toolbar at all (this row lives only inside the UNFOLDED branch —
+                // folded has no library-adjacent controls, UX-DR20).
+                // Story 2.29 (request 8, AC-1): MasterVolumeKnob relocates here too, right after
+                // Reset Decks — still "left-aligned, before Scan Library" (AC-1's own wording);
+                // Reset Decks already claimed the absolute leading slot in Story 2.27, so the knob
+                // sits immediately beside it rather than displacing it. Focus order stays Deck 1 →
+                // Deck 2 → master → crossfader → transport (UX-DR23): the knob's declaration here,
+                // ABOVE the deck Row below, still precedes Crossfader in the composition.
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S2),
-                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    ResetDecksButton(onClick = onResetDecks)
+                    Spacer(modifier = Modifier.width(UiSpacing.S4))
+                    MasterVolumeKnob(value = masterVolume, onValueChange = onMasterVolumeChanged)
+                    Spacer(modifier = Modifier.weight(1f))
                     if (libraryScanning) {
                         LibraryScanProgressBar(
                             processed = libraryScanProcessed,
@@ -174,6 +193,8 @@ fun MixerScreen(
                         isLive = true,
                         isTransportTargeted = sharedTransportTargetDeckId == DeckId.DECK_1,
                         onSelectTransportDeck = onSelectTransportDeck1,
+                        otherState = deck2,
+                        onSyncToPlaying = onSyncToPlayingDeck1,
                         onLoad = onLoadDeck1,
                         onEqChanged = onEqChangedDeck1,
                         onGainChanged = onGainChangedDeck1,
@@ -192,6 +213,8 @@ fun MixerScreen(
                         isLive = true,
                         isTransportTargeted = sharedTransportTargetDeckId == DeckId.DECK_2,
                         onSelectTransportDeck = onSelectTransportDeck2,
+                        otherState = deck1,
+                        onSyncToPlaying = onSyncToPlayingDeck2,
                         onLoad = onLoadDeck2,
                         onEqChanged = onEqChangedDeck2,
                         onGainChanged = onGainChangedDeck2,
@@ -203,18 +226,26 @@ fun MixerScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                // FR-2.4/UX-DR14: bottom bar - crossfader visible by default unfolded, master
-                // volume (UX-DR10) relocated here from its Story 2.7 temporary placement inside the
-                // deck Row above. Declaration order is MasterVolumeFader THEN Crossfader
-                // (matching AC-5's literal focus-order text: Deck 1 -> Deck 2 -> master ->
-                // crossfader -> transport) - do not reorder these two calls.
+                // FR-2.4/UX-DR14: bottom bar - crossfader visible by default unfolded.
+                // Story 2.29 (request 8): master volume moved OUT of this row entirely - it now
+                // lives as MasterVolumeKnob in the top toolbar row above (see the "Story 2.29"
+                // comment there for the focus-order note: the knob's declaration precedes
+                // Crossfader's in the composition regardless, since the whole top toolbar Column
+                // is declared before this bottom-bar Row - UX-DR23's Deck 1 -> Deck 2 -> master ->
+                // crossfader -> transport order still holds).
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S3),
                     horizontalArrangement = Arrangement.spacedBy(UiSpacing.S4),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    MasterVolumeFader(value = masterVolume, onValueChange = onMasterVolumeChanged)
-                    Crossfader(value = crossfader, onValueChange = onCrossfaderChanged, modifier = Modifier.weight(1f))
+                    // Story 2.28 (request 6, AC-5): a visual-only "--||--" label sits below the
+                    // crossfader track, unfolded only. The weight(1f) that used to sit directly
+                    // on the Crossfader call moves up onto this wrapping Column (weight is a
+                    // RowScope-only modifier - Crossfader is no longer a direct Row child).
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
+                        Crossfader(value = crossfader, onValueChange = onCrossfaderChanged)
+                        Text(text = "--||--", color = UiColors.InkSecondary, style = UiType.Meta)
+                    }
                     // Story 3.4 Task 7 (FR-3.5/UX-DR15): fade-length chips live in the bottom bar,
                     // after the crossfader (DESIGN.md Layout) — they adjust UPCOMING transitions
                     // only (future-only invariant). Folded view deliberately renders none.
@@ -288,6 +319,8 @@ fun MixerScreen(
                             deckId = DeckId.DECK_1,
                             state = deck1,
                             isLive = true,
+                            otherState = deck2,
+                            onSyncToPlaying = onSyncToPlayingDeck1,
                             onLoad = {},
                             onEqChanged = onEqChangedDeck1,
                             onGainChanged = onGainChangedDeck1,
@@ -369,7 +402,7 @@ private fun ViewStateChip(label: String, selected: Boolean, onClick: () -> Unit)
 private fun MixWindowButtons(selectedBars: Int, onSelect: (Int) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2), verticalAlignment = Alignment.CenterVertically) {
         Command.ALLOWED_MIX_WINDOW_BARS.forEach { bars ->
-            MixWindowChip(label = "$bars BARS", selected = bars == selectedBars, onClick = { onSelect(bars) })
+            MixWindowChip(label = "$bars", selected = bars == selectedBars, onClick = { onSelect(bars) })
         }
     }
 }
@@ -444,6 +477,40 @@ private fun LibraryScanButton(scanning: Boolean, progressText: String?, enabled:
 }
 
 /**
+ * Story 2.27 (AC-1/AC-2): the one-touch "Reset Decks" chip — unfolded-only, leading slot of the
+ * top toolbar row above the deck pair (before the Library scan cluster; folded has no
+ * library-adjacent controls at all, UX-DR20). Same `Surface`/`clickable`/`heightIn(min = 48.dp)`
+ * chip shell as [LibraryScanButton]/[ViewStateChip]/[MixWindowChip]. Always enabled — resetting
+ * an already-fresh mixer is a safe, idempotent no-op (the reducer just re-applies fresh-state
+ * defaults). Hard hand-back (AD-4): every control returns to its fresh default and the
+ * crossfader recenters, so the chip itself is never automation-driven and never wears the
+ * automation glow. Tap flows through `MixerController.onResetDecks` → `Command.ResetDecks`.
+ */
+@Composable
+private fun ResetDecksButton(onClick: () -> Unit) {
+    Surface(
+        shape = UiShapes.Sm,
+        color = UiColors.SurfaceRaised,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick)
+            // UX-DR23 floor: one merged TalkBack stop — clickable() merges descendants, so the
+            // role + description read as a single coherent announcement.
+            .semantics {
+                role = Role.Button
+                contentDescription = "Reset Decks"
+            },
+    ) {
+        Text(
+            text = "Reset Decks",
+            color = UiColors.InkPrimary,
+            style = UiType.ControlLabel,
+            modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
+        )
+    }
+}
+
+/**
  * Real-time visual companion to [LibraryScanButton] (same request as the button's own feature —
  * a live status indicator, not just the button's own text label). Same 4dp-tall
  * `ControlTrack`/`AccentActive` visual language `DeckColumn`'s progress-line (and its mix-start
@@ -502,13 +569,13 @@ private fun SharedTransportRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TransportButton(
-            label = if (playing) "Pause" else "Play",
+            icon = if (playing) TransportIcon.PAUSE else TransportIcon.PLAY,
             engaged = playing,
             contentDescription = if (playing) "Pause" else "Play",
             onClick = onPlayPause,
         )
-        TransportButton(label = "Skip", engaged = false, contentDescription = "Skip", onClick = onSkip)
-        TransportButton(label = "Stop", engaged = false, contentDescription = "Stop", onClick = onStop)
+        TransportButton(icon = TransportIcon.SKIP, engaged = false, contentDescription = "Skip", onClick = onSkip)
+        TransportButton(icon = TransportIcon.STOP, engaged = false, contentDescription = "Stop", onClick = onStop)
     }
 }
 
@@ -528,13 +595,46 @@ private fun SharedTransportRow(
  * this composable itself is agnostic to that; it renders correctly regardless of what `onClick`
  * does.
  */
+/**
+ * Story 2.28 (request 3, AC-1): the four transport glyphs `TransportButton` draws in place of its
+ * old text label — a right-pointing triangle (PLAY), two vertical bars (PAUSE), a filled square
+ * (STOP), and two right-pointing chevrons (SKIP, "&gt;&gt;"). Purely a drawing selector; carries
+ * no TalkBack meaning of its own (that stays on `TransportButton`'s own separate
+ * `contentDescription` parameter, unchanged by this story per AC-1's own requirement).
+ */
+private enum class TransportIcon { PLAY, PAUSE, STOP, SKIP }
+
+/**
+ * UX-DR16: the real transport button (Story 2.9, AC-4; relocated here from `DeckColumn.kt` in
+ * Story 2.20 since transport is no longer per-deck) — "≥48dp round button; surface-raised idle,
+ * accent-brand engaged." A single 48dp circular `Box` (the visual circle IS the touch target here
+ * — unlike `SpeedBumpButton`'s smaller-visual-inside-larger-target technique, a ≥48dp circle
+ * satisfies AC-4's literal size requirement directly, so no inner/outer split is needed). Uses
+ * `detectTapGestures` (not `Modifier.clickable`) purely to stay consistent with `DeckColumn.kt`'s
+ * other custom-gesture controls; a transport tap has no press-and-hold semantics to handle, so no
+ * `tryAwaitRelease`-based hold-state is needed here. `elevation`/shadow is never applied anywhere
+ * in this codebase's components (AC's flat-tonal-layering rule) — a plain `Modifier.background`
+ * shape needs none.
+ *
+ * Story 2.28 (request 3, AC-1): the old text label (`"Play"`/`"Skip"`/`"Stop"`) is replaced by a
+ * drawn [TransportIcon] glyph in `ink-primary`, via `Modifier.drawBehind` — this file's own
+ * established drawing technique (matching `DeckColumn.kt`'s `Jog` outer-ring dash). The button's
+ * 48dp round footprint and `AccentBrand`/`SurfaceRaised` engaged-state background are unchanged;
+ * only the glyph inside changed. TalkBack labels stay exactly "Play"/"Pause"/"Skip"/"Stop" via the
+ * unchanged, separate `contentDescription` parameter.
+ *
+ * `Skip`'s call sites route through `MixerController.onSkip()` (deck-agnostic since Story 3.6) —
+ * this composable itself is agnostic to that; it renders correctly regardless of what `onClick`
+ * does.
+ */
 @Composable
 private fun TransportButton(
-    label: String,
+    icon: TransportIcon,
     engaged: Boolean,
     contentDescription: String,
     onClick: () -> Unit,
 ) {
+    val glyphColor = UiColors.InkPrimary
     Box(
         modifier = Modifier
             .size(48.dp)
@@ -545,9 +645,63 @@ private fun TransportButton(
             }
             .pointerInput(Unit) {
                 detectTapGestures(onTap = { onClick() })
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, color = UiColors.InkPrimary, style = UiType.ControlLabel)
+            }
+            .drawBehind { drawTransportIcon(icon, glyphColor) },
+    )
+}
+
+/**
+ * Story 2.28 (AC-1): draws the glyph for [icon], inset from the button's full 48dp bounds so the
+ * icon reads as a discrete symbol rather than filling the entire circle — [TRANSPORT_ICON_INSET]
+ * leaves a visible ring of the button's own background color around the glyph on every side.
+ */
+private fun DrawScope.drawTransportIcon(
+    icon: TransportIcon,
+    color: Color,
+) {
+    val inset = TRANSPORT_ICON_INSET.toPx()
+    val glyphWidth = size.width - inset * 2f
+    val glyphHeight = size.height - inset * 2f
+    when (icon) {
+        TransportIcon.PLAY -> {
+            val path = Path().apply {
+                moveTo(inset, inset)
+                lineTo(inset, inset + glyphHeight)
+                lineTo(inset + glyphWidth, inset + glyphHeight / 2f)
+                close()
+            }
+            drawPath(path, color = color)
+        }
+        TransportIcon.PAUSE -> {
+            val barWidth = glyphWidth * 0.32f
+            val gap = glyphWidth - barWidth * 2f
+            drawRect(color = color, topLeft = Offset(inset, inset), size = Size(barWidth, glyphHeight))
+            drawRect(color = color, topLeft = Offset(inset + barWidth + gap, inset), size = Size(barWidth, glyphHeight))
+        }
+        TransportIcon.STOP -> {
+            drawRect(color = color, topLeft = Offset(inset, inset), size = Size(glyphWidth, glyphHeight))
+        }
+        TransportIcon.SKIP -> {
+            val chevronWidth = glyphWidth * 0.44f
+            val chevronGap = glyphWidth - chevronWidth * 2f
+            val firstChevron = Path().apply {
+                moveTo(inset, inset)
+                lineTo(inset, inset + glyphHeight)
+                lineTo(inset + chevronWidth, inset + glyphHeight / 2f)
+                close()
+            }
+            val secondChevron = Path().apply {
+                val startX = inset + chevronWidth + chevronGap
+                moveTo(startX, inset)
+                lineTo(startX, inset + glyphHeight)
+                lineTo(startX + chevronWidth, inset + glyphHeight / 2f)
+                close()
+            }
+            drawPath(firstChevron, color = color)
+            drawPath(secondChevron, color = color)
+        }
     }
 }
+
+/** Story 2.28 (AC-1): the visible margin between a [TransportButton]'s 48dp circle and its glyph. */
+private val TRANSPORT_ICON_INSET = 15.dp

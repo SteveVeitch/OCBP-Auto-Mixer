@@ -87,15 +87,6 @@ class Deck(
     private val running = AtomicBoolean(false)
 
     /**
-     * sprint-change 2026-09-09 (deck-hold pre-decode): set by [prime] and cleared by [play] /
-     * [stop]. When true the decode-ahead loop fills the ring while [transportState] stays
-     * [DeckTransportState.STOPPED] — the deck is held (preloaded) for a deferred start. The loop
-     * decodes and pushes frames as long as `transportState == PLAYING || primed`.
-     */
-    @Volatile
-    private var primed = false
-
-    /**
      * sprint-change 2026-09-09 (follow-up): made `internal` so the naive decode-ahead thread
      * priority discipline (see [DECODE_AHEAD_THREAD_PRIORITY]) is assertable in `jvmTest` —
      * the same test seam pattern `DesktopAudioEngine` uses for its render-graph stages.
@@ -217,37 +208,40 @@ class Deck(
         }
     }
 
-    /** sprint-change 2026-09-09 (deck-hold pre-decode): starts the decode-ahead thread so it
-     *  fills the ring while the deck stays [DeckTransportState.STOPPED] (held for a deferred
-     *  start). This is the bridge between [load] (decoder ready, ring empty) and [play] (ring
-     *  drained by the writer): without priming the held deck's decode ring is empty when
-     *  [play] fires, so the writer underruns on the first ~few chunks (~49 at 10 ms each ≈ 0.5 s
-     *  of stutter at the transition). With priming the decode-ahead thread fills the ring to
-     *  capacity during the hold; [play] at the bar boundary flips [transportState] to PLAYING
-     *  (the already-running decode thread stops idling and starts pushing frames) and the writer
-     *  finds a full ring immediately — zero burst, plus the next track is decoded ahead of the mix
-     *  as the auto-DJ design intended.
+    /** sprint-change 2026-09-09 (deck-hold pre-decode); folded into a real [DeckTransportState.HELD]
+     *  state by Story 3.12 (Decision A, architect Winston 2026-09-14). Starts the decode-ahead
+     *  thread so it fills the ring while [transportState] moves to [DeckTransportState.HELD]
+     *  (held for a deferred start) rather than staying overloaded onto STOPPED. This is the
+     *  bridge between [load] (decoder ready, ring empty) and [play] (ring drained by the writer):
+     *  without priming the held deck's decode ring is empty when [play] fires, so the writer
+     *  underruns on the first ~few chunks (~49 at 10 ms each ≈ 0.5 s of stutter at the
+     *  transition). With priming the decode-ahead thread fills the ring to capacity during the
+     *  hold; [play] at the bar boundary flips [transportState] to PLAYING (the already-running
+     *  decode thread stops idling and starts pushing frames) and the writer finds a full ring
+     *  immediately — zero burst, plus the next track is decoded ahead of the mix as the auto-DJ
+     *  design intended.
      *
      *  The decode-ahead loop runs at [DECODE_AHEAD_THREAD_PRIORITY] (same low-priority policy as
-     *  [play]'s own thread). [play] on a primed deck simply flips [transportState] and clears
-     *  [primed] without attempting to start a second thread ([running] is already true). [stop]
-     *  also clears [primed] and joins the thread as usual.
+     *  [play]'s own thread). [play] on a held deck simply flips [transportState] to PLAYING
+     *  without attempting to start a second thread ([running] is already true). [stop] flips
+     *  [transportState] to STOPPED and joins the thread as usual.
      *
-     *  Deck layout during a primed hold:
-     *  - [transportState] = STOPPED (projection shows deck as stopped; decoder is present, so
+     *  Deck layout during a held hold:
+     *  - [transportState] = HELD (projection reports the deck as held/warmed, mapped to "Paused"
+     *    at the media-session boundary — Story 3.12 Decision C; decoder is present, so
      *    [isAtEndOfStream] is false — the natural-EOS sweep correctly skips this deck).
      *  - Engine-side: [AudioEnginePort.useDecodedTrackSource] already set;
      *    [AudioEnginePort.setDecodedSourcePaused] set to true by the caller; the writer skips
      *    the paused deck (no underrun while the ring fills).
      *  - Decode-ahead: thread running, fills decode ring to capacity then backs off (ring-full);
-     *    positionFrames stays at 0 while primed (sprint-change 2026-09-09: the prefill must not
+     *    positionFrames stays at 0 while held (sprint-change 2026-09-09: the prefill must not
      *    advance the projectable position - the incoming deck reports 0:00 until it actually
      *    plays, so the mix never appears out of phase by the prefill amount; the guard lives in
      *    [decodeAheadLoop]).
      */
     fun prime() {
         if (decoder == null) return
-        primed = true
+        transportState = DeckTransportState.HELD
         if (running.compareAndSet(false, true)) {
             val thread = Thread(::decodeAheadLoop, "ocbp-deck-decode-io")
             thread.isDaemon = true
@@ -260,7 +254,6 @@ class Deck(
     fun play() {
         if (decoder == null) return
         transportState = DeckTransportState.PLAYING
-        primed = false
         if (running.compareAndSet(false, true)) {
             val thread = Thread(::decodeAheadLoop, "ocbp-deck-decode-io")
             thread.isDaemon = true
@@ -295,7 +288,6 @@ class Deck(
             loadGeneration.incrementAndGet()
         }
         transportState = DeckTransportState.STOPPED
-        primed = false
         running.set(false)
         ioThread?.join(JOIN_TIMEOUT_MS)
         ioThread = null
@@ -366,7 +358,7 @@ class Deck(
     private fun decodeAheadLoop() {
         val chunk = FloatArray(CHUNK_FRAMES * CHANNELS)
         while (running.get()) {
-            if (transportState != DeckTransportState.PLAYING && !primed) {
+            if (transportState != DeckTransportState.PLAYING && transportState != DeckTransportState.HELD) {
                 Thread.sleep(IDLE_POLL_MS)
                 continue
             }
@@ -397,7 +389,7 @@ class Deck(
                 break
             }
             var offsetFrames = 0
-            while (offsetFrames < framesDecoded && running.get() && (transportState == DeckTransportState.PLAYING || primed)) {
+            while (offsetFrames < framesDecoded && running.get() && (transportState == DeckTransportState.PLAYING || transportState == DeckTransportState.HELD)) {
                 val remainingFrames = framesDecoded - offsetFrames
                 val slice = if (offsetFrames == 0) {
                     chunk
@@ -414,12 +406,12 @@ class Deck(
                     // `accepted`-frames count already computed as a side effect of feeding the
                     // ring buffer - see positionFrames' own KDoc for the "decode-ahead proxy, not
                     // true audible position" caveat.
-                    // sprint-change 2026-09-09 (deck-hold pre-decode): a PRIMED-but-held deck must
-                    // NOT advance the position proxy while it only pre-fills its ring. The incoming
+                    // sprint-change 2026-09-09 (deck-hold pre-decode): a HELD deck must NOT
+                    // advance the position proxy while it only pre-fills its ring. The incoming
                     // deck's audible position starts at 0:00 on play, so the proxy must read 0:00
                     // too - otherwise the deck appears ~2-3s (the prefill) into its track before it
                     // ever sounds, and the mix reads as out of phase.
-                    if (!primed) positionFrames += accepted
+                    if (transportState != DeckTransportState.HELD) positionFrames += accepted
                 }
             }
         }
