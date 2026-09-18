@@ -8,7 +8,7 @@
   "references": {
     "bmad-output": {
       "path": "./_bmad-output",
-      "description": "OCBP Racer BMAD artifacts — planning, implementation, and test outputs"
+      "description": "OCBP Auto Mixer BMAD artifacts — planning, implementation, and test outputs"
     }
   },
   "model": "opencode/big-pickle",

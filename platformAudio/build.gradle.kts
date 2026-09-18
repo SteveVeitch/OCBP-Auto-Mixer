@@ -145,7 +145,7 @@ tasks.register<Exec>("buildDesktopSoundTouch") {
         ?: "C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe"
     val srcDir = file("src/desktopMain/cpp")
     val buildDir = file("src/desktopMain/cpp/build")
-    val javaHome = System.getenv("JAVA_HOME") ?: "C:/Users/steve/AppData/Local/ocbp-tools/jdk-21.0.12+8"
+    val javaHome = System.getenv("JAVA_HOME") ?: "C:/Users/steve/.gradle/jdks/eclipse_adoptium-17-amd64-windows.2"
     commandLine(
         cmakePath,
         "-S", srcDir.absolutePath,

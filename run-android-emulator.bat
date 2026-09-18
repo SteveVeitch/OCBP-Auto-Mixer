@@ -12,7 +12,7 @@ cd /d "%~dp0"
 rem Uses the current user's own JDK/SDK installs (no hardcoded username) - only
 rem falls back to these defaults if the variables aren't already set in the
 rem environment.
-if "%JAVA_HOME%"=="" set "JAVA_HOME=%LOCALAPPDATA%\ocbp-tools\jdk-21.0.12+8"
+if "%JAVA_HOME%"=="" set "JAVA_HOME=%USERPROFILE%\.gradle\jdks\eclipse_adoptium-17-amd64-windows.2"
 if "%ANDROID_HOME%"=="" set "ANDROID_HOME=%LOCALAPPDATA%\Android\Sdk"
 
 if not exist "%JAVA_HOME%\bin\java.exe" (

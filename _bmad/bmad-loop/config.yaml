@@ -6,7 +6,7 @@
 
 # Core Configuration Values
 user_name: Steve
-project_name: OCBP Racer
+project_name: OCBP Auto Mixer
 communication_language: English
 document_output_language: English
 output_folder: "{project-root}/_bmad-output"

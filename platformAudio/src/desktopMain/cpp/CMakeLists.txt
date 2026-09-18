@@ -34,7 +34,7 @@ target_include_directories(ocbp_soundtouch PRIVATE
 if(DEFINED ENV{JAVA_HOME})
     set(JAVA_HOME_DIR $ENV{JAVA_HOME})
 else()
-    set(JAVA_HOME_DIR "C:/Users/steve/AppData/Local/ocbp-tools/jdk-21.0.12+8")
+    set(JAVA_HOME_DIR "C:/Users/steve/.gradle/jdks/eclipse_adoptium-17-amd64-windows.2")
 endif()
 
 target_include_directories(ocbp_soundtouch PRIVATE

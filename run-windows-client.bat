@@ -9,7 +9,7 @@ cd /d "%~dp0"
 
 rem Uses the current user's own JDK install (no hardcoded username) - only falls
 rem back to this default if JAVA_HOME isn't already set in the environment.
-if "%JAVA_HOME%"=="" set "JAVA_HOME=%LOCALAPPDATA%\ocbp-tools\jdk-21.0.12+8"
+if "%JAVA_HOME%"=="" set "JAVA_HOME=%USERPROFILE%\.gradle\jdks\eclipse_adoptium-17-amd64-windows.2"
 
 if not exist "%JAVA_HOME%\bin\java.exe" (
     echo ERROR: JAVA_HOME is not set and no JDK was found at "%JAVA_HOME%".
