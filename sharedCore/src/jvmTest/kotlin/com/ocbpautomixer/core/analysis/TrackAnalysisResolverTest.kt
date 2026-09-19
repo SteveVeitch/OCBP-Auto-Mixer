@@ -604,6 +604,76 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
     }
 
     @Test
+    fun `session-2 fix - detectAndPersist survives a mid-stream decoder throw and still converges`() {
+        // Session-2 regression: a corrupt/padded VBR tail that makes the REAL decoder throw (the
+        // same JLayer AIOOBE class verifyDecodedLength already guards) used to escape
+        // sampleForAnalysis into detectAndPersist's outer catch, returning Failed and persisting
+        // NOTHING — so the row stayed CURRENT_VERSION+waveform-null and the Story 5-3 backfill
+        // gate escalated it on every later load/scan forever (observed live on Moulin Rouge while
+        // Castles converged). 90 s of decodable audio = the full 60 s sampling window plus 30 s of
+        // drain before the tail blows up, exercising both guarded loops end to end.
+        val framesBeforeThrow = 48_000 * 90
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        val resolver = TrackAnalysisResolver(
+            decodePort = ThrowingTailDecodePort(framesBeforeThrow),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+            chunkPacingMs = 0L, // the scan runs zero-paced; keep the unit test fast too
+        )
+
+        val resolution = resolver.detectAndPersist(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Detected, "a tail throw must terminate at the last good chunk, never fail the whole pass")
+        assertEquals(128f, resolution.result.bpm)
+        assertEquals(framesBeforeThrow.toLong(), resolution.result.decodedTotalFrames, "the pass counts exactly the stream's genuinely decodable frames")
+        val stored = analysisRepository.loadAnalysis(trackId)
+        assertTrue(stored != null && !stored.waveformOverview.isNullOrEmpty(), "the row must be persisted WITH its waveform so the 5-3 gate stops escalating it")
+    }
+
+    @Test
+    fun `session-2 fix - detectAndPersist still fails closed when the very first chunk throws`() {
+        val resolver = TrackAnalysisResolver(
+            decodePort = ThrowingTailDecodePort(framesBeforeThrow = 0),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = AnalysisRepository(inMemoryDatabase()),
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+            chunkPacingMs = 0L,
+        )
+
+        assertEquals(TrackAnalysisResolver.Resolution.Failed, resolver.detectAndPersist(1L, source), "an immediately-undecodable stream stays fail-closed Failed")
+    }
+
+    @Test
+    fun `session-2 fix - detectAndPersist returns Failed when the sidecar write does not commit`() {
+        // Session-2 regression: a swallowed saveAnalysis returned Detected even though nothing was
+        // persisted — the scan's analyzedCount and the load lane claimed success for rows that
+        // re-detected (and possibly failed) on every later load/scan. A detection is a success only
+        // when its write actually committed, so a failing sidecar write must surface as Failed.
+        val driver: SqlDriver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, java.util.Properties())
+        AppDatabase.Schema.create(driver)
+        // Simulate a dead sidecar store: the analysis table is gone, so the save throws (pattern
+        // from MigrationTest's raw-SQL-on-a-trapped-driver approach).
+        driver.execute(null, "DROP TABLE IF EXISTS analysis", 0)
+        val database = AppDatabase(driver)
+        val trackId = insertTrack(database, source.uri)
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = AnalysisRepository(database),
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+            chunkPacingMs = 0L,
+        )
+
+        assertEquals(TrackAnalysisResolver.Resolution.Failed, resolver.detectAndPersist(trackId, source), "a detection whose write fails is not a success")
+    }
+
+    @Test
     fun `a source that cannot be decoded fails closed rather than throwing`() {
         val database = inMemoryDatabase()
         val trackId = insertTrack(database, source.uri)

@@ -151,7 +151,13 @@ fun App(
     // re-fetches only on actual change.
     var deck1Waveform by remember { mutableStateOf<List<Float>?>(null) }
     var deck2Waveform by remember { mutableStateOf<List<Float>?>(null) }
-    LaunchedEffect(deck1State.nowPlayingTrackId) {
+    // Diagnosis fix 2026-09-16 (session-2): keying on nowPlayingTrackId alone meant the fetch ran
+    // the moment a track loaded — BEFORE the analysis lane resolved — and never re-ran, so a
+    // successful in-session detection (bpm lands later via DeckAnalysisResolved, DeckState.kt:60)
+    // never painted its waveform strip for the rest of the session. Re-keying on (trackId, bpm)
+    // re-fetches exactly when this track's analysis resolves; a reload is still covered because
+    // DeckTrackLoaded resets bpm to null first (same trackId, changed bpm = new key).
+    LaunchedEffect(deck1State.nowPlayingTrackId, deck1State.bpm) {
         val trackId = deck1State.nowPlayingTrackId
         deck1Waveform = if (trackId == null) {
             null
@@ -161,7 +167,7 @@ fun App(
             }
         }
     }
-    LaunchedEffect(deck2State.nowPlayingTrackId) {
+    LaunchedEffect(deck2State.nowPlayingTrackId, deck2State.bpm) {
         val trackId = deck2State.nowPlayingTrackId
         deck2Waveform = if (trackId == null) {
             null

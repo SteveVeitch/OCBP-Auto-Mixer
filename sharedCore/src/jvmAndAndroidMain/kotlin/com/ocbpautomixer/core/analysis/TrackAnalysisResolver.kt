@@ -304,12 +304,24 @@ class TrackAnalysisResolver(
             } else {
                 raw.copy(decodedTotalFrames = decodedTotalFrames)
             }
-            runCatching { analysisRepository.saveAnalysis(trackId, result) }
+            // Diagnosis fix 2026-09-16 (session-2): the sidecar save used to be silently swallowed
+            // and every detection pass STILL returned Detected — the scan's analyzedCount and the
+            // load lane then reported success for rows that were never persisted, which re-detected
+            // (and possibly failed) on every later load/scan. A detection is a success only when
+            // its write actually committed; a failed save returns Failed so no caller claims a
+            // persisted row that is not there. The tag write is still attempted either way — a
+            // successful tag write lets the next resolve() converge through the tag fast-path even
+            // while the sidecar write is down.
+            val saveCommitted = runCatching { analysisRepository.saveAnalysis(trackId, result) }.isSuccess
             val savedBpm = result.bpm
             if (savedBpm != null && savedBpm.isPlausibleBpm()) {
                 runCatching { tagWriter.writeAnalysisTags(source, savedBpm, result.musicalKey) }
             }
-            Resolution.Detected(result)
+            if (saveCommitted) {
+                Resolution.Detected(result)
+            } else {
+                Resolution.Failed
+            }
         } catch (t: Throwable) {
             // Review, code review 2026-08-15: was `catch (e: Exception)`, contradicting this
             // method's own "never throws" contract — an Error (e.g. OutOfMemoryError, plausible
@@ -410,7 +422,19 @@ class TrackAnalysisResolver(
             var framesCollected = 0
             var decodedTotalFrames = 0L
             while (framesCollected < targetFrames) {
-                val framesDecoded = decoder.decodeNextChunk(chunk)
+                // Diagnosis fix 2026-09-16 (session-2): same corrupt-tail guard as the drain below
+                // and verifyDecodedLength — a real VBR tail that throws mid-decode ends the
+                // sampling window at the last good chunk, keeps whatever was already collected, and
+                // is analyzed exactly like an early end-of-stream. A throw on the very first chunk
+                // leaves `framesCollected == 0`, and the caller's empty-samples check still fails
+                // closed. Before this guard the throw escaped to detectAndPersist's outer catch,
+                // the whole detection pass returned Failed, NOTHING was persisted, and the track
+                // escalated through the 5-3 backfill gate on every later load/scan forever.
+                val framesDecoded = try {
+                    decoder.decodeNextChunk(chunk)
+                } catch (e: Exception) {
+                    break // analyzed up to the last good chunk
+                }
                 if (framesDecoded <= 0) break // end of stream — analyze whatever was collected
                 decodedTotalFrames += framesDecoded
                 val mono = stereoToMono(chunk, framesDecoded)
@@ -426,11 +450,15 @@ class TrackAnalysisResolver(
             // decoder to genuine end-of-stream (this is the one place a real full-stream decode
             // happens, reuse it instead of opening a second session) — pacing preserved throughout
             // so a long verification pass never starves a concurrently playing deck.
-            var framesDecoded = decoder.decodeNextChunk(chunk)
-            while (framesDecoded > 0) {
+            while (true) {
+                val framesDecoded = try {
+                    decoder.decodeNextChunk(chunk)
+                } catch (e: Exception) {
+                    break // verified up to the last good chunk
+                }
+                if (framesDecoded <= 0) break
                 decodedTotalFrames += framesDecoded
                 Thread.sleep(chunkPacingMs)
-                framesDecoded = decoder.decodeNextChunk(chunk)
             }
             return AnalysisDecode(monoFrames.copyOf(framesCollected), OUTPUT_SAMPLE_RATE, decodedTotalFrames)
         } finally {
