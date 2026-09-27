@@ -1496,6 +1496,10 @@ class MixerControllerTest {
          *  inject a port whose [DecodePort.canDecode] throws, forcing the cycle to fail inside the
          *  picker (default preserves every pre-existing test's benign fully-decodable port). */
         decodePort: DecodePort? = null,
+        /** Story 5-6 P9 (code review 2026-09-27): passed through to the fixture's [MixCycleEngine]
+         *  so a re-detecting AC-3 test can outlive the default 12-stalled-poll liveness cap on this
+         *  fixture's frozen fake master clock (the real audio clock advances; this one's static). */
+        mixEngineMaxStalledPolls: Int = MixCycleEngine.DEFAULT_MAX_STALLED_POLLS,
     ): MixCycleFixture {
         val decodePort = decodePort ?: FakeDecodePort(totalFrames = totalFrames)
         // Always-full ring: a committed deck stays PLAYING deterministically (see MixCycleEngineTest).
@@ -1535,6 +1539,7 @@ class MixerControllerTest {
             mixPlanRepository = mixPlanRepository,
             trackAnalysisResolver = resolver,
             libraryRepository = libraryRepository,
+            maxStalledPolls = mixEngineMaxStalledPolls,
         )
         val controller = MixerController(
             decks = mapOf(DeckId.DECK_1 to deck1, DeckId.DECK_2 to deck2),
@@ -1588,6 +1593,44 @@ class MixerControllerTest {
         assertTrue(
             fx.audioEnginePort.lastPublishedSnapshot?.schedule?.decks?.containsKey(DeckId.DECK_2) == true,
             "commit must republish the freed deck's schedule",
+        )
+    }
+
+    @Test
+    fun `Story 5_6 AC-3 - a tag-sourced waveform-less row is re-detected before commit and the lock rides the detector bpm - code review`() {
+        // Code review 2026-09-27: the engine must never commit a tag-sourced (CURRENT, waveform-less,
+        // lossy tag bpm) row verbatim. The poll gate escalates it to a real detection through the
+        // single resolver lane, so the committed deck lands the DETECTOR bpm (128) with an unclipped
+        // tempo lock 140/128 — never the tag fast path's integer 127.
+        val fx = newMixCycleController(
+            totalFrames = 48_000 * 4, // keep the paced detectAndPersist pass fast
+            mixEngineMaxStalledPolls = Int.MAX_VALUE, // the frozen fake clock must not trip the liveness guard mid-wait
+        )
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 140f, key = "8A", grid = BeatGrid.fromBpm(140f, 48_000))
+        val candidateId = insertTrack(fx.database, "file:///c.wav")
+        // The tag-sourced persistence shape: CURRENT, waveform-less, lossy integer-rounded bpm.
+        saveAnalysisRow(fx, candidateId, bpm = 127f, key = "9A", grid = BeatGrid.fromBpm(127f, 48_000), waveformOverview = null)
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        waitUntil(timeoutMs = 20_000) {
+            val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+            deck2.nowPlayingTrackId == candidateId && deck2.transportState == DeckTransportState.PLAYING
+        }
+        val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+        val bpm = deck2.bpm
+        val tempo = deck2.tempo
+        assertTrue(bpm != null, "the freed deck resolved its BPM through the detection lane")
+        assertFloatEquals(128f, bpm)
+        assertTrue(bpm != 127f, "DeckState.bpm is the DETECTOR value (128), never the tag fast path's 127")
+        assertTrue(tempo != null, "the freed deck's tempo locked")
+        assertFloatEquals(140f / 128f, tempo)
+        assertTrue(
+            tempo < 1.10f && tempo > 0.90f,
+            "the lock 140/128 ~= 1.094 must sit inside the open ±10% band unclipped — clamping would hide a stale tag commit",
         )
     }
 
@@ -2374,7 +2417,7 @@ class MixerControllerTest {
         waitUntil(timeoutMs = 8_000) {
             fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true
         }
-        // 174/128 = 1.359... is far outside FR-3.3's +-8% range; the reducer coerces it.
+        // 174/128 = 1.359... is far outside FR-3.3's +-10% strict band (Story 5.5); the reducer coerces it.
         assertFloatEquals(Command.TEMPO_MAX, fx.controller.state.value.decks.getValue(DeckId.DECK_2).tempo)
     }
 
@@ -2525,16 +2568,18 @@ class MixerControllerTest {
     @Test
     fun `Story 3_10 F3 - the pre-roll scales by the locked tempo into audible space - code review D2`() {
         // Decision D2 (2026-09-10): the measured grid anchor is SOURCE frames; audible frames =
-        // source/lockedTempo. A committed 118 BPM under a 128 BPM deck locks at 128/118 ≈ 1.0847
-        // raw, coerced by the reducer to TEMPO_MAX 1.08 — so the 11_250-frame source anchor becomes
-        // round(11_250 / 1.08) = 10_417 audible frames of pre-roll, never the unscaled 11_250.
+        // source/lockedTempo. A committed 118 BPM under a 128 BPM deck locks at 128/118 ≈ 1.0847 —
+        // inside the ±10% strict band (Story 5.5), so it rides the reducer UNCLIPPED (the old ±8%
+        // TEMPO_MAX cut it to 1.08) — and the 11_250-frame source anchor becomes
+        // round(11_250 / 1.0847) = 10_371 audible frames of pre-roll, never the unscaled 11_250.
         val fx = newMixCycleController()
         val playingId = insertTrack(fx.database, "file:///p.wav")
         saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
         val sourceAnchorFrames = 11_250L
         val candidateId = insertTrack(fx.database, "file:///c.wav")
         saveAnalysisRow(fx, candidateId, bpm = 118f, key = "8A", grid = BeatGrid.fromBpm(118f, 48_000, startFrame = sourceAnchorFrames))
-        val preRollFrames = 10_417L // round(11_250 / 1.08)
+        val expectedLockedTempo = 128f / 118f
+        val preRollFrames: Long = Math.round(sourceAnchorFrames.toDouble() / expectedLockedTempo.toDouble()) // round(10371.09) = 10_371
         fx.controller.start()
         fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
         waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
@@ -2546,7 +2591,7 @@ class MixerControllerTest {
             fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true &&
                 fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == candidateId
         }
-        assertEquals(1.08f, fx.controller.state.value.decks.getValue(DeckId.DECK_2).tempo, "the freed deck locks the coerced tempo")
+        assertFloatEquals(expectedLockedTempo, fx.controller.state.value.decks.getValue(DeckId.DECK_2).tempo)
 
         // Same committed boundary + 16-bar window as the Story 3.9 fixture math (the PLAYING deck's
         // grid/tempo are unchanged, so the outgoing ramp is byte-identical); only the INCOMING
@@ -2566,6 +2611,34 @@ class MixerControllerTest {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState,
 "crossing the tempo-scaled early start gate plays the phase-rolled candidate",
         )
+    }
+
+    @Test
+    fun `strict-band lock at 128 vs 116 rides through the reducer unclipped - Story 5_5`() {
+        // Story 5.5 regression (D1, code review 2026-09-27): the picker admits any candidate within
+        // ±10% of the playing BPM (HarmonicBpmPicker.BPM_TOLERANCE_FRACTION). 116 sits inside 128's
+        // strict band (diff 12 <= 12.8), so the auto-lock 128/116 = 1.10345... is a legitimate
+        // admitted lock — but it is ABOVE the old naive 1.10 cap, which would have cut it to 1.10
+        // and left the blend ~0.3% off-beat. The reciprocal bound 1/0.90 ≈ 1.1112 admits it exactly,
+        // so the tempo must land uncapped at the raw ratio.
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val candidateId = insertTrack(fx.database, "file:///c.wav")
+        saveAnalysisRow(fx, candidateId, bpm = 116f, key = "8A", grid = BeatGrid.fromBpm(116f, 48_000))
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        waitUntil(timeoutMs = 8_000) {
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true &&
+                fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == candidateId
+        }
+        val expectedLockedTempo = 128f / 116f
+        assertFloatEquals(expectedLockedTempo, fx.controller.state.value.decks.getValue(DeckId.DECK_2).tempo)
     }
 
     // --- Story 3.5: Continuous auto-DJ loop ---

@@ -99,8 +99,9 @@ internal fun eqDoubleTapToggle(value: Float): Float = when (value) {
 
 /**
  * Story 2.8: DESIGN.md's speed-bump token names a literal "−0.1/+0.1" delta, which cannot be a raw
- * multiplier step against this codebase's `[0.92, 1.08]` tempo range (a single bump would jump
- * more than half the entire range). `0.01f` is a 1%-of-normal-speed step per press, matching real
+ * multiplier step against this codebase's `[0.9091, 1.1112]` tempo range (the Story 5.5 reciprocal
+ * bounds `1/1.10 ≈ 0.9091` … `1/0.90 ≈ 1.1112`; a single bump would jump more than half the entire
+ * range). `0.01f` is a 1%-of-normal-speed step per press, matching real
  * CDJ fine-tempo-nudge granularity — the button's visible label stays "−0.1"/"+0.1" per DESIGN.md's
  * literal spec (designer-facing shorthand); the applied multiplier delta is this constant.
  */

@@ -307,9 +307,20 @@ sealed interface Command {
     data class SessionRestored(val mixerState: MixerState) : Command
 
     companion object {
-        /** FR-3.3's ±8% DJ-standard BPM tolerance — the real, reducer-enforced tempo range (Story 2.8; promoted from `DeckColumn`'s Story 2.6 display-only constants). */
-        const val TEMPO_MIN = 0.92f
-        const val TEMPO_MAX = 1.08f
+        /**
+         * FR-3.3's BPM tolerance — the real, reducer-enforced tempo range. Story 5.5 (D1 code review
+         * 2026-09-27): the picker admits any candidate within ±10% of the playing BPM
+         * ([HarmonicBpmPicker.BPM_TOLERANCE_FRACTION]), but the auto-lock lands at
+         * `playingBpm / chosenBpm` — so the true edge locks are the RECIPROCALS of the band edges:
+         * fastest = 1 / (1 − 0.10) ≈ 1.1112 (a candidate 10% below the playing BPM), slowest =
+         * 1 / (1 + 0.10) ≈ 0.9091 (a candidate 10% above). The naive 0.90/1.10 window left admitted
+         * fast-side locks clipped up to ~1% off-beat (117 of 2_561 admitted BPMs in one measured
+         * sample). These reciprocal bounds cover the strict band EXACTLY; a survival-rung ±20%
+         * winner still gets clipped to the band edge by design (its documented least-bad AD-7
+         * character).
+         */
+        const val TEMPO_MIN = 1f / 1.10f
+        const val TEMPO_MAX = 1f / 0.90f
 
         /** The exact in-flight-analysis message `MixerReducer`/`MixerController` compare against — matches Story 2.4's `ANALYZING_MESSAGE`. */
         const val ANALYZING_MESSAGE = "Detecting BPM/key\u2026"

@@ -67,10 +67,20 @@ class HarmonicBpmPickerTest {
 
         fun id(uri: String) = trackId(database, uri)
 
-        fun analyze(uri: String, bpm: Float?, key: String?) {
+        fun analyze(uri: String, bpm: Float?, key: String?, tagSourced: Boolean = false) {
             analysisRepository.saveAnalysis(
                 id(uri),
-                AnalysisResult(analysisVersion = 1, bpm = bpm, musicalKey = key, beatGrid = null),
+                AnalysisResult(
+                    // Story 5-6: seeds are CURRENT_VERSION; a detector-analyzed seed carries the
+                    // waveform completeness record (so AnalysisResult.isAnalysisComplete holds),
+                    // while a tagSourced seed models a tag fast-path row — bpm/key from the (integer-
+                    // rounded) MP3 tag, waveformOverview null because no decode ever ran.
+                    analysisVersion = AnalysisResult.CURRENT_VERSION,
+                    bpm = bpm,
+                    musicalKey = key,
+                    beatGrid = null,
+                    waveformOverview = if (tagSourced) null else listOf(0.25f, 0.5f, 1f, 0.5f),
+                ),
             )
         }
 
@@ -349,6 +359,69 @@ class HarmonicBpmPickerTest {
         assertEquals(true, plan.analysisPending)
         assertEquals(null, plan.chosenBpm)
         assertEquals(null, plan.chosenKey)
+    }
+
+    @Test
+    fun `Story 5_6 - a tag-sourced candidate is last-resort and loses to an analyzed in-tolerance candidate`() {
+        // A tag fast-path row carries a non-null BPM/key (from the MP3 tag, integer-rounded and
+        // never decoded) but null waveformOverview — it must be classified exactly like an
+        // analysis-pending candidate: never a best/harmonic match, never the winner by tag BPM
+        // alone when an analyzed candidate exists.
+        val fx = Fixture(inMemoryDatabase())
+        fx.ingest(
+            mapOf(
+                "/m/playing.mp3" to tags("Playing"),
+                "/m/tagSourced.mp3" to tags("Aardvark"), // sorts FIRST - a list-order win if trusted
+                "/m/analyzed.mp3" to tags("Zzz"),
+            ),
+        )
+        fx.analyze("/m/playing.mp3", bpm = 128f, key = "8A")
+        // Would be a stage-0 HARMONIC match (127 vs 128, 9A compatible with 8A) if the tag value
+        // were trusted — but it is tag-sourced, so it must lose to the analyzed candidate.
+        fx.analyze("/m/tagSourced.mp3", bpm = 127f, key = "9A", tagSourced = true)
+        fx.analyze("/m/analyzed.mp3", bpm = 130f, key = "9A")
+
+        val plan = fx.picker().pickNext(
+            sessionId = "s1",
+            decisionFrame = 0L,
+            activeFilter = LibraryFilter(),
+            playingTrackId = fx.id("/m/playing.mp3"),
+            playingBpm = 128f,
+        )
+
+        checkNotNull(plan)
+        assertEquals(fx.id("/m/analyzed.mp3"), plan.chosenTrackId)
+        assertEquals(MatchType.HARMONIC, plan.matchType)
+        assertEquals(false, plan.analysisPending)
+    }
+
+    @Test
+    fun `Story 5_6 - a tag-sourced candidate ranks at the stage 4 last-resort tail, never as a harmonic best`() {
+        val fx = Fixture(inMemoryDatabase())
+        fx.ingest(
+            mapOf(
+                "/m/playing.mp3" to tags("Playing"),
+                "/m/tagSourced.mp3" to tags("TagSourced"),
+                "/m/analyzed.mp3" to tags("Analyzed"),
+            ),
+        )
+        fx.analyze("/m/playing.mp3", bpm = 128f, key = "8A")
+        fx.analyze("/m/tagSourced.mp3", bpm = 127f, key = "9A", tagSourced = true)
+        fx.analyze("/m/analyzed.mp3", bpm = 127f, key = "9A")
+
+        val ranked = fx.picker().rankCandidates(
+            sessionId = "s1",
+            decisionFrame = 0L,
+            activeFilter = LibraryFilter(),
+            playingTrackId = fx.id("/m/playing.mp3"),
+            playingBpm = 128f,
+        )
+
+        assertEquals(listOf(MatchType.HARMONIC, MatchType.BPM_ONLY), ranked.ordered.map { it.matchType })
+        assertEquals(0, ranked.ordered[0].stage)
+        assertEquals(4, ranked.ordered[1].stage, "the tag-sourced candidate lands at the last-resort tail, never a harmonic/best rung")
+        assertEquals(true, ranked.ordered[0].isAnalysisComplete)
+        assertEquals(false, ranked.ordered[1].isAnalysisComplete)
     }
 
     @Test

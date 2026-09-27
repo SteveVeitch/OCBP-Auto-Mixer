@@ -315,3 +315,11 @@ Review of the Task 7.1 tempo-reset patch (`DeckTrackLoaded` writes `tempo = 1.0f
 ## Deferred from: code review of 2-26-per-deck-gain-fader (2026-09-10)
 
 - **Restored mid-hold gain is silently dropped on reconnect** (defer). A user-held gain (static render hold envelope) is not part of the persisted session contract — holds are render-side, live objects; on session restore/reconnect the deck re-arms fresh, dropping the held value with no surface indication, and if the reconnect fails the restored state flag can desync from the render. Low real-world likelihood (mid-hold + restore overlap). Properly re-creating the hold requires persisting the hold alongside the mix timeline — beyond this story's scope. (MixerController.kt)
+
+
+## Deferred from: code review of 5-6-tag-sourced-bpm-under-analysis (2026-09-27)
+
+- **Persisted MixPlan.analysisPending semantics widened (winner-bpm-null --> also 'needs re-detection before use') with no schema version marker.** MixPlan is a Story 3.7 frozen contract (AD-12); the live engine uildPlan path never sets it (default false), so pickNext and the engine disagree on its meaning. (MixPlan.kt:85, HarmonicBpmPicker.kt:171)
+- **pickNext (no production caller) now diverges from the ladder selection policy.** A tag-sourced out-of-tolerance BPM becomes a tier-3 winner where pickNext previously returned null, and the class KDoc still claims the picker is 'not wired into MixerController'. Pre-existing dead-code drift, unchanged by Story 5-6. (HarmonicBpmPicker.kt)
+- **AnalysisResult.isAnalysisComplete is a row-shape coincidence, not a provenance fact.** Merge-preserve (AnalysisRepository.kt:39) means a stale-version waveform-bearing row re-saved by the tag-hit path keeps its waveform and certifies a tag BPM as detector-grade; narrow (stale-version-only) and a real fix needs the provenance field the story deliberately rejected. (AnalysisResult.kt:49-62)
+- **Force-track branch commits nalysis?.bpm verbatim with no completeness gate.** Pre-existing; outside AC-1's letter (picker candidates), but that value then drives the tempo lock at MixerController.kt:1928-1929. (MixCycleEngine.kt:197-209)

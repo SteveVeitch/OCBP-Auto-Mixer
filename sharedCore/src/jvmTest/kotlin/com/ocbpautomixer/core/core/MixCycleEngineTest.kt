@@ -22,6 +22,7 @@ import com.ocbpautomixer.core.metadata.PoolStateRepository
 import com.ocbpautomixer.core.metadata.TagExtractor
 import com.ocbpautomixer.core.metadata.TagReadResult
 import com.ocbpautomixer.core.metadata.TagWriter
+import com.ocbpautomixer.core.metadata.TrackTags
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 import com.ocbpautomixer.core.mixplan.HarmonicBpmPicker
 import com.ocbpautomixer.core.mixplan.MatchType
@@ -142,6 +143,13 @@ private class NoTagExtractor : TagExtractor {
     override fun extract(source: AudioSource): TagReadResult = TagReadResult.Ok(null)
 }
 
+/** Story 5-6 P11: a track whose MP3 tags are plausible — the resolver's tag fast path returns an
+ *  Instant CURRENT row (lossy integer-rounded bpm, no waveform) WITHOUT any real decode. */
+private class PlausibleTagExtractor(private val bpm: Float = 127f, private val key: String = "9A") : TagExtractor {
+    override fun extract(source: AudioSource): TagReadResult =
+        TagReadResult.Ok(TrackTags(bpm = bpm, musicalKey = key))
+}
+
 private class EngineTagWriter : TagWriter {
     override fun writeAnalysisTags(source: AudioSource, bpm: Float, musicalKey: String?): Boolean = true
 }
@@ -169,12 +177,18 @@ class MixCycleEngineTest {
             override fun detectKey(samples: FloatArray, sampleRate: Int): String? = "8A"
             override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
                 BeatGrid(startFrame = startFrame, intervalFrames = 1000L)
+            // Story 5-6 code review: the fixture's detection port is waveform-capable so a genuine
+            // detection pass writes a Story 5-3-complete row (waveform non-null) — the awaitAnalysis
+            // poll gate accepts exactly those, and there is no decodedTotalFrames arm to lean on.
+            override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray =
+                floatArrayOf(0.25f, 0.5f, 1f, 0.5f)
         },
         openThrowsForUris: Set<String> = emptySet(),
         totalFrames: Int = 5_000_000,
         val analysisCommitWaitFrames: Long = 4_800L,
         val advancePerCall: Long = 0L,
         val maxStalledPolls: Int = MixCycleEngine.DEFAULT_MAX_STALLED_POLLS,
+        tagExtractor: TagExtractor = NoTagExtractor(),
     ) {
         val database = engineInMemoryDatabase()
         val decodePort = EngineFakeDecodePort(decodable = decodable, totalFrames = totalFrames, openThrowsForUris = openThrowsForUris)
@@ -191,14 +205,14 @@ class MixCycleEngineTest {
         val mixPlanRepository = MixPlanRepository(database)
         val libraryRepository = LibraryRepository(
             database,
-            tagExtractor = NoTagExtractor(),
+            tagExtractor = tagExtractor,
             sourceFileName = { null },
         )
         val resolver = TrackAnalysisResolver(
             decodePort = decodePort,
             analyzer = Analyzer(detectionPort),
             analysisRepository = analysisRepository,
-            tagExtractor = NoTagExtractor(),
+            tagExtractor = tagExtractor,
             tagWriter = EngineTagWriter(),
             // Diagnosis fix 2026-09-15: zero out the real 50 ms inter-chunk pacing — detection now
             // full-decodes the stream to verify its length, and at the production pace this
@@ -248,6 +262,191 @@ class MixCycleEngineTest {
                 ),
             )
         }
+
+        /** Story 5-6: models a tag fast-path row — CURRENT_VERSION, integer-rounded bpm/key from the
+         *  MP3 tag, waveformOverview null because no decode ever ran. Unlike [analyze], the resolver
+         *  escalates this to NeedsDetection, so the engine MUST surface loading and re-detect before
+         *  committing (never trust the lossy tag value as detector-grade). */
+        fun analyzeTagSourced(trackId: Long, bpm: Float?, key: String?) {
+            analysisRepository.saveAnalysis(
+                trackId,
+                AnalysisResult(
+                    analysisVersion = AnalysisResult.CURRENT_VERSION,
+                    bpm = bpm,
+                    musicalKey = key,
+                    beatGrid = null,
+                    waveformOverview = null,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun `Story 5_6 - a tag-sourced candidate is re-detected before commit and commits the detector's full-precision bpm`() = runBlocking {
+        // A tag fast-path row carries an integer-rounded LOSSY bpm the moment no real decode ever
+        // ran (waveformOverview == null). The AD-8 commit gate must not pass that value off as
+        // detector-grade: surface loading, re-detect through the single resolver lane (which
+        // escalates a waveform-less CURRENT row to NeedsDetection), and commit the full-precision
+        // bpm the detector actually lands.
+        val fx = Fixture(
+            maxStalledPolls = Int.MAX_VALUE, // the fake master clock never advances (see the pending test)
+            totalFrames = 48_000 * 4, // keep the paced detectAndPersist pass fast
+            detectionPort = object : DetectionPort {
+                override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float = 126.3021f
+                override fun detectKey(samples: FloatArray, sampleRate: Int): String? = "9A"
+                override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
+                    BeatGrid(startFrame = startFrame, intervalFrames = 1000L)
+                // Story 5-6 code review: the landed row must be waveform-bearing so the poll's
+                // waveform arm admits it (there is no longer a decodedTotalFrames arm to lean on).
+                override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray =
+                    floatArrayOf(0.25f, 0.5f, 1f, 0.5f)
+            },
+        )
+        val tagSourcedId = fx.insertTrack("file:///a.wav")
+        fx.analyzeTagSourced(tagSourcedId, bpm = 127f, key = "9A") // lossy tag value - would look like a strict harmonic best if trusted
+        fx.analyze(999L, bpm = 128f, key = "8A") // playing reference, detector-complete
+
+        val events = mutableListOf<MixCycleEvent>()
+        val outcome = withTimeout(60_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = 999L,
+                playingBpm = 128f,
+                onEvent = events::add,
+            )
+        }
+
+        val committed = assertIs<MixCycleOutcome.Committed>(outcome)
+        assertEquals(tagSourcedId, committed.plan.chosenTrackId)
+        assertEquals(
+            126.3021f,
+            committed.plan.chosenBpm,
+            "the plan records the DETECTOR's full-precision bpm, never the lossy integer-rounded tag value",
+        )
+        assertFalse(committed.plan.candidatePool.single { it.trackId == tagSourcedId }.attemptFailed, "re-detection succeeded - the commit is real, not a fall-through")
+        assertTrue(
+            events.any { it is MixCycleEvent.Loading && it.deckId == DeckId.DECK_2 && it.message == Command.ANALYZING_MESSAGE },
+            "a tag-sourced candidate must surface the loading state while re-detection runs (AD-8)",
+        )
+        assertEquals(DeckTransportState.PLAYING, fx.deck2.transportState)
+    }
+
+    @Test
+    fun `Story 5_6 - the picker demotes a tag-sourced row below a complete in-band candidate - code review`() = runBlocking {
+        // Code review 2026-09-27: the single-candidate test cannot prove demotion, so this adds the
+        // second complete pool member. The tag-sourced row CLAIMS 9A (harmonically compatible with
+        // the playing 8A) at 127 within the strict band — a tier-1 HARMONIC winner IF the lossy tag
+        // were trusted. It must instead be classified tier-3 incomplete and demoted to the stage-4
+        // tail, so a lower-priority but detector-complete in-band candidate (125, non-harmonic 2A =
+        // stage-2 BPM_ONLY) commits first.
+        val fx = Fixture(
+            maxStalledPolls = Int.MAX_VALUE,
+            totalFrames = 48_000 * 4,
+            detectionPort = object : DetectionPort {
+                override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float = 126.3021f
+                override fun detectKey(samples: FloatArray, sampleRate: Int): String? = "9A"
+                override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
+                    BeatGrid(startFrame = startFrame, intervalFrames = 1000L)
+                override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray =
+                    floatArrayOf(0.25f, 0.5f, 1f, 0.5f)
+            },
+        )
+        val tagSourcedId = fx.insertTrack("file:///a.wav")
+        fx.analyzeTagSourced(tagSourcedId, bpm = 127f, key = "9A") // would be a harmonic best if the tag were trusted
+        val completeId = fx.insertTrack("file:///b.wav")
+        fx.analyze(completeId, bpm = 125f, key = "2A") // detector-complete, in-band, deliberately non-harmonic
+        fx.analyze(999L, bpm = 128f, key = "8A") // playing reference, detector-complete
+
+        val events = mutableListOf<MixCycleEvent>()
+        val outcome = withTimeout(20_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = 999L,
+                playingBpm = 128f,
+                onEvent = events::add,
+            )
+        }
+
+        val committed = assertIs<MixCycleOutcome.Committed>(outcome)
+        assertEquals(
+            completeId,
+            committed.plan.chosenTrackId,
+            "the complete in-band candidate must outrank the demoted tag-sourced row",
+        )
+        assertEquals(MatchType.BPM_ONLY, committed.plan.matchType)
+        assertEquals(125f, committed.plan.chosenBpm)
+        assertFalse(committed.plan.exhausted)
+        assertTrue(
+            committed.plan.candidatePool.any { it.trackId == tagSourcedId },
+            "the demoted tag-sourced row is still recorded in the plan for inspectability (AD-6)",
+        )
+        assertTrue(events.isEmpty(), "the winner is detector-complete - no loading/re-detection fired")
+        val poolState = fx.poolStateRepository.get("s1")
+        assertTrue(poolState != null && !poolState.exhausted)
+        assertEquals(2L, poolState.totalPoolSize)
+        assertEquals(
+            1L,
+            poolState.analysisPendingCount,
+            "the tag-sourced row is the only analysis-pending member under Story 5-6 completeness",
+        )
+        assertEquals(DeckTransportState.PLAYING, fx.deck2.transportState)
+    }
+
+    @Test
+    fun `Story 5_6 - a plausible MP3-tag fast path never commits the tag bpm - re-detection first - code review`() = runBlocking {
+        // Code review 2026-09-27 (D1): the resolver's tag fast path (TrackAnalysisResolver.kt:218-251)
+        // returns an Instant CURRENT row carrying the lossy tag bpm with NO waveform when a track's
+        // MP3 tags are plausible but it has no sidecar row yet. Before the fix awaitAnalysis returned
+        // that Instant verbatim and committed the tag value as if it were detector-grade. The typed
+        // P4 guard now refuses non-definitive Instants (bpm != null && waveformOverview == null) and
+        // escalates to a real detection through the single resolver lane.
+        val fx = Fixture(
+            maxStalledPolls = Int.MAX_VALUE,
+            totalFrames = 48_000 * 4,
+            tagExtractor = PlausibleTagExtractor(bpm = 127f, key = "9A"),
+            detectionPort = object : DetectionPort {
+                override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float = 126.3021f
+                override fun detectKey(samples: FloatArray, sampleRate: Int): String? = "9A"
+                override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
+                    BeatGrid(startFrame = startFrame, intervalFrames = 1000L)
+                override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray =
+                    floatArrayOf(0.25f, 0.5f, 1f, 0.5f)
+            },
+        )
+        val tagOnlyId = fx.insertTrack("file:///a.wav") // NO sidecar row — the plausible tag is the only source
+        fx.analyze(999L, bpm = 128f, key = "8A") // playing reference, detector-complete
+
+        val events = mutableListOf<MixCycleEvent>()
+        val outcome = withTimeout(60_000) {
+            fx.engine.runCycle(
+                sessionId = "s1",
+                activeFilter = LibraryFilter(),
+                playingDeckId = DeckId.DECK_1,
+                freedDeckId = DeckId.DECK_2,
+                playingTrackId = 999L,
+                playingBpm = 128f,
+                onEvent = events::add,
+            )
+        }
+
+        val committed = assertIs<MixCycleOutcome.Committed>(outcome)
+        assertEquals(tagOnlyId, committed.plan.chosenTrackId)
+        assertEquals(
+            126.3021f,
+            committed.plan.chosenBpm,
+            "the detector's value lands, never the tag's integer-rounded 127",
+        )
+        assertTrue(
+            events.any { it is MixCycleEvent.Loading && it.message == Command.ANALYZING_MESSAGE },
+            "the tag fast path must surface loading while re-detection runs",
+        )
+        assertEquals(DeckTransportState.PLAYING, fx.deck2.transportState)
     }
 
     @Test

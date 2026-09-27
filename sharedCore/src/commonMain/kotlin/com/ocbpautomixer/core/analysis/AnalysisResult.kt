@@ -46,6 +46,21 @@ data class AnalysisResult(
      */
     val waveformOverview: List<Float>? = null,
 ) {
+    /**
+     * Story 5-6: a row counts as DETECTOR-complete only when it carries the completeness record — a
+     * CURRENT_VERSION bpm AND a non-null [waveformOverview]. The tag/sidecar fast paths never
+     * decode, so their rows carry `bpm != null` but `waveformOverview == null` — the integer-rounded,
+     * lossy tag value (measured real-world: tag `115` vs the detector's `115.8066`). [TrackAnalysisResolver]'s
+     * Story 5-3 gate escalates exactly these (`TrackAnalysisResolver.kt:149-151`); the auto-DJ
+     * lane reads this same marker through this property so the picker and commit gate classify
+     * tag-sourced rows as under-analysis too (AD-8: never score or commit the tag value as if it
+     * were detector-grade). Detector-analyzed rows always carry a waveform (even an empty list for
+     * a degenerate input), so they stay complete/instant — the escalation only ever applies to
+     * waveform-less CURRENT_VERSION rows (NFR-3).
+     */
+    val isAnalysisComplete: Boolean
+        get() = analysisVersion == CURRENT_VERSION && bpm != null && waveformOverview != null
+
     companion object {
         // Bumped 1 -> 2 by the Story 3.10 code review (2026-09-10, decision D1): Story 3.10 F1/F4
         // changed the detection algorithm AND its output semantics (fractional-lag BPM + a measured

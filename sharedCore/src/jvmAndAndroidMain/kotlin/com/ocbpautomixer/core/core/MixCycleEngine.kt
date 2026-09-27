@@ -245,9 +245,14 @@ class MixCycleEngine(
             val source = audioSourceFor(candidate.track.uri)
             var bpm = candidate.bpm
             var landedKey: String? = null
-            if (bpm == null) {
-                // AD-8: analysis-pending - surface loading, kick detection through the single
-                // resolver lane, and wait a bounded time. Never commit unanalyzed.
+            if (!candidate.isAnalysisComplete) {
+                // AD-8 / Story 5-6: "analysis-pending" is not only `bpm == null` — a tag-sourced
+                // candidate arrives with a non-null but LOSSY integer-rounded BPM and never decoded
+                // (its sidecar row has waveformOverview == null, Story 5-3's completeness record).
+                // Never commit that tag value as if it were detector-grade: surface loading, kick
+                // detection through the single resolver lane (which already escalates waveform-less
+                // CURRENT_VERSION rows to NeedsDetection), and wait bounded — exactly the never-
+                // analyzed path, no second detection lane.
                 onEvent(MixCycleEvent.Loading(freedDeckId, Command.ANALYZING_MESSAGE))
                 val landed = awaitAnalysis(trackId = candidate.track.id, source = source)
                 if (landed == null || landed.bpm == null) continue
@@ -295,7 +300,12 @@ class MixCycleEngine(
                 ranked = ranked,
                 chosen = candidate.track,
                 chosenBpm = bpm,
-                chosenKey = landedKey ?: candidate.key,
+                // Code review 2026-09-27 (D2): once awaitAnalysis re-detected this candidate, the
+                // plan records ONLY what detection landed — never the pre-detection key
+                // candidate.key carried (for a pending candidate that key is the lossy tag value
+                // Story 5-6 refuses to trust). Directly-ranked (detector-complete) candidates keep
+                // their own key; those never touch landedKey.
+                chosenKey = if (candidate.isAnalysisComplete) candidate.key else landedKey,
                 matchType = candidate.matchType,
                 failedTrackIds = failedTrackIds,
                 decisionFrame = decisionFrame,
@@ -337,7 +347,11 @@ class MixCycleEngine(
      * land, kicking detection through the single resolver lane. Returns the landed result, or
      * null when the bound elapsed without a definitive answer. A CURRENT_VERSION sidecar row
      * with a null BPM is definitive ("detection ran, found nothing") and returns immediately —
-     * an unanalyzable track must not stall every future cycle for the full bound.
+     * an unanalyzable track must not stall every future cycle for the full bound. Story 5-6: a
+     * CURRENT_VERSION row written only by a tag/sidecar fast-path (lossy integer-rounded bpm, null
+     * waveform) is NOT definitive — the poll keeps waiting until the re-detection this function
+     * launched lands a row only a genuine detection pass writes (waveform-bearing, or a null bpm);
+     * the resolver already escalates such rows to NeedsDetection on the fast path.
      *
      * The frame-clock deadline only advances while the audio output runs; if the clock freezes
      * mid-wait (output stopped/lost after the cycle began), the deadline would never trip and
@@ -351,7 +365,17 @@ class MixCycleEngine(
         val fast = withContext(Dispatchers.IO) {
             runCatching { trackAnalysisResolver.resolve(trackId, source) }.getOrNull()
         }
-        if (fast is TrackAnalysisResolver.Resolution.Instant) return fast.result
+        // Story 5-6 / code review 2026-09-27: a tag fast-path Instant is CURRENT_VERSION with a
+        // plausible integer-rounded bpm but waveformOverview == null (no decode ever ran) — the SAME
+        // lossy shape the poll gate below refuses. Only the resolver's genuinely definitive shapes
+        // exit here: "detection ran, found nothing" (bpm == null) or a waveform-bearing row. Anything
+        // else falls through to the re-detection this function itself kicks (the resolver already
+        // escalates waveform-less rows to NeedsDetection, so an Instant here is a fresh tag hit).
+        if (fast is TrackAnalysisResolver.Resolution.Instant &&
+            (fast.result.bpm == null || fast.result.waveformOverview != null)
+        ) {
+            return fast.result
+        }
 
         val detectionJob = scope.launch {
             // handoff/sprint-change 2026-09-09: the paced detectAndPersist decode must run on the
@@ -370,8 +394,34 @@ class MixCycleEngine(
                 delay(pollIntervalMs)
                 val cached = runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()
                 if (cached != null && cached.analysisVersion == AnalysisResult.CURRENT_VERSION) {
-                    return cached
+                    // Story 5-6 / code review 2026-09-27: CURRENT_VERSION alone is NOT final for the
+                    // auto-DJ commit. A row a detection pass actually wrote is definitive in TWO
+                    // distinguishable shapes:
+                    //   - bpm == null                -> "detection ran, found nothing" (unanalyzable;
+                    //                                 a CURRENT waveform-bearing row with null BPM hits
+                    //                                 this, preserving the old found-nothing early-out);
+                    //   - waveformOverview != null   -> detector-complete per Story 5-3's gate (the
+                    //                                 real KotlinDetectionPort always produces one,
+                    //                                 even empty).
+                    // The 2026-09-15 decodedTotalFrames diagnostic marker was a provisional THIRD
+                    // shape; code review removed it because MixerController's scan lane writes
+                    // decodedTotalFrames onto waveform-less tag rows, which made a lossy tag row
+                    // "definitive" after a single scan — exactly the collision Story 5-6 exists to
+                    // prevent. Handler waveform-bearing writes are the only trusted proof a
+                    // detection ran.
+                    // A tag-sourced row (CURRENT + integer-rounded lossy bpm + null overview) is NONE
+                    // of these — WITH or without a scan-written decodedTotalFrames marker, the marker
+                    // is now meaningless here. So the poll keeps waiting for the re-detection this
+                    // function itself kicked — never returning the lossy value to be committed as
+                    // detector-grade.
+                    if (cached.bpm == null || cached.waveformOverview != null) {
+                        return cached
+                    }
                 }
+                // Code review 2026-09-27: once the detection job is COMPLETED and the poll still sees
+                // no definitive row, no further write will ever land — stop waiting and treat the
+                // candidate as never-landed (the same null the deadline/stall escapes return).
+                if (detectionJob.isCompleted) return null
                 val now = audioEnginePort.currentFrame()
                 stalledPolls = if (now == lastFrame) stalledPolls + 1 else 0
                 lastFrame = now

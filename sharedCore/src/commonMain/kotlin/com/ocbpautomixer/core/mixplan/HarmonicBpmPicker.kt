@@ -15,7 +15,8 @@ import kotlin.uuid.Uuid
  * One candidate's position in [HarmonicBpmPicker.rankCandidates]' ordered output (Story 3.3's
  * AD-7 softening ladder). [stage] documents which rung admitted it (0 = strict ±10% + Camelot,
  * 1 = widened ±20% + Camelot, 2 = strict ±10% any key, 3 = least-bad by BPM distance among
- * analyzed candidates, 4 = analysis-pending last resort); [matchType] is the classification a
+ * analyzed candidates, 4 = last resort: analysis-pending OR under-analysis tag-sourced rows);
+ * [matchType] is the classification a
  * committed plan would record for it ([MatchType.HARMONIC] for stages 0-1, [MatchType.BPM_ONLY]
  * for stages 2 and 4, [MatchType.LEAST_BAD] for stage 3).
  */
@@ -27,6 +28,13 @@ data class RankedCandidate(
     val matchType: MatchType,
     val bpmScore: Float,
     val harmonicScore: Float,
+    /**
+     * Story 5-6: whether the row is DETECTOR-complete ([AnalysisResult.isAnalysisComplete]). A tag-
+     * sourced candidate carries a non-null [bpm] but never decoded — it must still be re-detected
+     * before commit, so the engine's commit gate reads this exactly like a null bpm ("analysis-
+     * pending"), never committing the lossy tag value as if it were detector-grade.
+     */
+    val isAnalysisComplete: Boolean,
 )
 
 /**
@@ -116,7 +124,7 @@ class HarmonicBpmPicker(
 
         for (track in pool) {
             val analysis = analysisRepository.loadAnalysis(track.id)
-            val scored = score(track, analysis?.bpm, analysis?.musicalKey, playingBpm, playingKey)
+            val scored = score(track, analysis?.bpm, analysis?.musicalKey, playingBpm, playingKey, analysis?.isAnalysisComplete == true)
             candidateRecords += scored.toCandidateRecord()
 
             if (scored.tier == null) continue // known bpm, outside tolerance - not eligible this cycle
@@ -157,8 +165,10 @@ class HarmonicBpmPicker(
             matchType = if (winner.tier == 1) MatchType.HARMONIC else MatchType.BPM_ONLY,
             // Reflects the WINNING candidate's own analysis state, never the reference's - a
             // tier-3 winner picked only because playingBpm was null still has analysisPending =
-            // false when its own bpm/key are fully resolved (see Dev Notes).
-            analysisPending = winner.bpm == null,
+            // false when its own bpm/key are fully resolved (see Dev Notes). Story 5-6: a tag-
+            // sourced winner (non-null BPM, no waveform) is also incomplete -> analysisPending =
+            // true, so a downstream commit gate must re-detect before treating its bpm as real.
+            analysisPending = !winner.analysisComplete,
         )
         mixPlanRepository.recordPlan(plan)
         return plan
@@ -176,7 +186,7 @@ class HarmonicBpmPicker(
      * 1. Widened ±[WIDENED_BPM_TOLERANCE_FRACTION] + Camelot-compatible → HARMONIC (BPM widened first, key still required).
      * 2. Strict ±[BPM_TOLERANCE_FRACTION], any key → BPM_ONLY (key requirement relaxed second).
      * 3. Every remaining ANALYZED candidate by ascending |bpm − reference| → LEAST_BAD (AD-7's least-bad floor; analyzed-only per spec — analysis-pending candidates are never committed as least-bad).
-     * 4. Analysis-pending tail (bpm == null) in library order → BPM_ONLY — the engine's bounded-wait territory, never committed unanalyzed.
+     * 4. Last-resort tail (analysis-pending `bpm == null` AND Story 5-6 under-analysis tag-sourced rows, in library order) → BPM_ONLY — the engine's re-detect-before-commit territory, never committed unanalyzed.
      *
      * With a null/non-positive reference BPM no comparison is possible for anyone: stages 0-3 are
      * empty and every candidate lands in the stage-4 tail in library order — the same degenerate
@@ -230,14 +240,20 @@ class HarmonicBpmPicker(
         // Same per-candidate scoring inputs pickNext records in its trail, computed once here.
         val candidateRecords = pool.map { track ->
             val analysis = analysesById[track.id]
-            score(track, analysis?.bpm, analysis?.musicalKey, referenceBpm, playingKey).toCandidateRecord()
+            score(track, analysis?.bpm, analysis?.musicalKey, referenceBpm, playingKey, analysis?.isAnalysisComplete == true).toCandidateRecord()
         }
 
-        data class LadderInput(val track: LibraryTrack, val bpm: Float?, val key: String?, val harmonic: Boolean)
+        data class LadderInput(val track: LibraryTrack, val bpm: Float?, val key: String?, val harmonic: Boolean, val analysisComplete: Boolean)
 
         val inputs = pool.map { track ->
             val analysis = analysesById[track.id]
-            LadderInput(track, analysis?.bpm, analysis?.musicalKey, CamelotWheel.isCompatible(analysis?.musicalKey, playingKey))
+            LadderInput(
+                track,
+                analysis?.bpm,
+                analysis?.musicalKey,
+                CamelotWheel.isCompatible(analysis?.musicalKey, playingKey),
+                analysis?.isAnalysisComplete == true,
+            )
         }
 
         val rankedById = LinkedHashMap<Long, RankedCandidate>()
@@ -253,6 +269,7 @@ class HarmonicBpmPicker(
                     matchType = matchType,
                     bpmScore = bpmScoreOf(candidate),
                     harmonicScore = if (candidate.harmonic) 1f else 0f,
+                    isAnalysisComplete = candidate.analysisComplete,
                 )
             }
         }
@@ -263,6 +280,10 @@ class HarmonicBpmPicker(
 
             val stage0 = inputs.mapNotNull { input ->
                 val bpm = input.bpm ?: return@mapNotNull null
+                // Story 5-6: a tag-sourced candidate (non-null BPM, no waveform) is NEVER treated as
+                // a best/harmonic match — the tag value is lossy and undecoded (AD-8, picker parity
+                // with the resolver's waveform gate). It lands only in the stage-4 last-resort tail.
+                if (!input.analysisComplete) return@mapNotNull null
                 if (!input.harmonic) return@mapNotNull null
                 val s = inTolerance(bpm, BPM_TOLERANCE_FRACTION) ?: return@mapNotNull null
                 input to s
@@ -271,6 +292,7 @@ class HarmonicBpmPicker(
 
             val stage1 = inputs.mapNotNull { input ->
                 val bpm = input.bpm ?: return@mapNotNull null
+                if (!input.analysisComplete) return@mapNotNull null
                 if (!input.harmonic) return@mapNotNull null
                 val s = inTolerance(bpm, WIDENED_BPM_TOLERANCE_FRACTION) ?: return@mapNotNull null
                 input to s
@@ -279,6 +301,7 @@ class HarmonicBpmPicker(
 
             val stage2 = inputs.mapNotNull { input ->
                 val bpm = input.bpm ?: return@mapNotNull null
+                if (!input.analysisComplete) return@mapNotNull null
                 val s = inTolerance(bpm, BPM_TOLERANCE_FRACTION) ?: return@mapNotNull null
                 input to s
             }.sortedByDescending { it.second }.map { it.first }
@@ -286,13 +309,15 @@ class HarmonicBpmPicker(
 
             val stage3 = inputs.mapNotNull { input ->
                 val bpm = input.bpm ?: return@mapNotNull null
+                if (!input.analysisComplete) return@mapNotNull null
                 input to abs(bpm - referenceBpm)
             }.sortedBy { it.second }.map { it.first }
             admit(3, MatchType.LEAST_BAD, stage3) { 0f }
         }
 
-        // Stage 4 tail: whatever the ladder did not admit - unanalyzed candidates when a usable
-        // reference BPM exists, or EVERY candidate when it does not (library order preserved).
+        // Stage 4 tail: whatever the ladder did not admit - analysis-pending AND tag-sourced (Story 5-6)
+        // candidates when a usable reference BPM exists, or EVERY candidate when it does not
+        // (library order preserved). The engine re-detects the tag-sourced candidates before commit.
         admit(4, MatchType.BPM_ONLY, inputs) { 0f }
 
         return RankedPool(
@@ -301,7 +326,7 @@ class HarmonicBpmPicker(
             excludedIds = excludedIds,
             playingKey = playingKey,
             totalPoolSize = pool.size,
-            analysisPendingCount = inputs.count { it.bpm == null },
+            analysisPendingCount = inputs.count { !it.analysisComplete },
         )
     }
 
@@ -309,11 +334,12 @@ class HarmonicBpmPicker(
      * Classifies and scores a single candidate. Tier 1 = harmonic-best (in tolerance + compatible
      * key). Tier 2 = in-range-non-harmonic (in tolerance, key absent or incompatible — this is
      * also where an AD-10-degraded "BPM known, key unresolved" candidate lands). Tier 3 =
-     * unscoreable/last-resort — either the candidate's own bpm is null (analysis-pending) or
-     * [referenceBpm] itself is null (tolerance can't be evaluated for anyone this cycle). `tier ==
-     * null` means the candidate has a known bpm that is outside tolerance — not an eligible pick
-     * this cycle (Story 3.3's AD-7 softening territory), but still recorded in the plan's
-     * candidate pool for inspectability (AD-6).
+     * unscoreable/last-resort — the candidate's own bpm is null (analysis-pending), the candidate
+     * is tag-sourced under-analysis (Story 5-6: non-null BPM but no decoder waveform — the lossy
+     * tag value must never win a harmonic/tier match), or [referenceBpm] itself is null (tolerance
+     * can't be evaluated for anyone this cycle). `tier == null` means the candidate has a known bpm
+     * that is outside tolerance — not an eligible pick this cycle (Story 3.3's AD-7 softening
+     * territory), but still recorded in the plan's candidate pool for inspectability (AD-6).
      */
     private fun score(
         track: LibraryTrack,
@@ -321,24 +347,25 @@ class HarmonicBpmPicker(
         candidateKey: String?,
         referenceBpm: Float?,
         referenceKey: String?,
+        analysisComplete: Boolean,
     ): ScoredCandidate {
         val harmonic = CamelotWheel.isCompatible(candidateKey, referenceKey)
 
-        if (candidateBpm == null || referenceBpm == null) {
-            return ScoredCandidate(track, candidateBpm, candidateKey, tier = 3, bpmScore = 0f, harmonicScore = if (harmonic) 1f else 0f)
+        if (candidateBpm == null || referenceBpm == null || !analysisComplete) {
+            return ScoredCandidate(track, candidateBpm, candidateKey, tier = 3, bpmScore = 0f, harmonicScore = if (harmonic) 1f else 0f, analysisComplete = analysisComplete)
         }
 
         val bpmScore = bpmToleranceScore(candidateBpm, referenceBpm, BPM_TOLERANCE_FRACTION)
         if (bpmScore == null) {
             // Known bpm, outside tolerance: not eligible as a winner this cycle, but the
             // harmonic/bpm scores are still recorded (informational, AD-6 replayability).
-            return ScoredCandidate(track, candidateBpm, candidateKey, tier = null, bpmScore = 0f, harmonicScore = if (harmonic) 1f else 0f)
+            return ScoredCandidate(track, candidateBpm, candidateKey, tier = null, bpmScore = 0f, harmonicScore = if (harmonic) 1f else 0f, analysisComplete = analysisComplete)
         }
 
         return if (harmonic) {
-            ScoredCandidate(track, candidateBpm, candidateKey, tier = 1, bpmScore = bpmScore, harmonicScore = 1f)
+            ScoredCandidate(track, candidateBpm, candidateKey, tier = 1, bpmScore = bpmScore, harmonicScore = 1f, analysisComplete = analysisComplete)
         } else {
-            ScoredCandidate(track, candidateBpm, candidateKey, tier = 2, bpmScore = bpmScore, harmonicScore = 0f)
+            ScoredCandidate(track, candidateBpm, candidateKey, tier = 2, bpmScore = bpmScore, harmonicScore = 0f, analysisComplete = analysisComplete)
         }
     }
 
@@ -352,6 +379,8 @@ class HarmonicBpmPicker(
         val tier: Int?,
         val bpmScore: Float,
         val harmonicScore: Float,
+        /** Story 5-6: detector-completeness at scoring time (redundant with [tier] only while [tier] stays the classification single-source; kept explicit for [pickNext]'s analysisPending record). */
+        val analysisComplete: Boolean,
     ) {
         /** Strictly better only — an exact tie keeps the earlier (already-chosen) candidate, giving [LibraryRepository.list]'s own stable order as the deterministic tie-break (see Dev Notes). */
         fun isBetterThan(current: ScoredCandidate): Boolean {

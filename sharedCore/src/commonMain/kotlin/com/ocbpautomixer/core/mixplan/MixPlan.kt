@@ -82,6 +82,13 @@ data class MixPlan(
     val chosenBpm: Float?,
     val chosenKey: String?,
     val matchType: MatchType,
+    /**
+     * Story 3.1 (reclassified Story 5-6): true when the WINNING candidate was not detector-complete
+     * at scoring time — a bpm-less (never-analyzed) row OR a tag-sourced row (non-null lossy bpm,
+     * `waveformOverview == null`). Both kinds must be re-detected through the single resolver lane
+     * before the engine commits them; a commit gate reads this flag to decide whether the bounded
+     * re-detect wait is required. Defaults false so legacy plans decode unchanged.
+     */
     val analysisPending: Boolean = false,
     /**
      * Story 3.3: true when the cycle's AD-7 softening exhausted every candidate (all excluded,

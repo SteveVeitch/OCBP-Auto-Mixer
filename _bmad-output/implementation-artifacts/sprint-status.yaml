@@ -1,5 +1,5 @@
 # generated: 2026-08-13
-# last_updated: 2026-09-15
+# last_updated: 2026-09-27
 # project: OCBP Auto Mixer
 # project_key: NOKEY
 # tracking_system: file-system
@@ -41,7 +41,33 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-09-19 (Story 5-4 closed to done: the open code-review patch (stale-waveform
+last_updated: 2026-09-27 (Epic 5 stories 5-5 and 5-6 code-review pass complete — all findings applied, full suite green:
+  5-5 D1 (decision): initial 0.90/1.10 widening still clipped the band's slow-BPM edge (lock is
+  reference/candidate, strict band admits 1/0.9 ~= 1.1112) — RESOLVED to reciprocal bounds
+  TEMPO_MIN = 1f/1.10f ~= 0.9091 / TEMPO_MAX = 1f/0.90f ~= 1.1112; regression tests rebuilt to pin both
+  reciprocal ratios (reducer) and a 128->116 lock (controller); 5-6 D2 (decision): per-AC picker
+  demotion KEPT (owner); patches applied: awaitAnalysis fast-path + poll-gate hardened (waveform arm
+  only; decodedTotalFrames marker arm dropped), staged-pending exit for never-converging rows,
+  analysisPendingCount/chosenKey correctness, AC-3 end-to-end controller test (tag-sourced row
+  re-detected 127->128, unclipped lock 140/128), pool-demotion + tag-fast-path engine tests with
+  waveform-capable ports, MixPlan.analysisPending KDoc. Both closed to done. | Prior: 2026-09-27 (Epic 5 stories 5-5 and 5-6 dev'd by bmad-dev-story and closed to review:
+  5-5 widened Command.TEMPO_MIN/TEMPO_MAX from 0.92/1.08 to 0.90/1.10 (strict +-10%, owner-confirmed;
+  AD-7 survival rung NOT covered by design) — 2 new RED-first regression tests (reducer at-strict-edge,
+  controller 128->117 lock unclipped), D2 pre-roll test uncapped (128/118 ~= 1.0847, pre-roll
+  10_417->10_371), DeckColumn KDoc updated; 5-6 classified tag-sourced rows (CURRENT_VERSION +
+  integer-rounded lossy tag BPM + waveformOverview == null, never decoded) as under-analysis via a
+  shared AnalysisResult.isAnalysisComplete marker consumed by the picker (ladder stages 0-3 gated,
+  tag-sourced = stage-4 last-resort, never best) and the engine commit gate (surfaces Loading +
+  awaitAnalysis re-detection; poll completes only on bpm-null OR waveform-bearing OR
+  decodedTotalFrames-bearing rows — the last closes the waveform-less fake-detection race two engine
+  tests surface). 2 picker + 1 engine regression tests; resolver untouched. Full suite
+  (:sharedCore:jvmTest, :platformAudio:desktopTest, :composeApp:desktopTest) BUILD SUCCESSFUL for
+  both. | Prior: 2026-09-27 (Epic 5 stories 5-5 and 5-6 filed ready-for-dev by bmad-create-story:
+  5-5 widens Command.TEMPO_MIN/TEMPO_MAX from +-8% to cover the picker's strict +-10% tolerance
+  (HarmonicBpmPicker.BPM_TOLERANCE_FRACTION = 0.10f) so an admitted 1.10 candidate is no longer
+  clamped to 1.08 in the lock; 5-6 treats tag-sourced BPM rows (integer-rounded, waveform-less,
+  never decoded) as under-analysis across the auto-DJ picker + commit gate so scored and locked
+  values are detector-grade. | Prior: 2026-09-19 (Story 5-4 closed to done: the open code-review patch (stale-waveform
   ghosting across non-null->non-null deck track swaps) applied 2026-09-19 — each waveform fetch
   effect nulls its deckXWaveform as the first statement, fail-closing the strip the instant the
   key changes; applied on top of the session-2 re-key ((nowPlayingTrackId, bpm)) so an
@@ -373,6 +399,15 @@ development_status:
    # TransitionPlanner.previewMixStartFrame, mix end = track end). Approved 2026-09-18.
    5-3-waveform-overview-compute-and-persist: done
    5-4-waveform-beat-grid-mix-markers-ui: done
+   # Project-owner follow-ups 2026-09-27 (post session-3 pacing diagnosis + post-5-3 coverage
+   # measurement): 5-5 widens Command.TEMPO_MIN/TEMPO_MAX from the reducer's +-8% to cover the
+   # picker's full +-10% strict tolerance (an admitted 1.10 candidate was clamped to 1.08 -> ~2%
+   # audible BPM gap in the blend); 5-6 treats tag-sourced BPM rows (integer-rounded by
+   # TagFileWriter, never decoded) as under-analysis in the auto-DJ picker/commit-gate so scored +
+   # locked values are the detector's full-precision BPM. Both closed to done 2026-09-27 after the
+   # code-review pass (5-5 D1 -> reciprocal bounds; 5-6 D2 kept + all findings applied, suite green).
+5-5-widen-tempo-lock-range: done
+    5-6-tag-sourced-bpm-under-analysis: done
 
 action_items:
   - epic: 1

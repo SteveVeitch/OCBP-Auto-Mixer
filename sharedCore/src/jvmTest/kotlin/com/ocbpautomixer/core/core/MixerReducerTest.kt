@@ -3,6 +3,7 @@ package com.ocbpautomixer.core.core
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.audio.GainRamp
+import com.ocbpautomixer.core.mixplan.HarmonicBpmPicker
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -416,6 +417,30 @@ class MixerReducerTest {
         assertEquals(Command.TEMPO_MAX, tooHigh.decks.getValue(DeckId.DECK_1).tempo)
         val tooLow = MixerReducer.reduce(MixerState(), Command.DeckTempoChanged(DeckId.DECK_1, 0.1f, isUserInitiated = true))
         assertEquals(Command.TEMPO_MIN, tooLow.decks.getValue(DeckId.DECK_1).tempo)
+    }
+
+    @Test
+    fun `the reducer range covers every picker-admitted lock ratio unclipped - Story 5_5`() {
+        // Story 5.5 regression (D1, code review 2026-09-27): the picker admits any candidate within
+        // ±10% of the playing BPM (BPM_TOLERANCE_FRACTION), and the auto-lock lands at
+        // playingBpm/chosenBpm. So the extreme ADMITTED locks are the RECIPROCALS of the band edges:
+        // chosen = playing * 1.10 -> lock = 1/1.10 ~ 0.9091 (slowest); chosen = playing * 0.90 ->
+        // lock = 1/0.90 ~ 1.1112 (fastest). The reducer's TEMPO_MIN/TEMPO_MAX are exactly those two
+        // reciprocals, so both extremes pass through unclipped — the naive 0.90/1.10 window would
+        // cut the fastest admitted lock to 1.10 (~1% off-beat) and the AC's "any lock inside the
+        // strict band rides unclipped" would be violated on the fast side.
+        val slowestAdmitted = 1f / (1f + HarmonicBpmPicker.BPM_TOLERANCE_FRACTION)
+        val fastestAdmitted = 1f / (1f - HarmonicBpmPicker.BPM_TOLERANCE_FRACTION)
+        val slow = MixerReducer.reduce(MixerState(), Command.DeckTempoChanged(DeckId.DECK_1, slowestAdmitted, isUserInitiated = false))
+        assertEquals(slowestAdmitted, slow.decks.getValue(DeckId.DECK_1).tempo)
+        val fast = MixerReducer.reduce(MixerState(), Command.DeckTempoChanged(DeckId.DECK_1, fastestAdmitted, isUserInitiated = false))
+        assertEquals(fastestAdmitted, fast.decks.getValue(DeckId.DECK_1).tempo)
+
+        // Just outside the strict band the clamp cuts to the reciprocal bounds themselves.
+        val slowClipped = MixerReducer.reduce(MixerState(), Command.DeckTempoChanged(DeckId.DECK_1, 1.20f, isUserInitiated = false))
+        assertEquals(Command.TEMPO_MAX, slowClipped.decks.getValue(DeckId.DECK_1).tempo)
+        val fastClipped = MixerReducer.reduce(MixerState(), Command.DeckTempoChanged(DeckId.DECK_1, 0.80f, isUserInitiated = false))
+        assertEquals(Command.TEMPO_MIN, fastClipped.decks.getValue(DeckId.DECK_1).tempo)
     }
 
     @Test
