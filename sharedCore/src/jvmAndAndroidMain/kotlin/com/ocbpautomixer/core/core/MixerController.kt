@@ -1111,7 +1111,15 @@ class MixerController(
     private fun disengageAutoDjIfBothStopped() {
         if (!store.state.value.autoDjEngaged) return
         val allStopped = decks.keys.all { deckId ->
-            store.state.value.decks[deckId]?.transportState != DeckTransportState.PLAYING
+            val t = store.state.value.decks[deckId]?.transportState
+            // Freeze-hardening 2026-09-26 (dead-stop after cycle 2, live run): a HELD deck is an
+            // armed pre-roll for an in-flight mix — an outgoing deck reaching natural end-of-stream
+            // while the incoming deck is still HELD is a NORMAL mid-transition moment, not a user
+            // stop. Counting HELD as "stopped" here silently disengaged auto-DJ and killed the
+            // loop (the next pick never fired, track 5 never loaded, dead air). Only a deck that
+            // is neither PLAYING nor HELD is "stopped"; a HELD deck keeps the loop engaged until
+            // its cycle completes the handoff.
+            t != DeckTransportState.PLAYING && t != DeckTransportState.HELD
         }
         if (allStopped) {
             store.dispatch(Command.AutoDjEngagedChanged(false))
@@ -1728,7 +1736,10 @@ class MixerController(
          *  re-triggers without it). */
         forceTrackId: Long? = null,
     ) {
-        val engine = mixCycleEngine ?: return
+        val engine = mixCycleEngine ?: run {
+            logObs("MIX CYCLE: requestMixCycle dropped — mix cycle engine is not initialized")
+            return
+        }
         // Story 3.11: see this function's own KDoc for the full three-way rationale.
         if (lastArmedCommit != null && armedTransitionBoundaryCrossed) {
             logObs("MIX CYCLE: requestMixCycle no-op - an armed transition is already windowed (mid-fade); its own completion will re-arm the next cycle")
@@ -2128,6 +2139,32 @@ class MixerController(
             // between completion and the re-arm's launch cannot resurrect a ghost cycle (review
             // patch 4).
             maybeContinueAutoDjLoop(freedDeckId, playingDeckId)
+        } catch (e: CancellationException) {
+            // An interrupt/stop landed mid-completion: preserve cancellation semantics — the
+            // caller supersedes, and the finally below still converges cleanup for the current arm.
+            throw e
+        } catch (e: Throwable) {
+            // Freeze-hardening 2026-09-26 (dead-stop after cycle 2, live run): an exception in the
+            // completion tail (deck stop, envelope revoke, or the continuation handoff) used to
+            // propagate out into the launch body — outside any try — killing the mixCycleJob
+            // coroutine SILENTLY: no log, no disengage, and maybeContinueAutoDjLoop never ran (the
+            // loop sat engaged over dead air forever). Dispose deterministically so the loop can
+            // never die without a trace: tear down the arm, revoke, then disengage auto-DJ.
+            lastArmedCommit = null
+            armedTransitionBoundaryCrossed = false
+            armed = false
+            for (d in listOf(playingDeckId, freedDeckId)) {
+                loadJobs[d]?.cancel()
+                cancelEqResumeJobs(d)
+                cancelTempoResumeJobs(d)
+                cancelPhaseResumeJobs(d)
+                cancelGainResumeJobs(d)
+            }
+            runCatching { revokeAllEnvelopes() }
+            logObs("MIX CYCLE: completion teardown failed — ${e::class.simpleName}: ${e.message} — disengaging auto-DJ (dead-stop hardened)")
+            runCatching {
+                store.dispatch(Command.AutoDjEngagedChanged(false))
+            }
         } finally {
             // Story 3.4 review fix: only revoke if this cycle is still the current one — a
             // superseded cycle's finally must not wipe the successor's freshly-armed envelopes.
@@ -2424,18 +2461,65 @@ class MixerController(
      * calling [requestMixCycle] and potentially cancelling that newer, just-launched successor.
      */
     private fun maybeContinueAutoDjLoop(nextPlayingDeckId: DeckId, nextFreedDeckId: DeckId) {
-        if (!store.state.value.autoDjEngaged) return
+        if (!store.state.value.autoDjEngaged) {
+            logObs("MIX CYCLE: loop continuation skipped — auto-DJ is not engaged")
+            return
+        }
         val filter = lastMixCycleFilter
         val generationAtCompletion = armedGeneration
         scope.launch {
-            if (!store.state.value.autoDjEngaged) return@launch
-            if (armedGeneration != generationAtCompletion) return@launch
-            if (store.state.value.decks[nextPlayingDeckId]?.transportState != DeckTransportState.PLAYING) return@launch
-            requestMixCycle(
-                activeFilter = filter,
-                playingDeckId = nextPlayingDeckId,
-                freedDeckId = nextFreedDeckId,
-            )
+            if (!store.state.value.autoDjEngaged) {
+                logObs("MIX CYCLE: loop continuation dropped — auto-DJ disengaged before re-arm")
+                return@launch
+            }
+            if (armedGeneration != generationAtCompletion) {
+                logObs("MIX CYCLE: loop continuation dropped — armed generation moved on ($generationAtCompletion -> $armedGeneration), a newer arm superseded this one")
+                return@launch
+            }
+            // Freeze-hardening 2026-09-26 (dead-stop after cycle 2, live run): the transport mirror
+            // updates only on the 200 ms DeckTransportSynced poll — a one-shot instant check of
+            // that mirror here raced a deck whose release had not yet projected PLAYING and
+            // silently dropped the whole auto-DJ loop (dead air forever, no log, no retry). Mirror
+            // the proven maybeReArmRestoredSet seam: poll the LIVE decks with the same bounded
+            // stall budget the transition awaits use, and wait for the freed deck to actually be
+            // STOPPED (its stop landed synchronously before this function was called, so this is
+            // normally immediate).
+            var stalledPolls = 0
+            var lastTotal = -1L
+            while (isActive) {
+                if (!store.state.value.autoDjEngaged) {
+                    logObs("MIX CYCLE: loop continuation dropped — auto-DJ disengaged while awaiting re-arm")
+                    return@launch
+                }
+                if (armedGeneration != generationAtCompletion) {
+                    logObs("MIX CYCLE: loop continuation dropped — armed generation moved on ($generationAtCompletion -> $armedGeneration) while awaiting re-arm")
+                    return@launch
+                }
+                val livePlaying = decks[nextPlayingDeckId]
+                val liveFreed = decks[nextFreedDeckId]
+                val playingNow = livePlaying?.transportState == DeckTransportState.PLAYING
+                val hasTrack = (livePlaying?.totalFrames ?: 0L) > 0L
+                val freedStopped = liveFreed?.transportState == DeckTransportState.STOPPED
+                if (playingNow && hasTrack && freedStopped) {
+                    requestMixCycle(
+                        activeFilter = filter,
+                        playingDeckId = nextPlayingDeckId,
+                        freedDeckId = nextFreedDeckId,
+                    )
+                    return@launch
+                }
+                val total = livePlaying?.totalFrames ?: 0L
+                stalledPolls = if (total == lastTotal) stalledPolls + 1 else 0
+                lastTotal = total
+                if (stalledPolls >= transitionMaxStalledPolls) {
+                    logObs(
+                        "MIX CYCLE: loop continuation dropped after $transitionMaxStalledPolls stalled polls " +
+                            "(playing=$playingNow hasTrack=$hasTrack freedStopped=$freedStopped) — manual re-arm required",
+                    )
+                    return@launch
+                }
+                delay(transitionPollIntervalMs)
+            }
         }
     }
 

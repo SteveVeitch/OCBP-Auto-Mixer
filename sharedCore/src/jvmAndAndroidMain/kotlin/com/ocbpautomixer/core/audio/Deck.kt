@@ -46,6 +46,13 @@ class Deck(
     @Volatile
     private var decoder: TrackDecoder? = null
 
+    /** The [AudioSource] currently loaded - retained so [decodeAheadLoop]'s bounded
+     *  decoder-failure recovery can reopen and resync the decoder (desktop JLayer's
+     *  [TrackDecoder.seekTo] re-decodes-and-discards from the file start, so the stream itself
+     *  need not be reopened from a random position; only the decoder object is recreated). */
+    @Volatile
+    private var source: AudioSource? = null
+
     @Volatile
     var transportState: DeckTransportState = DeckTransportState.STOPPED
         private set
@@ -78,6 +85,27 @@ class Deck(
     @Volatile
     var positionFrames: Long = 0
         private set
+
+    /** Frames the current decoder has actually emitted in 48 kHz output frames — accumulated from
+     *  every successful [TrackDecoder.decodeNextChunk] return, INCLUDING while [transportState] is
+     *  [DeckTransportState.HELD] (unlike [positionFrames], which deliberately stays at 0 during a
+     *  hold so the progress projection never shows a deck that hasn't sounded yet). This counter
+     *  is the exact continuation point (in the source's own frame timeline) the decode-failure
+     *  recovery reopens and resyncs to. Cleared on [load] and [stop], repositioned by [seekTo]. */
+    @Volatile
+    internal var decodedFramesProduced: Long = 0
+        private set
+
+    /** Monotonic budget for [decodeAheadLoop]'s decode-failure recovery — after [MAX_DECODE_RECOVERY_ATTEMPTS]
+     *  reopen-and-resync incidents on one load the deck hard-fails with [lastError] rather than
+     *  exercising a genuinely corrupt file forever (the genuine-EOF case costs exactly one). */
+    private var decodeRecoveryAttempts = 0
+
+    /** [decodedFramesProduced] at the most recent recovery resync (-1 = none yet this load). An
+     *  exception with the decoder at the SAME position as this is thrown again is the decoder's
+     *  end-of-stream artifact re-throwing on the final frames (see [decodeAheadLoop]) — treated as
+     *  clean EOS, not a recovery-budget burn. Cleared on [load] and [stop]. */
+    private var lastRecoveryResync: Long = -1
 
     /** Total track duration in 48 kHz output frames, read once from [TrackDecoder.totalFrames] at [load] time. `-1` = duration unknown, not a zero-length track. */
     @Volatile
@@ -139,8 +167,12 @@ class Deck(
      */
     fun load(source: AudioSource) {
         stop()
+        this.source = source
         lastError = null
         positionFrames = 0
+        decodedFramesProduced = 0
+        decodeRecoveryAttempts = 0
+        lastRecoveryResync = -1
         totalFrames = -1
         val myGeneration = synchronized(loadLock) { loadGeneration.incrementAndGet() }
 
@@ -298,6 +330,8 @@ class Deck(
         // DeckTransportSynced's existing semantics already clear nowPlayingTrackId on stop, which
         // is what actually blanks the UI).
         positionFrames = 0
+        decodedFramesProduced = 0
+        lastRecoveryResync = -1
     }
 
     /** True once the decode-ahead thread has genuinely finished consuming the whole stream. */
@@ -341,6 +375,7 @@ class Deck(
 
         // Reset the decode-ahead proxy to the target.
         positionFrames = clampedFrame
+        decodedFramesProduced = clampedFrame
 
         // Resume playback if the deck was playing.
         if (wasPlaying) {
@@ -367,14 +402,46 @@ class Deck(
                 running.set(false)
                 break
             }
-            // Review, code review 2026-08-15: a thrown exception here (malformed/truncated file,
-            // codec stall) used to kill this daemon thread silently while transportState stayed
-            // PLAYING forever - now caught, recorded, and the deck stops cleanly instead.
+            // Decode-failure recovery (post-ship, jlayer huffman_decode AIOOBE): JLayer throws an
+            // "Index 580 out of bounds for length 580" from LayerIIIDecoder.huffman_decode both on
+            // genuinely corrupt frames AND as an end-of-stream artifact on the read past the final
+            // frame - and, under the live multi-deck pipeline, on frames a single-threaded probe
+            // decodes clean. A hard STOPPED here was killing the whole auto-mix (dead air at a
+            // freed deck's release, loop collapse). Recovery: reopen the same source and resync to
+            // [decodedFramesProduced] via [TrackDecoder.seekTo] (which, for these decoders,
+            // re-decodes-and-discards from the file start) - the stream picks up exactly where it
+            // died. Genuine EOF costs one recovery (resync returns 0 -> clean end-of-stream); a
+            // mid-file glitch costs a short skip (~one MP3 frame, inaudible under the ring's
+            // cushion); a really broken file exhausts the budget and hard-fails with the existing
+            // message. The ring buffer is untouched by recovery, so the audible clock and any
+            // scheduled mix targets never shift (AD-20 unaffected).
             val framesDecoded = try {
                 currentDecoder.decodeNextChunk(chunk)
             } catch (e: Exception) {
+                decodeRecoveryAttempts++
+                // Freeze-hardening 2026-09-26 (recovery burn at EOF, live run): at a genuine
+                // end-of-stream the decoder re-throws on the SAME final frames every re-open —
+                // recovery resyncs to the unchanged [decodedFramesProduced] and the freshly-opened
+                // decoder emits nothing new before throwing again. A repeat-resync at the identical
+                // position (>0) is the decoder proving it cannot get past the tail, i.e. clean EOS:
+                // treat it as such instead of burning the recovery budget re-opening and re-decoding
+                // the tail (observed 9 x reopen+seekTo storm before budget exhaustion).
+                if (decodedFramesProduced == lastRecoveryResync && decodedFramesProduced > 0L) {
+                    println("[OCBP-MIX] deck decode-ahead CLEAN END OF STREAM via no-progress resync (attempt $decodeRecoveryAttempts, resync=$decodedFramesProduced)")
+                    runCatching { currentDecoder.close() }
+                    decoder = null
+                    transportState = DeckTransportState.STOPPED
+                    running.set(false)
+                    break
+                }
+                lastRecoveryResync = decodedFramesProduced
+                if (recoverFromDecodeException(e)) {
+                    println("[OCBP-MIX] deck decode-ahead RECOVERY resync after ${e::class.simpleName} (attempt $decodeRecoveryAttempts, resync=$decodedFramesProduced)")
+                    continue
+                }
+                println("[OCBP-MIX] deck decode-ahead RECOVERY EXHAUSTED after $decodeRecoveryAttempts attempts (${e::class.simpleName}: ${e.message})")
                 lastError = "Playback stopped - this file could not be decoded."
-                currentDecoder.close()
+                runCatching { currentDecoder.close() }
                 decoder = null
                 transportState = DeckTransportState.STOPPED
                 running.set(false)
@@ -382,12 +449,14 @@ class Deck(
             }
             if (framesDecoded <= 0) {
                 // End of stream - stop cleanly rather than spin on decodeNextChunk returning 0.
+                println("[OCBP-MIX] deck decode-ahead CLEAN END OF STREAM (no exception)")
                 currentDecoder.close()
                 decoder = null
                 transportState = DeckTransportState.STOPPED
                 running.set(false)
                 break
             }
+            decodedFramesProduced += framesDecoded
             var offsetFrames = 0
             while (offsetFrames < framesDecoded && running.get() && (transportState == DeckTransportState.PLAYING || transportState == DeckTransportState.HELD)) {
                 val remainingFrames = framesDecoded - offsetFrames
@@ -417,12 +486,40 @@ class Deck(
         }
     }
 
+    /**
+     * Post-ship decode-failure recovery (runs on the decode-ahead IO thread): closes the toast
+     * decoder, reopens [source] fresh, and resyncs it to [decodedFramesProduced] (the exact frame
+     * the dead decoder had already emitted). Returns true when the deck now has a healthy decoder
+     * positioned to continue the stream; false when recovery is impossible (no source, reopen or
+     * resync throws) and the caller hard-fails as before. The freshly opened decoder replaces
+     * [decoder] so the loop's next iteration decodes the continuation. Never touches the decode
+     * ring or transportState, so the audible clock and mix schedule are unaffected.
+     */
+    private fun recoverFromDecodeException(e: Exception): Boolean {
+        if (decodeRecoveryAttempts > MAX_DECODE_RECOVERY_ATTEMPTS) return false
+        val sourceToRecover = source
+        if (sourceToRecover == null) return false
+        return try {
+            decoder?.close()
+            val reopened = decodePort.openDecoder(sourceToRecover)
+            reopened.seekTo(decodedFramesProduced)
+            decoder = reopened
+            true
+        } catch (t: Throwable) {
+            println("[OCBP-MIX] deck decode-ahead RECOVERY failed to reopen/resync: ${t::class.simpleName}: ${t.message}")
+            false
+        }
+    }
+
     private companion object {
         const val CHUNK_FRAMES = 4_096
         const val CHANNELS = 2
         const val JOIN_TIMEOUT_MS = 2_000L
         const val IDLE_POLL_MS = 20L
         const val BACKOFF_MS = 5L
+        /** Post-ship decode-failure budget: genuinely-corrupt files hard-fail after this many
+         *  reopen-and-resync incidents; the genuine-EOF artifact costs exactly one. */
+        const val MAX_DECODE_RECOVERY_ATTEMPTS = 8
 
         /**
          * sprint-change 2026-09-09 (follow-up): decode-ahead (and the bounded decoder-open) run

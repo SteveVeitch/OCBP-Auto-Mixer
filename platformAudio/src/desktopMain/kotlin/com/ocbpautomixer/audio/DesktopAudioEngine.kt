@@ -508,7 +508,21 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
     }
 
     override fun setDecodedSourcePaused(deckId: DeckId, paused: Boolean) {
-        deckSources.getValue(deckId).decodedSourcePaused = paused
+        val source = deckSources.getValue(deckId)
+        if (!paused && source.decodedSourcePaused) {
+            // Freeze-hardening 2026-09-27 (deck finishing early, live run): the producer's pacing
+            // clock [stretchProducerEngagedNanos] is anchored at publish()-engagement, which for an
+            // armed/HELD deck happens while it is pre-rolling (paused, not consuming). The owed
+            // budget then accrues wall-clock debt for the whole hold, and on release the producer
+            // repays it by consuming the decode ring at ~1.14-1.2x while the writer's audible
+            // output caps at 1.0x - the track's input drains out well before the committed tempo
+            // implies, and the outgoing deck goes silent exactly as its fade should start. A pause
+            // transition (hold-release, user pause-resume) is the real anchor: re-base the pacing
+            // clock on THIS moment so the budget only ever measures genuinely sounding time.
+            source.stretchProducerEngagedNanos = System.nanoTime()
+            source.stretchProducerConsumedInput = 0L
+        }
+        source.decodedSourcePaused = paused
     }
 
     /**
@@ -742,6 +756,7 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         if (source.postStretchRing.availableToWrite() < STRETCH_SCRATCH_FRAMES) return false
 
         if (source.appliedStretchTempo != target) {
+            println("[OCBP-MIX] stretch setTempo($target) applied for $deckId (pacing consume=elapsed*48000*$target)")
             port.setTempo(target)
             source.appliedStretchTempo = target
         }
