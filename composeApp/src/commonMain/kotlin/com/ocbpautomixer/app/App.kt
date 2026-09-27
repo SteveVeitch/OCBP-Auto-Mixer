@@ -159,6 +159,13 @@ fun App(
     // DeckTrackLoaded resets bpm to null first (same trackId, changed bpm = new key).
     LaunchedEffect(deck1State.nowPlayingTrackId, deck1State.bpm) {
         val trackId = deck1State.nowPlayingTrackId
+        // Story 5-4 review patch (2026-09-18): fail closed the instant this key changes — a
+        // non-null->non-null track swap (every auto-mix transition loads the incoming deck
+        // mid-crossfade) must never keep rendering the previous track's bins behind the new
+        // track's progress line while the per-track fetch below is in flight. null first, then the
+        // fresh read repaints from whatever this track's sidecar row holds (or stays null if it
+        // holds a dead/corrupt row — no strip, never a wrong-track guess).
+        deck1Waveform = null
         deck1Waveform = if (trackId == null) {
             null
         } else {
@@ -168,7 +175,9 @@ fun App(
         }
     }
     LaunchedEffect(deck2State.nowPlayingTrackId, deck2State.bpm) {
+        // (mirror of deck 1: same fail-closed-on-swap contract, same patch)
         val trackId = deck2State.nowPlayingTrackId
+        deck2Waveform = null
         deck2Waveform = if (trackId == null) {
             null
         } else {

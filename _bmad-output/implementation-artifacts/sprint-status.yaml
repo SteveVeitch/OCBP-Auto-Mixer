@@ -41,7 +41,14 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-09-18 (Story 5-4 code review: single-pass, 1 patch left as action item in the
+last_updated: 2026-09-19 (Story 5-4 closed to done: the open code-review patch (stale-waveform
+  ghosting across non-null->non-null deck track swaps) applied 2026-09-19 — each waveform fetch
+  effect nulls its deckXWaveform as the first statement, fail-closing the strip the instant the
+  key changes; applied on top of the session-2 re-key ((nowPlayingTrackId, bpm)) so an
+  analysis landing mid-session still repaints. Forced-recompile :composeApp:desktopTest green.
+  One defer remains open (folded-deck on-device vertical-budget check — folds into the standing
+  batch parity spot-check). | Note: 5-4's sprint-status entry is now done.) | Prior:
+  2026-09-18 (Story 5-4 code review: single-pass, 1 patch left as action item in the
   story file (stale-waveform ghosting across deck track swaps in App.kt - deckXWaveform assigned only
   after the async sidecar read, so a non-null->non-null nowPlayingTrackId swap renders the previous
   track's bins until the fetch lands), 1 deferred (folded-strip on-device vertical-budget check),
@@ -365,7 +372,7 @@ development_status:
    # tick lines + vertical mix start/end lines on both fold states (mix start via the existing
    # TransitionPlanner.previewMixStartFrame, mix end = track end). Approved 2026-09-18.
    5-3-waveform-overview-compute-and-persist: done
-   5-4-waveform-beat-grid-mix-markers-ui: in-progress
+   5-4-waveform-beat-grid-mix-markers-ui: done
 
 action_items:
   - epic: 1
