@@ -30,7 +30,7 @@ The session chased a single user-report pattern across two live runs — "track 
 - Live verification (manual): Fix A/B/C confirmed over ~15 tracks on the Windows desktop client; no early-stop or loop-kill regressions.
 
 ## Commits
-- `703b9ef` — Hands-free mix pacing fix 2026-09-27 (session-3): stretch-producer pacing clock re-anchors at hold-release / pause-resume so armed decks never accrue owed-budget debt (tracks no longer run dry ~22s early, worsening per cycle); auto-DJ keep-alive treats HELD as live (Fix B); decode no-progress resync yields clean EOS (Fix A). desktopTest + jvmTest green; Oboe pull-model verified free of the desktop pacing bug; run log
+- `c75af60` — Hands-free mix pacing fix 2026-09-27 (session-3): stretch-producer pacing clock re-anchors at hold-release / pause-resume so armed decks never accrue owed-budget debt (tracks no longer run dry ~22s early, worsening per cycle); auto-DJ keep-alive treats HELD as live (Fix B); decode no-progress resync yields clean EOS (Fix A). desktopTest + jvmTest green; Oboe pull-model verified free of the desktop pacing bug; run log
 - `d7baff3` — Story 5-4 closure + session-2 run log (2026-09-19 carryover): stale-waveform ghosting fail-closed on deck swap (each waveform fetch effect nulls the strip before the async sidecar read), sprint-status + 5-4 marked done, JLayer swapped to the com.googlecode.soundlibs fork (1.0.1.4); adds the session-2 diagnosis run log
 
 ## Notes
