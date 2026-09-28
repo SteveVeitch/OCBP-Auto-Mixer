@@ -249,8 +249,20 @@ fun MixerScreen(
                     // crossfader track, unfolded only. The weight(1f) that used to sit directly
                     // on the Crossfader call moves up onto this wrapping Column (weight is a
                     // RowScope-only modifier - Crossfader is no longer a direct Row child).
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
-                        Crossfader(value = crossfader, onValueChange = onCrossfaderChanged)
+                    // Project owner request 2026-09-27: the crossfader now STRETCHES to fill this
+                    // whole bottom-left region (Crossfader's own hardcoded width is gone - width
+                    // is call-site-owned), and the label is centred under it rather than hugging
+                    // the left edge.
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(UiSpacing.S1),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Crossfader(
+                            value = crossfader,
+                            onValueChange = onCrossfaderChanged,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         Text(text = "--||--", color = UiColors.InkSecondary, style = UiType.Meta)
                     }
                     // Story 3.4 Task 7 (FR-3.5/UX-DR15): fade-length chips live in the bottom bar,
@@ -351,10 +363,13 @@ fun MixerScreen(
                         )
                     }
                     if (crossfaderRevealed) {
+                        // Width is pinned HERE (Crossfader no longer carries an intrinsic width) so
+                        // the folded overlay keeps its own compact, centered-on-swipe-up footprint —
+                        // the stretch-to-fill is an unfolded-bottom-bar-only request.
                         Crossfader(
                             value = crossfader,
                             onValueChange = onCrossfaderChanged,
-                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = UiSpacing.S4),
+                            modifier = Modifier.align(Alignment.BottomCenter).width(160.dp).padding(bottom = UiSpacing.S4),
                         )
                     }
                 }

@@ -40,7 +40,9 @@ class FaderTapToSetTest {
     fun crossfader_tapUnderSlop_setsAbsolutePosition() {
         val values = mutableListOf<Float>()
         rule.setContent {
-            Crossfader(value = 0f, onValueChange = { values += it })
+            // Width is the CALL SITE's job now (Crossfader carries no intrinsic width) - pinned to
+            // the same 160dp the tap coordinates below are written against.
+            Crossfader(value = 0f, onValueChange = { values += it }, modifier = Modifier.width(160.dp))
         }
         rule.onNodeWithContentDescription("Crossfader, 0 percent")
             .performTouchInput {
@@ -305,7 +307,9 @@ class FaderTapToSetTest {
     fun crossfader_dragPastSlop_movesRelativeToPreDragValue() {
         val values = mutableListOf<Float>()
         rule.setContent {
-            Crossfader(value = 0f, onValueChange = { values += it })
+            // Same call-site-owned 160dp width as the tap-to-set test above - the drag distances
+            // below are written against it.
+            Crossfader(value = 0f, onValueChange = { values += it }, modifier = Modifier.width(160.dp))
         }
         rule.onNodeWithContentDescription("Crossfader, 0 percent")
             .performTouchInput {

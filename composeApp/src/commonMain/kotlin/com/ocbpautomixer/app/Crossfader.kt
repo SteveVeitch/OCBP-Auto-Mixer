@@ -5,7 +5,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +30,23 @@ import com.ocbpautomixer.app.ui.UiShapes
  * platform/density defaults.
  */
 private val TAP_TO_SET_TOUCH_SLOP = 8.dp
+
+/**
+ * Height of the crossfader's INTERACTIVE hit-test band — this project's own UX-DR20/FR-2.1
+ * `>=48dp` touch-target floor, the same value [EqFader]/[TempoSlider] use. Deliberately NOT
+ * reduced when the visual track was halved: shrinking the hit band below 48dp would silently
+ * regress the a11y floor a prior code review explicitly hardened on this very control.
+ */
+private val CROSSFADER_TOUCH_HEIGHT = 48.dp
+
+/**
+ * Height of the crossfader's DRAWN track/cap band (project owner request 2026-09-27: "half the
+ * height of the crossfader control so it reads like the EQ controls' width") — 30dp, half of
+ * Story 2.29's 60dp, giving a slim horizontal band visually close to `EqFader`'s 22dp visual
+ * track. The visible band only; the touch band above stays at [CROSSFADER_TOUCH_HEIGHT], the same
+ * "bigger invisible touch zone around a smaller visual" technique [EqFader]/[TempoSlider] use.
+ */
+private val CROSSFADER_TRACK_HEIGHT = 30.dp
 
 /**
  * The real crossfader control (Story 2.9, UX-DR14/AD-21/AC-1/AC-2). A horizontal drag fader
@@ -63,6 +79,16 @@ private val TAP_TO_SET_TOUCH_SLOP = 8.dp
  * comfortably past the `>=48dp` floor above rather than merely meeting it, matching the fader
  * cluster's own visual weight. `widthPx`/the drag-value math are STILL unchanged (keyed off
  * width, never height) — only the vertical dimension moved.
+ *
+ * **Project owner request 2026-09-27: width is now call-site-owned, visual band halved.** The
+ * hardcoded `160.dp` width is GONE from this composable — it no longer imposes an intrinsic width,
+ * so a caller lays it out (`fillMaxWidth()` in the unfolded bottom bar, an explicit `160.dp` for
+ * the folded overlay). [CROSSFADER_TRACK_HEIGHT] (30dp) is the new drawn band — half of Story
+ * 2.29's 60dp, so the control reads as a slim fader like the EQ bands' 22dp visual — while
+ * [CROSSFADER_TOUCH_HEIGHT] (48dp) keeps the hit band at the UX-DR20/FR-2.1 `>=48dp` floor, i.e.
+ * the exact "bigger invisible touch zone around a smaller visual" split [EqFader]/[TempoSlider]
+ * already use. Both value conversions still key off `widthPx` (never height), so the gesture
+ * contract is untouched by either change.
  */
 @Composable
 fun Crossfader(
@@ -75,8 +101,7 @@ fun Crossfader(
     val valuePercent = (value.coerceIn(0f, 1f) * 100).toInt()
     Box(
         modifier = modifier
-            .width(160.dp)
-            .height(60.dp)
+            .height(CROSSFADER_TOUCH_HEIGHT)
             .onSizeChanged { widthPx = it.width }
             .pointerInput(Unit) {
                 val touchSlopPx = TAP_TO_SET_TOUCH_SLOP.toPx()
@@ -161,15 +186,15 @@ fun Crossfader(
     ) {
         Box(
             modifier = Modifier
-                .width(160.dp)
-                .height(60.dp)
+                .fillMaxWidth()
+                .height(CROSSFADER_TRACK_HEIGHT)
                 .background(UiColors.ControlTrack, UiShapes.Full),
             contentAlignment = Alignment.CenterStart,
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(value.coerceIn(0.01f, 0.99f))
-                    .height(60.dp)
+                    .height(CROSSFADER_TRACK_HEIGHT)
                     .background(UiColors.ControlCap, UiShapes.Full),
             )
         }
