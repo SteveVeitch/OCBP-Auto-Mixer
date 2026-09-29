@@ -33,18 +33,41 @@ private val TAP_TO_SET_TOUCH_SLOP = 8.dp
 
 /**
  * Height of the crossfader's INTERACTIVE hit-test band — this project's own UX-DR20/FR-2.1
- * `>=48dp` touch-target floor, the same value [EqFader]/[TempoSlider] use. Deliberately NOT
- * reduced when the visual track was halved: shrinking the hit band below 48dp would silently
- * regress the a11y floor a prior code review explicitly hardened on this very control.
+ * `>=48dp` touch-target floor. Deliberately NOT reduced when the visual track was halved in
+ * Story 5.7: shrinking the hit band below 48dp would silently regress the a11y floor a prior
+ * code review explicitly hardened on this very control. This is the same VALUE `TempoSlider`
+ * uses for its touch band (`DeckColumn.kt`). Note `EqFader` also uses 48dp, but as its WIDTH
+ * (its height is 120dp), so it is not a height precedent.
  */
 private val CROSSFADER_TOUCH_HEIGHT = 48.dp
 
 /**
+ * Horizontal finger travel that maps to a full 0→1 crossfader drag, INDEPENDENT of the drawn
+ * track's width.
+ *
+ * This is deliberately NOT `widthPx`. Story 5.7 made the unfolded track stretch to fill the
+ * bottom-left region (~460–490dp at the 852dp reference window) while the folded overlay stays
+ * 160dp. Dividing the drag delta by the track width therefore made the *same control* roughly 3x
+ * less sensitive unfolded than folded — a silent interaction regression that the change's own
+ * KDoc initially (and wrongly) claimed could not happen. A fixed travel distance keeps the two
+ * instances feeling identical, and mirrors the sibling `MasterVolumeKnob`, which uses
+ * `KNOB_DRAG_RANGE = 160.dp` for exactly this reason: track length is not a proxy for finger
+ * travel.
+ *
+ * **Tap-to-set still keys off the real `widthPx`** — the track genuinely is that wide, so tapping
+ * near its right end must still land at ~1.0. Only DRAG gain is decoupled.
+ */
+private val CROSSFADER_DRAG_RANGE = 160.dp
+
+/**
  * Height of the crossfader's DRAWN track/cap band (project owner request 2026-09-27: "half the
  * height of the crossfader control so it reads like the EQ controls' width") — 30dp, half of
- * Story 2.29's 60dp, giving a slim horizontal band visually close to `EqFader`'s 22dp visual
- * track. The visible band only; the touch band above stays at [CROSSFADER_TOUCH_HEIGHT], the same
- * "bigger invisible touch zone around a smaller visual" technique [EqFader]/[TempoSlider] use.
+ * Story 2.29's 60dp, giving a slim horizontal band of the same visual weight as `EqFader`'s 22dp
+ * visual track and `TempoSlider`'s 8dp visual track. (Both of those figures are WIDTHS for
+ * `EqFader` and a height only for `TempoSlider`; see the touch-height constant for the precise
+ * attribution.) The visible band only; the touch band above stays at
+ * [CROSSFADER_TOUCH_HEIGHT] — the same "bigger invisible touch zone around a smaller visual"
+ * technique `TempoSlider` uses on the height axis.
  */
 private val CROSSFADER_TRACK_HEIGHT = 30.dp
 
@@ -67,28 +90,28 @@ private val CROSSFADER_TRACK_HEIGHT = 30.dp
  * drag-only decision as a conscious product-direction change — not a reintroduction of the
  * tap-to-jump bug that review found and fixed.
  *
- * **Story 2.21 second-pass review (patch).** The interactive hit-test zone is a 48dp-tall outer
- * `Box` (this project's own UX-DR20/FR-2.1 `>=48dp` touch-target floor — previously only 12dp,
- * well under it, matching the exact gap Story 2.20's review already found and fixed for
- * `EqFader`/`TempoSlider`), containing the unchanged 12dp visual track centered inside it —
- * `widthPx`/the drag-value math are UNCHANGED (still keyed off this outer `Box`'s own width,
- * still 160dp).
+ * **Story 2.21 second-pass review (superseded by the 2026-09-27 note below).** This raised the
+ * interactive hit-test zone from 12dp to a 48dp-tall outer `Box` (the project's own
+ * UX-DR20/FR-2.1 floor — previously only 12dp, well under it), matching the exact gap Story
+ * 2.20's review had already found and fixed for `EqFader`/`TempoSlider`. The drawn track stayed
+ * 12dp at that point; Story 5.7 later moved it to 30dp (see below).
  *
  * **Story 2.29 (request 9): 60dp track/touch height.** The outer touch-target `Box` and the
- * inner visual track both grew from 48dp/12dp to a uniform **60dp** — a visible horizontal band,
- * comfortably past the `>=48dp` floor above rather than merely meeting it, matching the fader
- * cluster's own visual weight. `widthPx`/the drag-value math are STILL unchanged (keyed off
- * width, never height) — only the vertical dimension moved.
+ * inner visual track both grew from 48dp/12dp to a uniform **60dp**. `widthPx`/the drag-value math
+ * were STILL unchanged (keyed off width, never height) — only the vertical dimension moved.
  *
- * **Project owner request 2026-09-27: width is now call-site-owned, visual band halved.** The
- * hardcoded `160.dp` width is GONE from this composable — it no longer imposes an intrinsic width,
- * so a caller lays it out (`fillMaxWidth()` in the unfolded bottom bar, an explicit `160.dp` for
- * the folded overlay). [CROSSFADER_TRACK_HEIGHT] (30dp) is the new drawn band — half of Story
- * 2.29's 60dp, so the control reads as a slim fader like the EQ bands' 22dp visual — while
- * [CROSSFADER_TOUCH_HEIGHT] (48dp) keeps the hit band at the UX-DR20/FR-2.1 `>=48dp` floor, i.e.
- * the exact "bigger invisible touch zone around a smaller visual" split [EqFader]/[TempoSlider]
- * already use. Both value conversions still key off `widthPx` (never height), so the gesture
- * contract is untouched by either change.
+ * **Project owner request 2026-09-27 (Story 5.7): width is call-site-owned, visual band halved.**
+ * The hardcoded `160.dp` width is GONE from this composable — it no longer imposes an intrinsic
+ * width, so a caller lays it out (`fillMaxWidth()` in the unfolded bottom bar, an explicit
+ * `160.dp` for the folded overlay). [CROSSFADER_TRACK_HEIGHT] (30dp) is the new drawn band, while
+ * [CROSSFADER_TOUCH_HEIGHT] (48dp) keeps the hit band at the UX-DR20/FR-2.1 `>=48dp` floor.
+ *
+ * **Story 5.7 code review (2026-09-29): drag gain decoupled from track width.** Because width
+ * became call-site-owned, the two instances now differ ~3x in width, and dividing the drag delta
+ * by `widthPx` made the unfolded crossfader ~3x less sensitive than the folded one. DRAG now
+ * divides by the fixed [CROSSFADER_DRAG_RANGE]; TAP-TO-SET still divides by the real `widthPx`.
+ * So neither height constant NOR the track width is read by the drag path any more — see
+ * [CROSSFADER_DRAG_RANGE] for why, and do not "simplify" the two paths back into one.
  */
 @Composable
 fun Crossfader(
@@ -105,6 +128,7 @@ fun Crossfader(
             .onSizeChanged { widthPx = it.width }
             .pointerInput(Unit) {
                 val touchSlopPx = TAP_TO_SET_TOUCH_SLOP.toPx()
+                val dragRangePx = CROSSFADER_DRAG_RANGE.toPx()
                 while (true) {
                     awaitPointerEventScope {
                         val down = awaitFirstDown()
@@ -147,15 +171,15 @@ fun Crossfader(
                                         // diverging from Compose's own reference drag detectors,
                                         // which apply the accumulated overSlop on the first
                                         // post-slop callback.
-                                        if (widthPx > 0) {
-                                            dragBaseValue = (dragBaseValue + totalXDelta / widthPx).coerceIn(0f, 1f)
+                                        if (dragRangePx > 0) {
+                                            dragBaseValue = (dragBaseValue + totalXDelta / dragRangePx).coerceIn(0f, 1f)
                                             onValueChange(dragBaseValue)
                                         }
                                     }
                                 } else {
                                     change.consume()
-                                    if (widthPx > 0) {
-                                        dragBaseValue = (dragBaseValue + deltaX / widthPx).coerceIn(0f, 1f)
+                                    if (dragRangePx > 0) {
+                                        dragBaseValue = (dragBaseValue + deltaX / dragRangePx).coerceIn(0f, 1f)
                                         onValueChange(dragBaseValue)
                                     }
                                 }
@@ -191,6 +215,12 @@ fun Crossfader(
                 .background(UiColors.ControlTrack, UiShapes.Full),
             contentAlignment = Alignment.CenterStart,
         ) {
+            // Story 5.7 review: this clamp is COSMETIC here, not a crash guard. `TempoSlider` needs the
+            // equivalent 0..1 coercion because it feeds `Modifier.weight(fraction)`, which throws on
+            // exactly 0; this control uses `fillMaxWidth(fraction)`, which has no such requirement.
+            // The floor of 0.01 is kept so the cap stays visible at value = 0 rather than vanishing
+            // entirely - but note it is a FRACTION, so the nub is ~1.6dp on the 160dp folded overlay
+            // and ~5dp on the stretched unfolded track, while `semantics` still reads "0 percent".
             Box(
                 modifier = Modifier
                     .fillMaxWidth(value.coerceIn(0.01f, 0.99f))

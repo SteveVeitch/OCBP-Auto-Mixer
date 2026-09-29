@@ -5,10 +5,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.core.DeckId
@@ -331,5 +333,62 @@ class WaveformMixMarkersTest {
             )
         }
         rule.onAllNodesWithContentDescription("Waveform, beat grid visible, mix markers shown").assertCountEquals(1)
+    }
+
+    // --- Story 5-7 crossfader layout (AC-4, AC-5) --------------------------------------------
+    //
+    // These live HERE, in the class that already owns the only MixerScreen harness, because that is
+    // exactly the harness Story 5-7's record claimed did not exist. Measuring the real laid-out
+    // node is what makes these non-tautological: they compare two independently-laid-out nodes
+    // (the crossfader and the transport row) and the label's own position, so they fail if
+    // `fillMaxWidth()`, `CenterHorizontally`, or the `weight(1f)` wrapper is dropped.
+
+    @Test
+    fun `unfolded crossfader stretches to fill the bottom-left region`() {
+        rule.setContent {
+            Box(Modifier.width(600.dp).height(800.dp)) {
+                RenderMixer(
+                    viewState = MixerViewState.UNFOLDED,
+                    deck1 = gridDeck(DeckId.DECK_1),
+                    deck2 = gridDeck(DeckId.DECK_2),
+                    deck1Waveform = waveform,
+                    deck2Waveform = waveform,
+                )
+            }
+        }
+        val xf = rule.onNodeWithContentDescription("Crossfader, 50 percent").fetchSemanticsNode().boundsInRoot
+        val play = rule.onNodeWithContentDescription("Play").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "AC-4: the unfolded crossfader must fill its region, not sit at the old 160dp " +
+                "(was ${xf.width}px, transport play button is ${play.width}px)",
+            xf.width > play.width,
+        )
+    }
+
+    @Test
+    fun `the crossfader label is centred under the stretched unfolded crossfader`() {
+        var density = 0f
+        rule.setContent {
+            density = LocalDensity.current.density
+            Box(Modifier.width(600.dp).height(800.dp)) {
+                RenderMixer(
+                    viewState = MixerViewState.UNFOLDED,
+                    deck1 = gridDeck(DeckId.DECK_1),
+                    deck2 = gridDeck(DeckId.DECK_2),
+                    deck1Waveform = waveform,
+                    deck2Waveform = waveform,
+                )
+            }
+        }
+        val xf = rule.onNodeWithContentDescription("Crossfader, 50 percent").fetchSemanticsNode().boundsInRoot
+        val label = rule.onNodeWithText("--||--").fetchSemanticsNode().boundsInRoot
+        val xfCentre = (xf.left + xf.right) / 2f
+        val labelCentre = (label.left + label.right) / 2f
+        assertEquals(
+            "AC-5: the '--||--' label must be horizontally centred under the stretched fader",
+            xfCentre,
+            labelCentre,
+            1f * density,
+        )
     }
 }

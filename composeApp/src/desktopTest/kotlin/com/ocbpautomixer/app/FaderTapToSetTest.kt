@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performTouchInput
@@ -329,6 +330,99 @@ class FaderTapToSetTest {
         val touchDownPosition = 30f / 160f
         assertTrue("Crossfader drag must never deliver the raw touch-down position",
             values.none { kotlin.math.abs(it - touchDownPosition) < 0.001f })
+    }
+
+    // --- Story 5-7 review patches: the crossfader's 30dp/48dp split, and the 2D slop gate ----
+    //
+    // Story 5-7 shipped these two heights with NO automated assertion - its two "updated" tests
+    // inject at `center.y` and assert only x-derived values, so they are invariant to both
+    // constants and would still pass with the story fully reverted. These three close that.
+
+    /**
+     * AC-2: the interactive hit band is pinned at the project's own UX-DR20/FR-2.1 `>=48dp` a11y
+     * floor. The `semantics` modifier sits on the OUTER (48dp) Box, so the semantics node's bounds
+     * ARE the touch band. Merge CROSSFADER_TOUCH_HEIGHT and CROSSFADER_TRACK_HEIGHT into one
+     * constant and this goes red - which is the whole point, because that merge is exactly the
+     * silent regression a prior review already hardened on this control.
+     */
+    @Test
+    fun crossfader_touchBandStaysAtThe48dpA11yFloor() {
+        var density = 0f
+        rule.setContent {
+            density = LocalDensity.current.density
+            Crossfader(value = 0f, onValueChange = {}, modifier = Modifier.width(160.dp))
+        }
+        val heightDp = rule.onNodeWithContentDescription("Crossfader, 0 percent")
+            .fetchSemanticsNode().boundsInRoot.height / density
+        assertEquals(
+            "AC-2: the crossfader's interactive band must stay 48dp tall (got ${heightDp}dp)",
+            48f,
+            heightDp,
+            0.5f,
+        )
+    }
+
+    /**
+     * Structural half of AC-1/AC-2: the drawn 30dp track is centred inside the 48dp touch band, so
+     * a 9dp dead-looking strip sits above and below it. A press landing in that strip - 3dp from
+     * the top edge, i.e. well outside the 30dp drawn band - must still deliver a value, proving
+     * the "bigger invisible touch zone around a smaller visual" split actually exists rather than
+     * the two heights merely being declared. (This cannot distinguish 30dp from 22dp or 40dp; it
+     * pins the STRUCTURE, which is the part a constant merge would break.)
+     */
+    @Test
+    fun crossfader_touchBandExtendsBeyondTheDrawnTrack() {
+        val values = mutableListOf<Float>()
+        rule.setContent {
+            Crossfader(value = 0f, onValueChange = { values += it }, modifier = Modifier.width(160.dp))
+        }
+        rule.onNodeWithContentDescription("Crossfader, 0 percent")
+            .performTouchInput {
+                // 3dp from the top of the 48dp band; the 30dp drawn track starts at 9dp.
+                down(Offset(40f * density, 3f * density))
+                up()
+            }
+        rule.onNodeWithContentDescription("Crossfader, 0 percent")
+            .performTouchInput {
+                // Same on the other side: 3dp from the bottom of the 48dp band.
+                down(Offset(40f * density, height - 3f * density))
+                up()
+            }
+        rule.waitForIdle()
+        assertEquals("Both inset taps must be delivered", 2, values.size)
+    }
+
+    /**
+     * The tap-vs-drag boundary is classified by a 2D distance (`hypot`), not by the horizontal axis
+     * alone - Story 2.21's review added that so a large swipe purely on the orthogonal axis cannot
+     * sit "under slop" until release and then misfire as a tap-to-set. Every move in the two tests
+     * above is purely horizontal, so that gate had no coverage at all: reverting it to
+     * `abs(totalXDelta) > touchSlopPx` left the whole suite green.
+     *
+     * Pressing at 80dp of a 160dp track and swiping straight UP therefore must never deliver
+     * 0.5 (the tap-to-set value for that x). Crossing the slop legitimately delivers 0f - the
+     * accumulated horizontal delta is zero, so the value is unchanged - so the assertion is on the
+     * absence of the tap value, not on the absence of a callback.
+     */
+    @Test
+    fun crossfader_purelyVerticalDragPastSlop_doesNotFireTapToSet() {
+        val values = mutableListOf<Float>()
+        rule.setContent {
+            Crossfader(value = 0f, onValueChange = { values += it }, modifier = Modifier.width(160.dp))
+        }
+        rule.onNodeWithContentDescription("Crossfader, 0 percent")
+            .performTouchInput {
+                down(Offset(80f * density, 24f * density))
+                moveBy(Offset(0f, -20f * density))
+                up()
+            }
+        rule.waitForIdle()
+        val tapToSetValue = 80f / 160f
+        assertTrue(
+            "A vertical-only press must be classified as a drag, never as a tap-to-set - it " +
+                "must not deliver ${tapToSetValue} (got $values)",
+            values.none { kotlin.math.abs(it - tapToSetValue) < 0.01f },
+        )
     }
 
     @Test

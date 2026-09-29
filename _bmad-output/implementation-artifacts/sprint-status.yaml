@@ -416,7 +416,7 @@ development_status:
    # AC-6 vacated (master fader moved to the toolbar) with the --||-- label centred under it; the
    # folded overlay stays pinned at 160dp. Status review pending a human visual pass - AC-4/5/6
    # (stretch, centre, folded pin) have no automated assertion and are layout-modifier changes.
-  5-7-crossfader-slim-stretched-centred-label: review
+  5-7-crossfader-slim-stretched-centred-label: done
 
 
 action_items:

@@ -44,9 +44,15 @@ private val KNOB_INDICATOR_STROKE_WIDTH = 3.dp
 /**
  * Story 2.29 (AC-3): total horizontal drag distance mapped across the full `0f..1f` range —
  * there is no natural "track length" for a circular knob the way a linear fader has one, so this
- * is an independently-chosen, documented constant (matching the fader cluster's own ~160dp
- * horizontal scale, e.g. [Crossfader]'s width) rather than any true angular/physical relationship
- * to finger movement.
+ * is an independently-chosen, documented constant rather than any true angular/physical
+ * relationship to finger movement.
+ *
+ * Story 5.7 review: the original justification here cited `[Crossfader]`'s width as the ~160dp
+ * precedent, which stopped being true when Story 5.7 made the crossfader's width call-site-owned
+ * (the unfolded track is now ~460–490dp). `Crossfader` adopted this same 160dp figure for its
+ * DRAG range for the same reason — see `CROSSFADER_DRAG_RANGE` in `Crossfader.kt` — so the two
+ * controls now deliberately agree, and the fader cluster keeps a consistent horizontal drag
+ * scale. Do not reintroduce a dependency on any control's rendered width here.
  */
 private val KNOB_DRAG_RANGE = 160.dp
 
