@@ -189,6 +189,8 @@ private class FakeTagWriter : TagWriter {
         writes.add(Triple(source.uri, bpm, musicalKey))
         return returnValue
     }
+    // Story 5-8: the resolver clears a stale row's BPM tag before re-reading it.
+    override fun clearBpmTag(source: AudioSource): Boolean = true
 }
 
 private class FakeDetectionPort(private val bpm: Float, private val key: String?) : DetectionPort {

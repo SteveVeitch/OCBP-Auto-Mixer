@@ -25,12 +25,29 @@ class AndroidTagWriter(
         is AudioSource.ContentUri -> writeToContentUri(source.uri, bpm, musicalKey)
     }
 
-    private fun writeToContentUri(uriString: String, bpm: Float, musicalKey: String?): Boolean {
+    override fun clearBpmTag(source: AudioSource): Boolean = when (source) {
+        is AudioSource.FilePath -> clearBpmTagFromFile(File(source.path))
+        is AudioSource.ContentUri -> clearBpmTagOnContentUri(source.uri)
+    }
+
+    private fun writeToContentUri(uriString: String, bpm: Float, musicalKey: String?): Boolean =
+        mutateContentUri(uriString, "tagwrite_") { cacheFile -> writeAnalysisTagsToFile(cacheFile, bpm, musicalKey) }
+
+    private fun clearBpmTagOnContentUri(uriString: String): Boolean =
+        mutateContentUri(uriString, "tagclear_") { cacheFile -> clearBpmTagFromFile(cacheFile) }
+
+    /**
+     * Shared cache round-trip for both tag mutations: copy the `content://` source into [cacheDir],
+     * apply [mutate] to the cache copy, then copy the mutated bytes back over the SAF destination.
+     * Factored out by Story 5-8 so the BPM-clear path cannot drift from the BPM-write path's
+     * cache/cleanup handling.
+     */
+    private fun mutateContentUri(uriString: String, prefix: String, mutate: (File) -> Boolean): Boolean {
         val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
-        val cacheFile = runCatching { copyContentUriToCache(contentResolver, cacheDir, uri, "tagwrite_") }.getOrNull()
+        val cacheFile = runCatching { copyContentUriToCache(contentResolver, cacheDir, uri, prefix) }.getOrNull()
             ?: return false
         return try {
-            val wrote = writeAnalysisTagsToFile(cacheFile, bpm, musicalKey)
+            val wrote = mutate(cacheFile)
             wrote && copyCacheFileBackToContentUri(contentResolver, cacheFile, uri)
         } finally {
             cacheFile.delete()

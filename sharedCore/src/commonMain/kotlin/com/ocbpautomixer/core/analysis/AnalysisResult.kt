@@ -66,6 +66,19 @@ data class AnalysisResult(
         // changed the detection algorithm AND its output semantics (fractional-lag BPM + a measured
         // on-beat grid anchor), so pre-bump rows are stale and must re-analyze lazily — the
         // TrackAnalysisResolver CURRENT_VERSION gate serves cached rows only at the current version.
-        const val CURRENT_VERSION = 2
+        //
+        // Bumped 2 -> 3 by Story 5-8 (2026-10-01): the gated 3:2 dotted-quarter correction changes
+        // which BPM the detector reports for a real population of tracks. Calibrated over the whole
+        // 239-track library, it promoted exactly the 63 tracks that had been stored below 130 BPM
+        // (a 3:2 collapse reported at 2/3 of truth) and left all 176 others untouched. Those 63 rows
+        // are therefore not merely stale, they are WRONG, so every pre-bump row must re-analyze.
+        //
+        // The bump is necessary but NOT sufficient on its own, because the tag fast-path in
+        // TrackAnalysisResolver treats a plausible TBPM as authoritative and never re-detects: a
+        // tag written by the superseded algorithm would outlive the bump and permanently re-seed
+        // the wrong tempo, defeating the entire fix. Hence the additive `TagWriter.clearBpmTag`
+        // (BPM field only, TKEY preserved) that the resolver applies when - and only when - it finds
+        // a stale row. See that call site for why the waveform needs no equivalent handling.
+        const val CURRENT_VERSION = 3
     }
 }

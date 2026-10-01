@@ -18,4 +18,17 @@ interface TagWriter {
      * if the write genuinely landed; `false` on any failure (never throws).
      */
     fun writeAnalysisTags(source: AudioSource, bpm: Float, musicalKey: String?): Boolean
+
+    /**
+     * Removes [source]'s BPM tag field, leaving every other field (notably the musical key) intact.
+     * Returns `true` only if the field genuinely landed; `false` on any failure (never throws).
+     *
+     * Story 5-8. This exists because a detector fix cannot correct an already-written tag: the
+     * tag fast-path in [com.ocbpautomixer.core.analysis.TrackAnalysisResolver] treats a plausible
+     * tagged BPM as authoritative and never re-detects, so a stale tag written by the superseded
+     * algorithm would silently outlive both a version bump and a sidecar re-analysis. The key is
+     * deliberately NOT cleared — key detection is unaffected by this story, and throwing away a
+     * good `TKEY` to re-derive it would mean paying the key-detection cost for no reason.
+     */
+    fun clearBpmTag(source: AudioSource): Boolean
 }

@@ -75,5 +75,44 @@ internal fun writeAnalysisTagsToFile(file: File, bpm: Float, musicalKey: String?
     }
 }
 
+/**
+ * Removes [file]'s BPM field only, preserving every other tag field (Story 5-8).
+ *
+ * Deliberately additive rather than a "clear all analysis" call: the musical key was detected by
+ * an algorithm this story did not change, so discarding a good `TKEY` would throw away correct data
+ * and force the key-detection lane to re-derive it.
+ *
+ * Same write-then-atomic-replace discipline as [writeAnalysisTagsToFile] — this operates on a user's
+ * real file, so a failure anywhere leaves the original byte-for-byte untouched and returns `false`.
+ * A file with no BPM field to begin with is not an error: the post-condition (no BPM tag) already
+ * holds, so it returns `true`.
+ */
+internal fun clearBpmTagFromFile(file: File): Boolean {
+    val tempFile = File(file.parentFile, "${file.nameWithoutExtension}.ocbp-tagclear-${System.nanoTime()}.${file.extension}")
+    return try {
+        Files.copy(file.toPath(), tempFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        val audioFile = AudioFileIO.read(tempFile)
+        val tag = audioFile.tagOrCreateAndSetDefault
+        val hadBpm = tag.hasField(FieldKey.BPM)
+        tag.deleteField(FieldKey.BPM)
+        if (!hadBpm) {
+            // Nothing to remove, and the file is already in the state we want - do not rewrite it.
+            tempFile.delete()
+            return true
+        }
+        AudioFileIO.write(audioFile)
+        try {
+            Files.move(tempFile.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (unsupported: java.nio.file.AtomicMoveNotSupportedException) {
+            Files.move(tempFile.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+        true
+    } catch (t: Throwable) {
+        LOG.log(Level.FINE, "BPM tag clear failed for ${file.name}: ${t.message}")
+        tempFile.delete()
+        false
+    }
+}
+
 private const val MIN_PLAUSIBLE_BPM = 20f
 private const val MAX_PLAUSIBLE_BPM = 400f

@@ -206,6 +206,30 @@ class TrackAnalysisResolver(
             return Resolution.Instant(resolved)
         }
 
+        // Story 5-8: a stale sidecar row (analysisVersion < CURRENT_VERSION) means the detector
+        // that produced it has been superseded - for the 2 -> 3 bump, those rows are not just stale
+        // but WRONG (the gated 3:2 correction changes the reported tempo for a real population).
+        //
+        // The version gate above correctly rejects the row, but routing it on to the tag fast-path
+        // below would defeat the bump entirely: that path treats a plausible TBPM as authoritative
+        // and returns it WITHOUT re-detecting, and the TBPM in question was written by the very
+        // detector we are superseding. The tag is not an independent source of truth here - it is a
+        // copy of the stale measurement - so it must not be able to re-seed itself. A stale row
+        // therefore goes straight to detection, never through the tag fast-path.
+        //
+        // The stale BPM field is also cleared, but as CLEANUP rather than correctness: the skip above
+        // is what makes re-analysis happen, so this call is allowed to fail without consequence. It
+        // still matters, because a leftover wrong TBPM would outlive this app's own analysis (any
+        // external tool reading the tag would see the superseded tempo) and because a later load
+        // against a deleted sidecar row would then trust it. Deliberately BPM-only: TKEY survives,
+        // since key detection is unaffected by this story's tempo fix and discarding a good key would
+        // throw away correct data. Best-effort per TagWriter's contract.
+        val staleRow = cached != null
+        if (staleRow) {
+            runCatching { tagWriter.clearBpmTag(source) }
+            return Resolution.NeedsDetection
+        }
+
         val tagRead = runCatching { tagExtractor.extract(source) }.getOrNull()
         val tags = (tagRead as? TagReadResult.Ok)?.tags
         val tagBpm = tags?.bpm

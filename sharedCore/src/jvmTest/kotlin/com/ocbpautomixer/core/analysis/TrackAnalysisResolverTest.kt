@@ -46,9 +46,17 @@ class TrackAnalysisResolverTest {
     private class FakeTagWriter : TagWriter {
         val writes = mutableListOf<Triple<AudioSource, Float, String?>>()
         var returnValue = true
+        // Story 5-8: the resolver clears a stale row's BPM tag before re-reading it, so the fake
+        // records clears alongside writes and can be told to fail them.
+        val clears = mutableListOf<AudioSource>()
+        var clearReturnValue = true
         override fun writeAnalysisTags(source: AudioSource, bpm: Float, musicalKey: String?): Boolean {
             writes.add(Triple(source, bpm, musicalKey))
             return returnValue
+        }
+        override fun clearBpmTag(source: AudioSource): Boolean {
+            clears.add(source)
+            return clearReturnValue
         }
     }
 
@@ -1136,5 +1144,95 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val resolution = resolver.resolve(trackId, source)
 
         assertEquals(TrackAnalysisResolver.Resolution.NeedsDetection, resolution, "a malformed overview is treated as no overview - the gate re-derives it")
+    }
+
+    // ---- Story 5-8: stale-analysis invalidation must not be defeated by the tag fast-path ----
+
+    @Test
+    fun `Story 5_8 - a stale-version row has its BPM tag cleared before the tag is re-read`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // A row written by the superseded detector: current BPM 115 (a 3:2 collapse reported at 2/3
+        // of a ~174 BPM truth) and the old version. The tag still carries the same wrong TBPM.
+        analysisRepository.saveAnalysis(
+            trackId,
+            AnalysisResult(STALE_VERSION, 115f, "8A", BeatGrid.fromBpm(115f, 48_000), waveformOverview = listOf(1f, 2f)),
+        )
+        val tagWriter = FakeTagWriter()
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(174f, "8A")),
+            analysisRepository = analysisRepository,
+            // The tag still reads back the stale 115 - the exact situation the clear exists to fix.
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 115f, musicalKey = "8A"))),
+            tagWriter = tagWriter,
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertEquals(listOf<AudioSource>(source), tagWriter.clears, "a stale row must have its BPM tag cleared")
+        assertEquals(
+            TrackAnalysisResolver.Resolution.NeedsDetection, resolution,
+            "the stale tag must NOT be trusted as an instant value - the resolver must re-detect",
+        )
+    }
+
+    @Test
+    fun `Story 5_8 - a clear that returns false still escalates to detection rather than trusting the tag`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        analysisRepository.saveAnalysis(
+            trackId,
+            AnalysisResult(STALE_VERSION, 115f, "8A", BeatGrid.fromBpm(115f, 48_000), waveformOverview = listOf(1f, 2f)),
+        )
+        val tagWriter = FakeTagWriter().apply { clearReturnValue = false }
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(174f, "8A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 115f, musicalKey = "8A"))),
+            tagWriter = tagWriter,
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertEquals(listOf<AudioSource>(source), tagWriter.clears, "the clear is still attempted")
+        // Best-effort by contract: a failed clear must not block re-analysis. It cannot change the
+        // outcome here because the tag fast-path is skipped whenever the sidecar row is stale.
+        assertEquals(TrackAnalysisResolver.Resolution.NeedsDetection, resolution)
+    }
+
+    @Test
+    fun `Story 5_8 - a current-version row is served from the sidecar with no tag I-O at all`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        analysisRepository.saveAnalysis(
+            trackId,
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, 174f, "8A", BeatGrid.fromBpm(174f, 48_000), waveformOverview = listOf(1f, 2f)),
+        )
+        val tagWriter = FakeTagWriter()
+        val tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 115f, musicalKey = "8A")))
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(999f, "1A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = tagExtractor,
+            tagWriter = tagWriter,
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        assertTrue(tagWriter.clears.isEmpty(), "a healthy row must never clear the tag")
+        assertEquals(0, tagExtractor.callCount, "a healthy row must never read the tag file")
+        assertTrue(tagWriter.writes.isEmpty(), "a healthy row must never rewrite the tag")
+    }
+
+    /** The version Story 5-8 superseded; a row carrying it must re-analyze. */
+    private companion object {
+        const val STALE_VERSION = AnalysisResult.CURRENT_VERSION - 1
     }
 }

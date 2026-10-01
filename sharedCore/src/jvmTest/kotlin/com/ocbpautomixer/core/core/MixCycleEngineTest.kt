@@ -152,6 +152,7 @@ private class PlausibleTagExtractor(private val bpm: Float = 127f, private val k
 
 private class EngineTagWriter : TagWriter {
     override fun writeAnalysisTags(source: AudioSource, bpm: Float, musicalKey: String?): Boolean = true
+    override fun clearBpmTag(source: AudioSource): Boolean = true
 }
 
 private fun engineInMemoryDatabase(): AppDatabase {

@@ -12,4 +12,9 @@ class JvmTagWriter : TagWriter {
         is AudioSource.FilePath -> writeAnalysisTagsToFile(File(source.path), bpm, musicalKey)
         is AudioSource.ContentUri -> false
     }
+
+    override fun clearBpmTag(source: AudioSource): Boolean = when (source) {
+        is AudioSource.FilePath -> clearBpmTagFromFile(File(source.path))
+        is AudioSource.ContentUri -> false
+    }
 }
