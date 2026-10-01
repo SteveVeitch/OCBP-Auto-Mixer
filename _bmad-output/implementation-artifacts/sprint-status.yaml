@@ -417,6 +417,25 @@ development_status:
    # folded overlay stays pinned at 160dp. Status review pending a human visual pass - AC-4/5/6
    # (stretch, centre, folded pin) have no automated assertion and are layout-modifier changes.
   5-7-crossfader-slim-stretched-centred-label: done
+   # Project-owner report 2026-09-30 (not from epics.md - a live correctness bug): 5-8 corrects a
+   # dotted-quarter (3:2) autocorrelation peak that BpmDetector was preferring on score ratio alone,
+   # so 174 BPM DnB tunes were stored (sidecar AND MP3 tag) at ~115-116 BPM. The ratio-only rule was
+   # REJECTED by calibration over the real 239-track library - correct and collapsed candidates' score
+   # ratios overlap almost completely - and replaced by a structural rule: not already octave-explained,
+   # ratio >= 0.5, and a strict INTERIOR candidate peak (the decisive guard; three band-floor artifacts
+   # landed exactly at lag 30 = the array edge and were removed with it). Calibration promoted exactly
+   # the 63 tracks previously stored below 130 BPM and left the other 176 untouched.
+   # The version bump alone would have been DEFEATED twice over: TrackAnalysisResolver's tag fast-path
+   # treats a plausible TBPM as authoritative without re-detecting (and that tag is a copy of the very
+   # stale measurement, not an independent source of truth), and a stale row's musical key would have
+   # been left describing an inconsistent measurement. Hence stale rows now route straight to detection,
+   # plus an additive BPM-only TagWriter.clearBpmTag (TKEY deliberately preserved - key detection is
+   # unaffected by a tempo fix). Migrated the real library through the real production path against the
+   # real DB: 247/247 detected, 0 failed, 63 BPMs corrected, 0 TKEY losses, tag/sidecar agree, file set
+   # and all file sizes identical to the pre-migration backup. 8 out-of-root DB rows are real existing
+   # files under an earlier library root, not corruption - flagged, not tombstoned. Suite green: 768
+   # tests, 0 failures.
+  5-8-bpm-3x2-collapse-correction: done
 
 
 action_items:
@@ -467,7 +486,7 @@ action_items:
     action: "Investigate MixerControllerTest's polling-loop test flakiness ('the polling loop's dispatched DeckTransportSynced carries the live Deck's current positionFrames-totalFrames') — real-thread/8s-2s-bounded-wait timing test now failing intermittently, possibly a recurrence of the aggregate-suite-pressure class of fragility Story 2.12 already fixed once for this same test"
     owner: "Amelia (Dev)"
     status: open
-    note: "Discovered during Story 3-1's code-review patch verification (2026-08-17); rigorously confirmed pre-existing and unrelated to Story 3.1 via git stash to clean HEAD (81e75aa) — reproduced on the unmodified baseline too, alongside at least one clean pass on that same baseline. Not fixed as part of Story 3.1 (out of scope, belongs to an already-done story's test file)."
+    note: "Discovered during Story 3-1's code-review patch verification (2026-08-17); rigorously confirmed pre-existing and unrelated to Story 3.1 via git stash to clean HEAD (81e75aa) — reproduced on the unmodified baseline too, alongside at least one clean pass on that same baseline. Not fixed as part of Story 3.1 (out of scope, belongs to an already-done story's test file). WIDENED 2026-10-01 during Story 5-8: this is not one flaky test but a class-wide pattern - 4 separate runs of :sharedCore:jvmTest each failed on a DIFFERENT MixerControllerTest (Story 3_12 onStop on DECK_1, Story 2_10 onPlayPause on DECK_2, Story 3_12 restoring a session with a HELD candidate, requestMixCycle on a busy freed deck). Confirmed NOT caused by Story 5-8 by stashing all its work and re-running the class 5 times on the clean baseline: 1 failure in 5 runs, again a different test each time. Whoever picks this up should widen scope beyond the single polling-loop test to fixture isolation or serial execution of the class."
   - epic: 3
     action: "Chunk Epic 4 stories to fit ~60-70% context consumption; split 4.1 and 4.2 into smaller layer-specific stories if analysis shows they're heavy"
     owner: "Steve (PM) + Amelia (Dev)"
