@@ -187,6 +187,129 @@ class BpmDetectorTest {
         }
     }
 
+    // ---- Story 5-8: gated 3:2 (dotted-quarter) disambiguation ----
+    //
+    // Real-audio symptom: a 174 BPM D&B track whose dotted-quarter pulse wins the
+    // autocorrelation is reported at ~2/3 of truth (~116 BPM). A pure click train cannot
+    // reproduce this - the failure needs the 3:2 accent structure of a D&B break - so these
+    // use a two-layer fixture (strong accent layer + weaker regular beat layer) and run over
+    // the shipped default 60-200 band.
+
+    @Test
+    fun `Story 5_8 - a 3_2 dotted-quarter collapse is corrected up to the true tempo`() {
+        // Accent layer at 2/3 of 174 (116 BPM) wins the autocorrelation, so the raw argmax lands on
+        // the 116 BPM lag; the 2x octave (232 BPM) is out of the 60-200 band, which is exactly the
+        // condition that opens the 3:2 gate. Measured on this fixture: argmax lag 52 (115.4 BPM),
+        // 3:2 (lag 34) score 0.555 of best. Expected: ~174.
+        val samples = twoLayerBreak(accentBpm = 116.0, beatBpm = 174.0, accentGain = 1.0f, beatGain = 0.7f)
+        val detected = BpmDetector.detectBpm(samples, 48_000)
+        assertTrue(abs(detected - 174.0) <= 3.0, "expected the 3:2 collapse to correct to ~174 BPM, got $detected")
+    }
+
+    @Test
+    fun `Story 5_8 - a genuine 116 BPM track is NOT promoted to 174`() {
+        // Mirror guard for the test above: same 116 BPM tempo, but with NO 174 BPM content at all,
+        // so the 3:2 candidate is genuine noise and must not clear the threshold. Without this the
+        // fix would read every real 110-120 BPM track as its own 1.5x multiple - and the 3:2 gate
+        // is open for this tempo band by construction (its 2x octave is out of the search band).
+        assertDetectsBpm(sampleRate = 48_000, bpm = 116.0)
+    }
+
+    @Test
+    fun `Story 5_8 - a 174 BPM track with an 87 BPM half-time pulse is corrected by the octave, not 3_2`() {
+        // The gate's whole reason for existing: here the 87 BPM half-time layer wins the argmax
+        // (lag 69) and its own 3:2 neighbour (lag 46 = 130 BPM) is ALSO a strong peak. A 3:2 ratio
+        // alone cannot tell this apart from a real collapse - measured overlap on the real library
+        // was 0.66-1.00 for correct tracks vs 0.68-1.00 for collapses. But the 2x octave IS in band
+        // here, so the gate stays closed and the existing octave correction alone lands on ~174.
+        val samples = twoLayerBreak(
+            accentBpm = 87.0, beatBpm = 174.0, accentGain = 1.0f, beatGain = 0.7f, beatSeconds = 0.006f,
+        )
+        val detected = BpmDetector.detectBpm(samples, 48_000)
+        assertTrue(abs(detected - 174.0) <= 3.0, "expected the octave correction alone to reach ~174 BPM, got $detected")
+    }
+
+    @Test
+    fun `Story 5_8 - the 3_2 gate is closed when the 2x octave is in band (mutation guard)`() {
+        // The gate's mutation guard, on a fixture built so the 3:2 branch would otherwise fire.
+        // Measured on this signal: argmax lag 69 (87 BPM), 3:2 candidate lag 46 (130.4 BPM) scoring
+        // 0.690 of best - comfortably over the 0.5 threshold - and the 2x octave lag 34 (174 BPM)
+        // in band at 0.569, so the octave correction is the one that applies. Reported: ~175.5.
+        // Drop or invert the `!octaveInBand` gate and this same signal reports ~130.3 instead,
+        // which is the regression this test exists to catch.
+        val samples = twoLayerBreak(
+            accentBpm = 87.0, beatBpm = 174.0, accentGain = 1.0f, beatGain = 0.7f, beatSeconds = 0.006f,
+            extraBpm = 130.0, extraGain = 0.9f,
+        )
+        val detected = BpmDetector.detectBpm(samples, 48_000)
+        assertTrue(abs(detected - 130.4) > 6.0, "the 3:2 gate must stay closed here, but 130 BPM was reported: $detected")
+    }
+
+    /**
+     * Two-layer D&B-style fixture: an [accentBpm] accent layer (the pulse the autocorrelation tends
+     * to lock onto - a dotted-quarter or half-time feel) plus a weaker, slightly irregular [beatBpm]
+     * beat layer (the true tempo). Both layers are short noise bursts, not bare impulses, so the
+     * spectral-flux onset envelope has broadband content to work with. An optional third
+     * [extraBpm] layer at [extraGain] adds a competing pulse.
+     *
+     * Two details are load-bearing rather than cosmetic, and both were established by sweeping the
+     * parameters against the detector's own lag scores:
+     *
+     *  - The beat layer carries +/-128-sample (~2.7 ms) timing jitter. With a perfectly periodic beat
+     *    layer its autocorrelation is a comb whose peaks at the fundamental and at 2x the
+     *    fundamental are necessarily equal, so an 87 BPM half-time can never sit below a strong
+     *    174 BPM peak - and the dotted-quarter collapse fixture becomes arithmetically impossible
+     *    to build. Real drums are never that regular.
+     *  - Burst length is per-call ([beatSeconds]) because the two fixtures need opposite values: the
+     *    collapse fixture wants a beat layer too weak to take the argmax on its own, while the
+     *    octave fixture needs the beat layer's half-lag peak to clear OCTAVE_PREFER_THRESHOLD.
+     *    Those are different decisions and a single fixed value cannot satisfy both.
+     */
+    private fun twoLayerBreak(
+        accentBpm: Double,
+        beatBpm: Double,
+        accentGain: Float,
+        beatGain: Float,
+        beatSeconds: Float = 0.004f,
+        extraBpm: Double = 0.0,
+        extraGain: Float = 0.0f,
+    ): FloatArray {
+        val sampleRate = 48_000
+        val totalSamples = (sampleRate * 8.0).toInt()
+        val samples = FloatArray(totalSamples)
+        // Deterministic LCG - no cross-platform Random(seed) guarantee in commonTest.
+        var seed = 0x2545F491_4F6CDD1DL
+        fun nextNoise(): Float {
+            seed = seed * 6364136223846793005L + 1442695040888963407L
+            return ((seed ushr 40).toInt() and 0xFFFF) / 32768f - 1f
+        }
+        fun nextJitter(): Int {
+            seed = seed * 6364136223846793005L + 1442695040888963407L
+            return ((seed ushr 48).toInt() and 0xFF) - 128
+        }
+        fun place(startSample: Int, lengthSamples: Int, gain: Float) {
+            for (i in 0 until lengthSamples) {
+                val idx = startSample + i
+                if (idx in samples.indices) {
+                    val env = 1.0f - i.toFloat() / lengthSamples
+                    samples[idx] += gain * env * (0.7f + 0.3f * nextNoise())
+                }
+            }
+        }
+        fun layer(bpm: Double, gain: Float, seconds: Float, jitter: Boolean) {
+            val step = (sampleRate * 60.0 / bpm).toInt()
+            var at = 0
+            while (at < totalSamples) {
+                place(at, (sampleRate * seconds).toInt(), gain)
+                at += step + if (jitter) nextJitter() else 0
+            }
+        }
+        layer(accentBpm, accentGain, 0.006f, jitter = false)
+        layer(beatBpm, beatGain, beatSeconds, jitter = true)
+        if (extraGain > 0f) layer(extraBpm, extraGain, 0.006f, jitter = true)
+        return samples
+    }
+
     private fun clickTrack(sampleRate: Int, bpm: Double, offsetFrames: Long): FloatArray {
         val intervalSeconds = 60.0 / bpm
         val durationSeconds = 8.0

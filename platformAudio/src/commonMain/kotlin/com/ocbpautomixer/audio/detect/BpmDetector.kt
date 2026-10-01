@@ -37,6 +37,13 @@ import kotlin.math.sqrt
  * half-lag score is far below 0.5× (its onsets do not align at half their period),
  * so the threshold fast-tempo-prefers without over-doubling real half-tempos.
  *
+ * The octave step above resolves the 2:1 error only. Story 5-8 added a gated 3:2
+ * (dotted-quarter) step for the 3:2 error the octave step structurally cannot see, where a
+ * dotted-quarter pulse wins the autocorrelation and the tempo is reported at 2/3 of truth
+ * (a 174 BPM D&B track read as ~115 BPM). It fires only when the 2× octave candidate is out
+ * of the search band — the discriminator that measurement showed actually separates the two
+ * cases; see the comment at the correction site for the 239-track calibration.
+ *
  * The DJ-relevant tempo range is now caller-supplied via [minBpm]/[maxBpm] (Story 2.23), each
  * defaulting to the original 60-200 BPM bounds so callers that don't pass a band keep today's
  * exact behavior.
@@ -53,6 +60,14 @@ object BpmDetector {
      * the faster tempo (see class KDoc for the real-audio calibration behind 0.5).
      */
     private const val OCTAVE_PREFER_THRESHOLD = 0.5
+
+    /**
+     * A 3:2 (dotted-quarter) autocorrelation score at least this fraction of the best-lag score
+     * counts as "significant periodicity" and wins the dotted-quarter disambiguation toward the
+     * faster tempo — but only in the narrow case the gate below admits (see the 3:2 KDoc on
+     * [detectBpmAndGridPhase] for the real-audio calibration behind 0.5).
+     */
+    private const val THREE_TWO_PREFER_THRESHOLD = 0.5
 
     fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double = MIN_BPM, maxBpm: Double = MAX_BPM): Float =
         detectBpmAndGridPhase(samples, sampleRate, minBpm, maxBpm).bpm
@@ -138,7 +153,40 @@ object BpmDetector {
         // search array instead of recomputing it (the main loop normalized this exact lag).
         var winner = bestLag
         val halfLag = bestLag / 2
-        if (halfLag >= minLagFrames && scores[halfLag] >= OCTAVE_PREFER_THRESHOLD * bestScore) winner = halfLag
+        val octaveInBand = halfLag >= minLagFrames
+        if (octaveInBand && scores[halfLag] >= OCTAVE_PREFER_THRESHOLD * bestScore) winner = halfLag
+
+        // 3:2 (dotted-quarter) correction (Story 5-8). The octave step above resolves the 2:1
+        // error (detected half the true beat) but has NO answer for the 3:2 error, where a
+        // dotted-quarter pulse in the track wins the autocorrelation and the detector reports
+        // 2/3 of the true tempo. Symptom: a 174 BPM D&B track detected at ~115 BPM.
+        //
+        // GATED ON THE 2x OCTAVE BEING OUT OF BAND, and that gate is the whole design. Measured
+        // over this user's 239-track library (Story 5-8 calibration, 80-180 band, 60 s windows,
+        // production decode + downmix): a 3:2 score ratio ALONE cannot discriminate, because
+        // the true 3:2 collapses scored 0.68-1.00 while correctly-detected 174 BPM tracks scored
+        // 0.66-0.98 — near-total overlap, no usable threshold. The overlap is structural: a
+        // 174 BPM track's autocorrelation often peaks at its 87 BPM half-time, whose own 3:2
+        // neighbour (130 BPM) is likewise a strong peak, so "3:2 score is high" is true of the
+        // CORRECT answer too. What separates them is whether the 2x octave escape hatch exists:
+        //
+        //  - true 3:2 collapse (115 -> 173): 2x = 230 BPM is above maxBpm, octave OUT of band
+        //  - correct 174 (raw peak 87, corrected up by the octave step): octave IN band
+        //  - correct 174 (raw peak already 174): 3:2 = 261 is above maxBpm, 3:2 OUT of band
+        //
+        // So the rule fires only when the detector has no octave escape AND a strong in-band 3:2
+        // candidate. On the calibration set that selected 27 of 239 tracks, 24 of them the
+        // 105-120 -> 158-180 D&B family, and touched every correctly-detected track not at all.
+        // 0.5 sits below the weakest true collapse measured (0.677) and matches the existing
+        // octave constant; the gate, not the threshold, is what does the work.
+        if (!octaveInBand) {
+            val dottedLag = bestLag * 2 / 3
+            if (dottedLag in minLagFrames..maxLagFrames &&
+                scores[dottedLag] >= THREE_TWO_PREFER_THRESHOLD * bestScore
+            ) {
+                winner = dottedLag
+            }
+        }
 
         // F4: parabolic refinement around the WINNER (the tempo actually reported, after the
         // octave decision). Both neighbors must exist and the denominator must be non-degenerate;
