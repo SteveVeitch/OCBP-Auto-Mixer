@@ -162,26 +162,36 @@ object BpmDetector {
         // 2/3 of the true tempo. Symptom: a 174 BPM D&B track detected at ~115 BPM.
         //
         // GATED ON THE 2x OCTAVE BEING OUT OF BAND, and that gate is the whole design. Measured
-        // over this user's 239-track library (Story 5-8 calibration, 80-180 band, 60 s windows,
-        // production decode + downmix): a 3:2 score ratio ALONE cannot discriminate, because
-        // the true 3:2 collapses scored 0.68-1.00 while correctly-detected 174 BPM tracks scored
-        // 0.66-0.98 — near-total overlap, no usable threshold. The overlap is structural: a
-        // 174 BPM track's autocorrelation often peaks at its 87 BPM half-time, whose own 3:2
-        // neighbour (130 BPM) is likewise a strong peak, so "3:2 score is high" is true of the
-        // CORRECT answer too. What separates them is whether the 2x octave escape hatch exists:
+        // over this user's whole 239-track library (Story 5-8 calibration, 60 s windows, production
+        // decode + downmix, the configured 100-200 band): a 3:2 score ratio ALONE cannot
+        // discriminate. The true 3:2 collapses scored 0.68-1.00 while correctly-detected 174 BPM
+        // tracks scored 0.66-0.98 — near-total overlap, no usable threshold. The overlap is
+        // structural: a 174 BPM track's autocorrelation often peaks at its 87 BPM half-time, whose
+        // own 3:2 neighbour (130 BPM) is likewise a strong peak, so "3:2 score is high" is true of
+        // the CORRECT answer too. What separates them is whether the 2x octave escape hatch exists:
         //
         //  - true 3:2 collapse (115 -> 173): 2x = 230 BPM is above maxBpm, octave OUT of band
         //  - correct 174 (raw peak 87, corrected up by the octave step): octave IN band
         //  - correct 174 (raw peak already 174): 3:2 = 261 is above maxBpm, 3:2 OUT of band
         //
-        // So the rule fires only when the detector has no octave escape AND a strong in-band 3:2
-        // candidate. On the calibration set that selected 27 of 239 tracks, 24 of them the
-        // 105-120 -> 158-180 D&B family, and touched every correctly-detected track not at all.
-        // 0.5 sits below the weakest true collapse measured (0.677) and matches the existing
-        // octave constant; the gate, not the threshold, is what does the work.
+        // So the rule fires only when the detector has no octave escape AND a strong, strictly
+        // in-band 3:2 candidate. On the calibration set that promoted 63 of 239 tracks — every one
+        // of the 63 the library had stored below 130 BPM, i.e. exactly the population the bug
+        // created — and left all 176 correctly-detected tracks untouched. 0.5 sits below the
+        // weakest true collapse measured (0.677) and matches the existing octave constant; the
+        // gate, not the threshold, is what does the work.
         if (!octaveInBand) {
             val dottedLag = bestLag * 2 / 3
-            if (dottedLag in minLagFrames..maxLagFrames &&
+            // STRICTLY above minLagFrames, not merely inside the range. A candidate sitting exactly
+            // ON the band floor is not a peak we have measured - it is the edge of the search, and
+            // the F4 parabolic refinement below cannot validate it because its slower neighbour is
+            // outside the score array. On the 100-200 calibration that distinction was decisive:
+            // all three promotions landing on lag 30 (exactly the floor, i.e. pinned to the 200 BPM
+            // ceiling with no corroborating neighbour) were spurious, while every promotion landing
+            // at lag 31+ agreed with the stored tempo. Requiring a measurable interior peak keeps
+            // the 63 genuine corrections and discards the 3 edge artifacts.
+            if (dottedLag > minLagFrames &&
+                dottedLag <= maxLagFrames &&
                 scores[dottedLag] >= THREE_TWO_PREFER_THRESHOLD * bestScore
             ) {
                 winner = dottedLag

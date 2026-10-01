@@ -207,6 +207,33 @@ class BpmDetectorTest {
     }
 
     @Test
+    fun `Story 5_8 - a 3_2 candidate landing exactly on the band floor is not trusted`() {
+        // The interior-peak requirement is load-bearing, not cosmetic. A candidate sitting exactly ON
+        // the search band's floor lag is the edge of the measurement, not a peak we have observed:
+        // its slower neighbour lies outside the score array, so the F4 parabolic refinement cannot
+        // corroborate it and it reports the band ceiling verbatim.
+        //
+        // On the 100-200 calibration this was the difference between 63 genuine corrections and 66:
+        // the only three promotions that landed on the floor lag all reported exactly 200.00 BPM -
+        // Foreign Beggars & Noisia "Contact (Annix Remix)", K Motionz & Arka "No Comprende", and
+        // W&W & Vini Vici "Chakra (Extended Mix)" - and none matched the tempo already stored for
+        // the track, while every promotion landing at an interior lag did. This fixture reproduces
+        // that shape: a 133 BPM argmax whose 3:2 candidate (lag 30) is precisely the floor.
+        //
+        // With maxBpm = 200 at 100 fps the floor lag is 30.0, so an argmax of 45-46 puts its 3:2
+        // candidate exactly on it. Assert the un-promoted tempo survives; without the strict
+        // `> minLagFrames` guard this signal would be reported at the 200 BPM ceiling.
+        val samples = twoLayerBreak(
+            accentBpm = 133.0, beatBpm = 174.0, accentGain = 1.0f, beatGain = 0.35f, beatSeconds = 0.006f,
+        )
+        val detected = BpmDetector.detectBpm(samples, 48_000, minBpm = 100.0, maxBpm = 200.0)
+        assertTrue(
+            abs(detected - 200.0) > 1.0,
+            "a 3:2 candidate on the band floor must not be trusted; got the ceiling $detected BPM",
+        )
+    }
+
+    @Test
     fun `Story 5_8 - a genuine 116 BPM track is NOT promoted to 174`() {
         // Mirror guard for the test above: same 116 BPM tempo, but with NO 174 BPM content at all,
         // so the 3:2 candidate is genuine noise and must not clear the threshold. Without this the
