@@ -503,13 +503,36 @@ class TrackAnalysisResolver(
          * won a 10 s window's autocorrelation outright, while every tested sampling strategy that
          * admitted ≥ a minute of the beat body (0-60 s, or a multi-window median) read all 8 real
          * fixture tracks correctly (≈176 BPM). With [BpmDetector]'s octave disambiguation, the first
-         * minute of beat content overbears intro aberrations for typical DJ tracks; the fully general
-         * fix (medium-term, deferred-work) is multi-window analysis with median fusion, whose fair
-         * proportional offsets would drain most of the file and so was not taken here while analysis
-         * is a paced, background, must-not-starve-the-playing-deck decode (pacing below). A 60 s
+         * minute of beat content overbears intro aberrations for typical DJ tracks. A 60 s
          * pass still finishes in ~35-40 s of background wall-clock at the pacing constant (50ms
          * per chunk since sprint-change 2026-09-08 — was ~20 s at 30ms), surfaced via
          * the established loading state, and is cached forever afterward (sidecar + tag write-back).
+         *
+         * KNOWN LIMITATION, owner-confirmed 2026-10-01: a track whose ambient intro exceeds 60 s
+         * can still misdetect, with nothing signalling that it happened. The app ships this way and
+         * the fix is deferred, not forgotten.
+         *
+         * Correction to the rationale this constant originally carried. Multi-window analysis with
+         * median fusion is still the fully general fix, and it was still not taken here — but the
+         * reason recorded in `sprint-change-proposal-2026-09-07.md:58` ("fair proportional offsets
+         * would drain most of the file") no longer holds. The 2026-09-15 diagnosis fix added the
+         * full-stream drain in [sampleForAnalysis], so every analysis pass already decodes the
+         * entire file and throws all but its first 60 s away, purely to count frames for
+         * [AnalysisResult.decodedTotalFrames]. The file is already drained; this window is only the
+         * part that reaches the DSP, so additional windows cost DSP time, not decode budget. The
+         * constraints that actually remain are DSP cost and time-to-first-result against AD-8's
+         * bounded commit wait (notably, a whole-file pass cannot yield a BPM until it finishes, so
+         * a real fix wants provisional-then-refined results, not a longer blocking read).
+         *
+         * See "Deferred from: analysis-window design review (2026-10-01) — the 60s head-only
+         * analysis window" in `_bmad-output/implementation-artifacts/deferred-work.md` for the
+         * ranked options and their trade-offs. Short version: retain [BpmDetector]'s per-frame
+         * spectral flux for the whole pass (100 Hz — ~144 KB per 6 min) instead of discarding it,
+         * which makes N windows nearly free; fuse them on the tempo axis; and gate each window on
+         * onset-confidence, since proportional offsets otherwise reintroduce mid-track breakdowns
+         * that this head-only window never sees. Do not simply raise this constant — that relocates
+         * the cliff to a longer intro at linear wall-clock cost — and do not add a fourth static
+         * tempo-correction heuristic to [BpmDetector] (see the 5-8 flakiness finding).
          */
         const val TARGET_SECONDS = 60
         const val OUTPUT_SAMPLE_RATE = 48_000

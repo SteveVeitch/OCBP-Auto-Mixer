@@ -85,19 +85,13 @@ fun rememberAndroidLibraryPicker(
             launcher.launch(null)
         }
 
+        @Deprecated("Managed folder creation disabled; the app now indexes granted folders as-is.")
         override fun createManagedFolder(
             grant: FolderGrant,
             name: String,
             onResult: (FolderGrant?) -> Unit,
         ) {
-            val treeUri = Uri.parse(grant.identifier)
-            val root = DocumentFile.fromTreeUri(context, treeUri)
-            val created = root?.createDirectory(name)
-            if (created == null) {
-                onResult(null)
-                return
-            }
-            // AC-6: the full granted tree is indexed whether or not the managed folder was created.
+            // Managed folder creation disabled; index the granted folder as-is.
             onResult(FolderGrant(grant.identifier, grant.audioSources))
         }
 

@@ -610,29 +610,17 @@ fun App(
                         },
                     )
 
-                    pendingGrant != null -> GrantProposal(
-                        managedFolderName = managedFolderName,
-                        ingesting = ingesting,
-                        onCreate = {
-                            val grant = pendingGrant ?: return@GrantProposal
-                            stageGrant(null)
-                            libraryPicker.createManagedFolder(grant, managedFolderName) { managed ->
-                                // null = could not create (usually the managed folder already exists
-                                // on a re-grant) — the grant is still valid: keep the existing
-                                // structure and ingest the full granted tree (idempotent re-grant).
-                                startIngest((managed ?: grant).audioSources)
-                                persistConfig(configStore, grant, managedFolderName)
-                                libraryLocation = grant.identifier
-                            }
-                        },
-                        onKeepExisting = {
-                            val grant = pendingGrant ?: return@GrantProposal
+                    pendingGrant != null -> {
+                        // User requested: stop creating the managed "OCBP Auto Mixer Files" folder.
+                        // Index the granted folder as-is immediately (treat grant like "keep existing structure").
+                        val grant = pendingGrant
+                        if (grant != null) {
                             stageGrant(null)
                             startIngest(grant.audioSources)
                             persistConfig(configStore, grant, managedFolderName)
                             libraryLocation = grant.identifier
-                        },
-                    )
+                        }
+                    }
 
                     librarySize == 0L -> EmptyLibraryState(onAddLibrary = ::pickAndStage)
 
@@ -766,34 +754,7 @@ private fun FilterEmptyState(
     }
 }
 
-/** Story 1.2 managed-folder proposal: create `managedFolderName` inside the grant or keep the existing structure. */
-@Composable
-private fun GrantProposal(
-    managedFolderName: String,
-    ingesting: Boolean,
-    onCreate: () -> Unit,
-    onKeepExisting: () -> Unit,
-) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(UiSpacing.S5),
-        verticalArrangement = Arrangement.spacedBy(UiSpacing.S3),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            "Create managed folder \"$managedFolderName\" inside the granted location?",
-            color = UiColors.InkPrimary,
-            style = MaterialTheme.typography.body1,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(UiSpacing.S3)) {
-            Button(enabled = !ingesting, onClick = onCreate) {
-                Text("Create and ingest")
-            }
-            OutlinedButton(enabled = !ingesting, onClick = onKeepExisting) {
-                Text("Keep existing structure")
-            }
-        }
-    }
-}
+// GrantProposal UI removed: managed folder creation disabled (app now indexes granted folders as-is).
 
 private fun persistConfig(
     configStore: LibraryConfigStore,

@@ -18,6 +18,7 @@ interface LibraryPicker {
     fun pickFolder(onResult: (FolderGrant?) -> Unit)
 
     /** Create a managed folder named [name] inside [grant]. The returned grant still covers the full granted root (AC-6), or null on failure. */
+    @Deprecated("Managed folder creation disabled; the app now indexes granted folders as-is.")
     fun createManagedFolder(grant: FolderGrant, name: String, onResult: (FolderGrant?) -> Unit)
 
     /**

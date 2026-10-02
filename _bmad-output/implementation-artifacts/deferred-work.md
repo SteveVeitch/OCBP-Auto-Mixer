@@ -1,5 +1,79 @@
 # Deferred Work
 
+## Deferred from: analysis-window design review (2026-10-01) — the 60s head-only analysis window
+
+Owner decision 2026-10-01: **test as-is**. `TARGET_SECONDS = 60` stays; none of the below is
+scheduled. Recorded here so the reasoning and the stale deferral rationale are not lost.
+
+**The deferral's cost premise is now stale — re-read before acting on it.** The 2026-09-07 deferral
+(`sprint-change-proposal-2026-09-07.md:58`) rejected multi-window fusion because "fair proportional
+offsets would drain most of the file… not acceptable while analysis is a paced, background decode."
+That constraint no longer holds: the 2026-09-15 diagnosis fix added a full-stream drain at
+`TrackAnalysisResolver.kt:477-486` that already decodes the **entire** file on every analysis pass,
+purely to count frames for `decodedTotalFrames` (a 3-minute track ≈ 2 extra minutes of background
+decode, paid once per never-analyzed track and cached forever). The file is already drained; the
+60 s head window is only the part that reaches the DSP. The constraints that remain are DSP cost and
+time-to-first-result — **not** decode budget. (TrackAnalysisResolver.kt:473-486, :514)
+
+- **Long ambient intros remain an unmitigated misdetection source.** A track whose intros exceed
+  60 s can still yield a wrong BPM with no signal to the user that anything went wrong. Widening
+  the window was calibrated against 8 fixtures and one misdetection (the 10 s → 60 s bump,
+  `sprint-change-proposal-2026-09-07.md:20`); the failure boundary is real but its incidence on a
+  real library is unmeasured. Worth counting before engineering further. (TrackAnalysisResolver.kt:500-514)
+- **Root fix — decouple windowing from decoding, then fuse.** `BpmDetector` already computes
+  spectral flux in 10 ms frames (`computeSpectralFlux`, BpmDetector.kt:262-304); emit that value for
+  every chunk of the single existing pass and retain the envelope (100 Hz × 6 min ≈ 36k floats ≈
+  144 KB, or 36 KB int8-quantized) instead of discarding post-60 s audio. BPM detection then becomes
+  an array op: a 20 s window is 2,000 points, sub-millisecond to autocorrelate, so **N windows become
+  free** and the "multi-window would drain most of the file" objection is moot. This is the
+  "fully general fix" the `TARGET_SECONDS` KDoc itself names. (TrackAnalysisResolver.kt:431-491, BpmDetector.kt:262-304)
+- **Multi-window fusion.** 3–4 windows at proportional offsets (~0.2/0.4/0.6/0.8), fused on the
+  tempo axis: cluster candidate BPMs, fold octave/dotted-quarter equivalents into one cluster, take
+  the cluster with the most support, take phase from its strongest member. An intro's spurious
+  periodicity can then only win its own window, never the vote. Already measured as reading all 8
+  fixtures correctly. (BpmDetector.kt:154-199)
+- **Per-window confidence gating — needed *more* than fusion, not less.** Score each window by
+  onset-energy variance and comb-phase peak sharpness; drop windows below a floor before voting.
+  Proportional offsets otherwise reintroduce a failure mode the head-only window never sees:
+  mid-track breakdowns and ambient passages. Cheaper first iteration: score the existing 60 s head
+  window's internal sections, escalate only if the head is itself low-confidence. (BpmDetector.kt:233-247)
+- **Two-tier provisional → refined results, because fusion delays the first answer.** A whole-file
+  pass cannot produce a BPM until the whole file drains (~3.5 min for a 6-min track), which
+  collides with AD-8's bounded commit wait. Emit the head window as a provisional row immediately,
+  let the full pass upgrade it in place, and add a confidence/tier field so the picker can rank.
+  Requires a refresh path, not merely a version bump — see the already-open picker-version item
+  below. (MixCycleEngine.kt:363-439, AnalysisResult.kt:61-62)
+- **Make confidence first-class data — cheapest item, ship regardless.** Add `bpmConfidence` to
+  `AnalysisResult`; a low-confidence row becomes last-resort-only in the picker ladder (the
+  mechanism exists: `isAnalysisComplete`, `analysisPendingCount`, stage-4 arm), the UI shows
+  driver-safe microcopy, and the user can set tempo or correct the tag — which write-back persists
+  forever. Converts a silent bad mix into visible, recoverable state. Directly unblocks and
+  generalizes the two long-open items below. (AnalysisResult.kt:9-84, BpmDetector.kt)
+- **Whole-track key vote is nearly free once the envelope exists** and closes the 2026-08-15
+  `KeyDetector` cap item, which is more likely than BPM to be fooled by an intro (it reads only the
+  first ~1.5 s, with no whole-track averaging). Accumulate chroma during the same single pass and
+  vote. (KeyDetector.kt:33, :35-55)
+- **Smallest-diff interim, if the whole-file pass is too large for one story: adaptive escalation,
+  not a bigger constant.** If the head window reads low-confidence, `seekTo()` forward
+  (`TrackDecoder` already carries it) and read the next 60 s, capped at ~3 windows. Proportional
+  cost — typical tracks pay nothing, intro-heavy ones pay more. **Do not simply raise
+  `TARGET_SECONDS`**: that only relocates the cliff to a longer ambient intro at linear wall-clock
+  cost. (TrackAnalysisResolver.kt:514, DecodePort.kt:9-67)
+- **Persist the envelope in the sidecar** (with an `analysisVersion` bump) so re-derivation is free
+  thereafter, and as the natural substrate for the deferred structure/phrase lane — `phrase_points`
+  is still a bare placeholder schema with zero writers. (Analysis.sq, PhrasePoints.sq, AD-10)
+- **Do not add a fourth static tempo-correction heuristic.** `BpmDetector` now carries octave
+  preference, 3:2 dotted-quarter promotion, and interior-peak gating (Story 5-8), and that story
+  closed on a *widened flakiness* finding from band-floor artifacts — each rule is calibrated
+  against a 239-track library and each new one is another population to regress. Per-window
+  confidence + voting attacks the failure mode; another static rule does not. (BpmDetector.kt:154-199, BpmDetector.kt:183-199)
+- **Pre-existing items this analysis amplifies** (unchanged, listed for cross-reference): no
+  confidence threshold to distinguish a weak estimate from a confident one (2-2 review, above);
+  `KeyDetector`'s ~1.5 s head-only cap (2-2 review, above); `HarmonicBpmPicker` never checks
+  `analysisVersion`, so a stale row keeps being scored with no path back to re-analysis
+  (3-1 review) — this is exactly the hook a two-tier refresh would need; an implausible detected
+  value is cached forever and never re-triggers detection (2-23 review). (HarmonicBpmPicker, BpmDetector.kt)
+
 ## Deferred from: code review of 5-4-waveform-beat-grid-mix-markers-ui (2026-09-18)
 
 - Folded-deck vertical budget with the new 24dp waveform strip is unverified on device — the strip + 8dp spacing (~32dp) were added inside the 443dp-tall folded column (`DeckColumn` `weight(1f)`); the Compose harness renders at 720dp, so clipping/overflow/compression under the real folded constraint is not proven, and if the fixed-height stack sums past the weight'd box content overdraws the transport row below. Needs an on-device folded-landscape visual check (fold into the standing batch parity spot-check). (MixerScreen.kt:325-341)

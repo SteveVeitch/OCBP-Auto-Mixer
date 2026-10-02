@@ -235,7 +235,7 @@ class LibraryRepository(
         if (this == root) return true
         if (!startsWith(root)) return false
         return when (getOrNull(root.length)) {
-            '/', '\\' -> true
+            '/', '\\', '?' -> true // handle content URIs where root ends with path and query follows? better check
             else -> false
         }
     }
