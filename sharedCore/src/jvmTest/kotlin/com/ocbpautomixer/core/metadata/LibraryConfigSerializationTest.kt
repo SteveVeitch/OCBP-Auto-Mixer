@@ -76,6 +76,25 @@ class LibraryConfigSerializationTest {
         assertEquals(AnalysisRange.RANGE_80_180, decoded.analysisRange)
     }
 
+    // Story 5.9 (AC-4, review patch 7): ThemePreference serialization coverage.
+
+    @Test
+    fun `themePreference round-trips all values (Story 5_9)`() {
+        ThemePreference.entries.forEach { pref ->
+            val original = LibraryConfig(themePreference = pref)
+            val encoded = json.encodeToString(LibraryConfig.serializer(), original)
+            val decoded = json.decodeFromString<LibraryConfig>(encoded)
+            assertEquals(pref, decoded.themePreference, "round-trip failed for $pref")
+        }
+    }
+
+    @Test
+    fun `config saved before Story 5_9 deserializes with themePreference defaulting to DARK`() {
+        val preStory59Json = """{"managedFolderName":"OCBP Auto Mixer Files","libraryRootUri":null,"libraryGrantBroken":false,"activeFilter":{"genre":null,"artist":null,"album":null,"year":null},"analysisRange":"RANGE_80_180"}"""
+        val decoded = json.decodeFromString<LibraryConfig>(preStory59Json)
+        assertEquals(ThemePreference.DARK, decoded.themePreference)
+    }
+
     @Test
     fun `a managedFolderName-only change preserves libraryRootUri and libraryGrantBroken (Story 1_6, AC-3)`() {
         val original = LibraryConfig(

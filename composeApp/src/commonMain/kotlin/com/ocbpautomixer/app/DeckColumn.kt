@@ -1200,6 +1200,11 @@ private fun WaveformStrip(
     val waveformDescription = "Waveform, " +
         (if (hasTicks) "beat grid visible, " else "no beat grid, ") +
         (if (hasMixMarkers) "mix markers shown" else "no mix markers")
+    // Story 5.9 (AC-1): capture token colours in composable scope before the DrawScope lambda —
+    // UiColors is a @Composable property and cannot be called from inside drawBehind.
+    val waveformBarColor = UiColors.AccentBrand
+    val tickColor = UiColors.InkSecondary
+    val markerColor = UiColors.AccentActive
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1218,7 +1223,7 @@ private fun WaveformStrip(
                         if (amplitude > 0f && amplitude.isFinite()) {
                             val barHeight = amplitude.coerceIn(0f, 1f) * maxBarHeight
                             drawRect(
-                                color = UiColors.AccentBrand,
+                                color = waveformBarColor,
                                 topLeft = Offset(index * slotWidth, (stripHeight - barHeight) / 2f),
                                 size = Size(slotWidth, barHeight),
                             )
@@ -1228,7 +1233,7 @@ private fun WaveformStrip(
                 // Beat-grid ticks: every audible beat position across the strip (never a wrong grid).
                 tickFractions.forEach { fraction ->
                     drawRect(
-                        color = UiColors.InkSecondary,
+                        color = tickColor,
                         topLeft = Offset(stripWidth * fraction, 0f),
                         size = Size(1f, stripHeight),
                     )
@@ -1239,9 +1244,9 @@ private fun WaveformStrip(
                     val markerWidth = WAVEFORM_STRIP_MARKER_WIDTH.toPx()
                     val maxX = (stripWidth - markerWidth).coerceAtLeast(0f)
                     val startX = (stripWidth * mixStartFraction).coerceIn(0f, maxX)
-                    drawRect(color = UiColors.AccentActive, topLeft = Offset(startX, 0f), size = Size(markerWidth, stripHeight))
+                    drawRect(color = markerColor, topLeft = Offset(startX, 0f), size = Size(markerWidth, stripHeight))
                     val endX = (stripWidth * endFraction).coerceIn(0f, maxX)
-                    drawRect(color = UiColors.AccentActive, topLeft = Offset(endX, 0f), size = Size(markerWidth, stripHeight))
+                    drawRect(color = markerColor, topLeft = Offset(endX, 0f), size = Size(markerWidth, stripHeight))
                 }
             }
             .semantics { contentDescription = waveformDescription },

@@ -1,5 +1,5 @@
 # generated: 2026-08-13
-# last_updated: 2026-09-28
+# last_updated: 2026-10-10
 # project: OCBP Auto Mixer
 # project_key: NOKEY
 # tracking_system: file-system
@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-09-28
+last_updated: 2026-10-10
 #   5-5 D1 (decision): initial 0.90/1.10 widening still clipped the band's slow-BPM edge (lock is
 #   reference/candidate, strict band admits 1/0.9 ~= 1.1112) — RESOLVED to reciprocal bounds
 #   TEMPO_MIN = 1f/1.10f ~= 0.9091 / TEMPO_MAX = 1f/0.90f ~= 1.1112; regression tests rebuilt to pin both
@@ -436,6 +436,17 @@ development_status:
    # files under an earlier library root, not corruption - flagged, not tombstoned. Suite green: 768
    # tests, 0 failures.
   5-8-bpm-3x2-collapse-correction: done
+   # Project-owner request (new functionality): 5-9 introduces a theme system — UiColors
+   # refactored from a static object to a CompositionLocal-provided data class; four palettes
+   # defined (Dark/default, Light, Auto/device-follows, IBM Carbon Black); ThemePreference
+   # persisted in LibraryConfig; selector exposed in SettingsScreen under a new "Appearance"
+   # section.
+  5-9-theme-system: review
+   # Project-owner request (new functionality): 5-10 adds an AUTO MIX toggle button to the top
+   # toolbar row (unfolded view only). Disabling stops future mix cycles (non-windowed transitions
+   # interrupted; windowed ones complete gracefully). Re-enabling re-arms requestMixCycle
+   # immediately from the current playing deck with no grace delay and no audible gap.
+  5-10-auto-mix-toggle-button: ready-for-dev
 
 
 action_items:

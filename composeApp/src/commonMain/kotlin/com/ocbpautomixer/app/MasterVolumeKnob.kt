@@ -156,6 +156,8 @@ fun MasterVolumeKnob(
     val glowAlpha = knobGlowAlpha(value)
     val angleDegrees = knobAngleDegrees(value)
     val indicatorColor = UiColors.InkPrimary.copy(alpha = glowAlpha)
+    // Story 5.9 (AC-1): capture token colour for use in drawBehind (DrawScope is not composable).
+    val knobBackgroundColor = UiColors.SurfaceRaised
 
     Column(
         modifier = modifier,
@@ -241,7 +243,7 @@ fun MasterVolumeKnob(
                 .drawBehind {
                     val radiusPx = size.minDimension / 2f
                     val center = Offset(size.width / 2f, size.height / 2f)
-                    drawCircle(color = UiColors.SurfaceRaised, radius = radiusPx)
+                    drawCircle(color = knobBackgroundColor, radius = radiusPx)
                     val angleRadians = angleDegrees * (PI / 180.0).toFloat()
                     val indicatorLengthPx = KNOB_INDICATOR_LENGTH.toPx().coerceAtMost(radiusPx)
                     val end = Offset(

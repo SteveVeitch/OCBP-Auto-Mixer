@@ -43,4 +43,10 @@ data class LibraryConfig(
     val libraryGrantBroken: Boolean = false,
     val activeFilter: LibraryFilter = LibraryFilter(),
     val analysisRange: AnalysisRange = AnalysisRange.RANGE_80_180,
+    /**
+     * Story 5.9 (AC-4): the user's chosen app theme. Defaults to [ThemePreference.DARK] so
+     * existing persisted config files (without this field) deserialise cleanly, preserving the
+     * original dark appearance with no migration.
+     */
+    val themePreference: ThemePreference = ThemePreference.DARK,
 )

@@ -41,6 +41,7 @@ import com.ocbpautomixer.core.core.MixerController
 import com.ocbpautomixer.core.core.resolveSharedTransportDeck
 import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.AnalysisRange
+import com.ocbpautomixer.core.metadata.ThemePreference
 import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.IngestResult
 import com.ocbpautomixer.core.metadata.LibraryConfigStore
@@ -127,6 +128,9 @@ fun App(
     // Story 2.23 (AC-2/AC-8): the selected BPM analysis range — mirrored in the config layer so it
     // persists across restarts and is read live by the resolver (no restart needed to take effect).
     var analysisRange by remember { mutableStateOf(configStore.load().analysisRange) }
+    // Story 5.9 (AC-4): the selected theme — loaded once from config at composition, persisted on
+    // change.  Defaults to DARK so cold-start with no prior config gives the original appearance.
+    var themePreference by remember { mutableStateOf(configStore.load().themePreference) }
     // Library BPM/Camelot-key scan: mirrors `ingesting`'s own "long-running background op" gate
     // shape. Neither field is routed through MixerState/Command (AD-3) — a scan is a transient,
     // maintenance-only side channel, not a mixing/automation concept, exactly like `ingesting`/
@@ -452,7 +456,7 @@ fun App(
     }
 
 
-    UiTheme {
+    UiTheme(preference = themePreference) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Re-grant flag (AC-1, UX-DR24): failure-token border + glyph, no fills — visible above
             // both the browse list and the empty state, never silently dropped. Tapping it re-runs
@@ -607,6 +611,18 @@ fun App(
                         onBack = {
                             showSettings = false
                             settingsError = ""
+                        },
+                        // Story 5.9 (AC-5): theme selector — immediate apply + persist, matching
+                        // the analysisRange pattern above (no separate Save step).
+                        themePreference = themePreference,
+                        onThemeSelected = { pref ->
+                            themePreference = pref
+                            // Review patch 2: mirror analysisRange's else-"" pattern so a stale
+                            // folder-rename error is cleared on a successful theme tap, and a
+                            // theme-save failure surfaces immediately (same error slot, consistent
+                            // with the rest of this screen's single-error-slot convention).
+                            val saved = runCatching { configStore.save(configStore.load().copy(themePreference = pref)) }
+                            settingsError = if (saved.isFailure) "Couldn't save the theme. Try again." else ""
                         },
                     )
 

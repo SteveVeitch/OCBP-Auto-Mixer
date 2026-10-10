@@ -2,6 +2,7 @@ package com.ocbpautomixer.app
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,6 +34,7 @@ import com.ocbpautomixer.app.ui.UiShapes
 import com.ocbpautomixer.app.ui.UiSpacing
 import com.ocbpautomixer.app.ui.UiType
 import com.ocbpautomixer.core.metadata.AnalysisRange
+import com.ocbpautomixer.core.metadata.ThemePreference
 
 /**
  * Minimal Settings surface (Story 1.6, AC-1/AC-2): shows the current library location read-only
@@ -52,6 +54,9 @@ fun SettingsScreen(
     onBack: () -> Unit,
     analysisRange: AnalysisRange,
     onAnalysisRangeSelected: (AnalysisRange) -> Unit,
+    // Story 5.9 (AC-5): theme selector parameters.
+    themePreference: ThemePreference = ThemePreference.DARK,
+    onThemeSelected: (ThemePreference) -> Unit = {},
 ) {
     // Keyed on managedFolderName so a freshly (re)opened Settings always starts from the true
     // current label, never a stale edit left over from a cancelled or failed previous attempt.
@@ -131,6 +136,28 @@ fun SettingsScreen(
             }
         }
 
+        // Story 5.9 (AC-5): Appearance section — theme selector, positioned above Analysis.
+        // Same no-separate-Save pattern as the Analysis range chips; exactly one chip selected;
+        // gated by !saving to match every other interactive control on this screen.
+        Column(verticalArrangement = Arrangement.spacedBy(UiSpacing.S2)) {
+            Text("Appearance", color = UiColors.InkSecondary, style = UiType.Meta)
+            // Review patch 6: wrap in horizontalScroll so the long "Carbon Black" chip is
+            // always reachable on narrow screens or with large font scales.
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2),
+            ) {
+                ThemePreference.entries.forEach { pref ->
+                    ThemeChip(
+                        label = pref.displayLabel(),
+                        selected = pref == themePreference,
+                        enabled = !saving,
+                        onClick = { onThemeSelected(pref) },
+                    )
+                }
+            }
+        }
+
         // Story 2.23 (AC-2): the BPM analysis-range selector. Styled after the existing
         // "Library location"/"Folder name" label + the MixWindowChip token choices; exactly one
         // chip is selected at a time and tapping one applies it immediately (no separate 'Save'
@@ -168,6 +195,40 @@ private fun AnalysisRangeChip(label: String, selected: Boolean, enabled: Boolean
             // MixWindowChip's own announcement convention.
             .semantics {
                 contentDescription = "BPM analysis range, $label, ${if (selected) "selected" else "not selected"}"
+            },
+    ) {
+        Text(
+            text = label,
+            color = UiColors.InkPrimary,
+            style = UiType.ControlLabel,
+            modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
+        )
+    }
+}
+
+/** Story 5.9 (AC-5): human-readable label for each [ThemePreference] chip. */
+private fun ThemePreference.displayLabel(): String = when (this) {
+    ThemePreference.DARK -> "Dark"
+    ThemePreference.LIGHT -> "Light"
+    ThemePreference.AUTO -> "Auto"
+    ThemePreference.CARBON_BLACK -> "Carbon Black"
+}
+
+/**
+ * Story 5.9 (AC-5): a single theme chip, identical token choices to [AnalysisRangeChip]
+ * (AccentBrand selected / SurfaceRaised idle, InkPrimary text, Sm shape, ≥ 48 dp target).
+ * TalkBack contentDescription follows the pattern `"Theme, Dark, selected"`.
+ */
+@Composable
+private fun ThemeChip(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = UiShapes.Sm,
+        color = if (selected) UiColors.AccentBrand else UiColors.SurfaceRaised,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics {
+                contentDescription = "Theme, $label, ${if (selected) "selected" else "not selected"}"
             },
     ) {
         Text(
