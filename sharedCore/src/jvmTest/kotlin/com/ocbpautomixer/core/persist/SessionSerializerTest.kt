@@ -92,6 +92,33 @@ class SessionSerializerTest {
     }
 
     @Test
+    fun `DeckState cue fields round-trip with the transient held flag reset (Story 5_11 P-6)`() {
+        // Story 5.11 AC-5 + review patch P-6: cuePointFrames is persisted
+        // (additive-defaulted, schema-compatible with the frozen Story 3.7/AD-5 contract) while
+        // cueHeld is @Transient — a held cue must NEVER leak across a save/restore, so the
+        // round-trip must preserve the cue point and reset the cursor to false.
+        val state = DeckState(
+            id = DeckId.DECK_1,
+            transportState = DeckTransportState.PLAYING,
+            nowPlayingTrackId = 7L,
+            bpm = 128f,
+            cuePointFrames = 1_440_000L,
+            cueHeld = true,
+        )
+        val restored = json.decodeFromString<DeckState>(json.encodeToString(state))
+        assertEquals(
+            1_440_000L,
+            restored.cuePointFrames,
+            "the cue point must survive the round-trip (persisted, AC-5)",
+        )
+        assertEquals(
+            false,
+            restored.cueHeld,
+            "the held flag must reset on encode (transient - never leaks across a save/restore)",
+        )
+    }
+
+    @Test
     fun `MixerState default round-trips`() {
         val state = MixerState()
         assertEquals(state, json.decodeFromString<MixerState>(json.encodeToString(state)))

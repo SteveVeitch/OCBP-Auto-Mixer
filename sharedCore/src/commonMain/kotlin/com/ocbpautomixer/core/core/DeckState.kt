@@ -4,6 +4,7 @@ import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.audio.GainRamp
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /**
  * One deck's full authoritative state (Story 2.5, AD-3/AD-4/AD-21). Reuses the existing
@@ -66,4 +67,26 @@ data class DeckState(
 
     /** The currently-loaded track's resolved beat grid (Story 2.11 / Prep B, AD-9/AD-10). Same lifecycle as [bpm]; never synthetic, always a real resolved value. */
     val beatGrid: BeatGrid? = null,
+
+    /**
+     * Story 5.11 (PRD FR-2.6, UX `cue-button`: CUE presses seek here): this deck's cue point, in
+     * 48 kHz source frames — the same space [positionFrames] and `Deck.seekTo` live in. Defaulted
+     * `0` = track start (FR-2.6's standard CDJ "cue at the start, or wherever I set it" floor);
+     * a user-settable cue point is explicitly OUT of scope this story (AC-2), so the field is
+     * additive-and-inert: per-deck CUE simply seeks to `cuePointFrames`. Persisted (additive,
+     * defaulted — schema-compatible with the frozen Story 3.7 / AD-5 contract, AC-5) so a
+     * restored session could honour a future user-set cue point without a migration.
+     */
+    val cuePointFrames: Long = 0,
+
+    /**
+     * Story 5.11: transient CUE press-and-hold flag — `true` while the user holds CUE, `false`
+     * otherwise. The CUE button's engaged (`AccentBrand`) visual is a PURE PROJECTION of this
+     * state (AD-3), never local component state — [Command.DeckCueHeldChanged] is the only writer.
+     * `@Transient` (NOT serialized, so a restored session always starts at `false`): a held cue
+     * must never leak across a save/restore, the same transient-only character as a real jog
+     * press/phase gesture, which is also never persisted (AC-5).
+     */
+    @Transient
+    val cueHeld: Boolean = false,
 )

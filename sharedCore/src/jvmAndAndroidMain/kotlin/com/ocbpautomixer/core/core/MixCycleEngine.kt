@@ -155,7 +155,16 @@ class MixCycleEngine(
         playingEffectiveBpm: Float? = null,
     ): MixCycleOutcome {
         val freedDeck = decks[freedDeckId] ?: return MixCycleOutcome.Refused
-        if (freedDeck.transportState != DeckTransportState.STOPPED) {
+        // Story 5.10 review (decision 2026-10-10): the freed deck is re-armable while STOPPED OR
+        // PAUSED — a loaded-but-PAUSED candidate (Story 3.12 stop-as-pause) is committed OVER,
+        // replacing the paused track exactly as `MixerController.onTrackTap` replaces a paused
+        // deck. HELD and PLAYING remain refused (no forced interrupt of an armed transition or a
+        // live second deck — those wait, surfaced by the controller's `autoDjPendingFreeDeck`
+        // projection). The commit's clear → load → use mechanics below are identical for both
+        // states (loading over a paused deck is the normal onTrackTap path).
+        if (freedDeck.transportState != DeckTransportState.STOPPED &&
+            freedDeck.transportState != DeckTransportState.PAUSED
+        ) {
             return MixCycleOutcome.Refused
         }
 

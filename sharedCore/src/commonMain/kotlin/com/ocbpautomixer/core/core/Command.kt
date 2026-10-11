@@ -248,6 +248,18 @@ sealed interface Command {
     data class AutoDjEngagedChanged(val engaged: Boolean) : Command
 
     /**
+     * Story 5.10 review (decision 2026-10-10): sets [MixerState.autoDjPendingFreeDeck] — the
+     * transient "engaged but waiting for a free deck" projection. Dispatched by
+     * `MixerController.onToggleAutoDj`'s enable path when auto-DJ engages or stays engaged but the
+     * freed deck is not re-armable right now (HELD, or both decks PLAYING — the "HELD and
+     * both-playing still wait, but surface a visible state instead of silent engagement" decision),
+     * and cleared (`false`) whenever a mix cycle is actually requested or auto-DJ is disengaged.
+     * Fifth-deck-adjacent global command, handled by the reducer before the deckId guard;
+     * `deckIdOrNull()` maps it to `null`.
+     */
+    data class AutoDjWaitingChanged(val waiting: Boolean) : Command
+
+    /**
      * Story 2.27: one-touch "Reset Decks" — stops BOTH decks and clears every per-deck control
      * back to its fresh-state default, then recenters the crossfader. Each deck is stopped like
      * [DeckStopped] (transport STOPPED, now-playing identity, status message, resolved BPM/grid,
@@ -276,6 +288,19 @@ sealed interface Command {
      * real position update arrives on the next `DeckTransportSynced` tick.
      */
     data class DeckSeekRequested(val deckId: DeckId, val targetFrame: Long) : Command
+
+    /**
+     * Story 5.11 (PRD FR-2.6, UX `cue-button`): pure projection write that toggles the transient
+     * `DeckState.cueHeld` flag (AC-2/AC-5). The CUE button's engaged (`AccentBrand`) visual is a
+     * projection of `MixerState` (AD-3), never local component state — this command is the one
+     * writer, dispatched by `MixerController.onCuePressed` (`held = true`) and
+     * `onCueReleased` (`held = false`). The reducer sets `cueHeld` and does NOTHING else: the
+     * real cue behaviour (play-from-cue on press, return-and-pause on release) lives in
+     * `MixerController`, reusing the existing seek + play/pause engine paths. Deliberately never
+     * mutates any automation-engaged flag and never moves tempo/BPM/gain (AD-4) — the same
+     * always-user, no-automation-variant shape as `DeckJogNudged`.
+     */
+    data class DeckCueHeldChanged(val deckId: DeckId, val held: Boolean) : Command
 
     /**
      * Story 2.30 (request 12): manual click-to-sync. [deckId] names the deck to be synced (the

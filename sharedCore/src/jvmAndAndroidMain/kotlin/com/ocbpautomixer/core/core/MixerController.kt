@@ -307,6 +307,20 @@ class MixerController(
     private var mixCycleFailedAttempts = 0
 
     /**
+     * User requirement 2026-10-11 (Story 5.10/5.11): whether the CURRENT engagement has already
+     * begun a real set — any deck has gone live (PLAYING/HELD) or had a track loaded/committed
+     * since auto-DJ engaged. Gates [disengageAutoDjIfBothStopped]: "engaged with both decks stopped
+     * and nothing loaded yet" is AC-3's documented load-a-track-to-start state and must NOT be swept
+     * off by the transport-sync loop (~200 ms after the toggle — the observed flash-then-revert);
+     * only a set that actually ran and then stopped/paused/ended disengages. Reset to "not started"
+     * when auto-DJ (re-)engages at its user-facing/bootstrapping entry points; a restored session
+     * starts `false`, so a restored engaged flag with both decks stopped survives startup too.
+     * Written/read across the transport-sync loop and UI threads — `@Volatile`.
+     */
+    @Volatile
+    private var autoDjSetHasStarted = false
+
+    /**
      * The committed candidate of the currently-armed mix cycle, when one is in flight — set by
      * [armCommittedTransition] at entry, cleared on interrupt/completion/degrade. [onTempoChanged]
      * uses it to re-anchor the armed transition IN PLACE under the new tempo instead of
@@ -705,6 +719,11 @@ class MixerController(
                 }
                 audioEnginePort.useDecodedTrackSource(deckId)
                 store.dispatch(Command.DeckTrackLoaded(deckId, track.id, track.title, track.artist))
+                // User requirement 2026-10-11: a restored LIVE deck (PLAYING/PAUSED) re-linked
+                // behind its track is evidence of a real prior set — so a later user stop/EOS on
+                // the restored set disengages like any normal set end, never mistaken for the
+                // pristine both-stopped wait state.
+                autoDjSetHasStarted = true
                 // Re-apply the persisted ratio (values are already TEMPO_MIN/MAX-coerced on
                 // save; re-coercion is a no-op). DeckTempoChanged with a lock-engaged deck
                 // restores both the value and the automation flag the load just cleared.
@@ -864,6 +883,11 @@ class MixerController(
             audioEnginePort.useDecodedTrackSource(deckId)
             store.dispatch(Command.DeckTrackLoaded(deckId, trackId, title, artist))
             store.dispatch(Command.DeckPlaying(deckId))
+            // User requirement 2026-10-11: a track that actually loaded is a started set — this
+            // engagement is no longer the pristine AC-3 both-stopped wait, so a later all-stopped
+            // state is a real stop/EOS and may disengage. Set unconditionally (harmless while
+            // disengaged — the disengage guard is itself gated on autoDjEngaged).
+            autoDjSetHasStarted = true
             // Story 3.2: the new track's identity is now live - publish immediately so a
             // previously-committed schedule for this deck is revoked while analysis is still
             // pending (AD-8), or committed at once if the track is already analyzed.
@@ -1009,6 +1033,26 @@ class MixerController(
     }
 
     /**
+     * Story 5.11 (PRD FR-2.6, UX `start-stop-button`, AC-1): the per-deck START/STOP toggle the
+     * control-mode gate shows when `autoDjEngaged == false`. One label, two jobs — a PLAYING
+     * deck gets STOPped (Story 3.12 stop-as-pause: resumable, now-playing identity retained),
+     * anything else gets [onPlayPause]'s start path (PAUSED -> resume, STOPPED-but-loaded ->
+     * play, nothing loaded -> the AC-6 safe no-op; the UI disables the button with no track
+     * loaded anyway, AC-1). Deliberately a Controller-level delegation of the two existing engine
+     * paths — there is NO reducer-only toggle command for START/STOP (the story's Dev Notes
+     * reject one), so every per-deck tap stays an ordinary pause/play and auto-DJ disengagement
+     * runs exactly as [onStop]/[onPlayPause] already define it.
+     */
+    fun onStartStop(deckId: DeckId) {
+        val current = store.state.value.decks[deckId] ?: return
+        if (current.transportState == DeckTransportState.PLAYING) {
+            onStop(deckId)
+        } else {
+            onPlayPause(deckId)
+        }
+    }
+
+    /**
      * The shared stop core (Story 3.4 Task 6): used by [onStop]'s launch AND by an armed
      * transition's completion step, so the engine's end-of-envelope stop is byte-identical to a
      * user stop. Runs the real [Deck.stop], clears the decoded source, dispatches
@@ -1101,29 +1145,47 @@ class MixerController(
     }
 
     /**
+     * True when any deck's transport state is LIVE — PLAYING (a set is audibly underway) or HELD
+     * (an armed pre-roll for an in-flight mix, freeze-hardening 2026-09-26). Used by
+     * [disengageAutoDjIfBothStopped] and the engagement entry points to mark "this engagement has
+     * begun a set" ([autoDjSetHasStarted]).
+     */
+    private fun anyDeckLiveNow(): Boolean = decks.keys.any { deckId ->
+        val t = store.state.value.decks[deckId]?.transportState
+        // Freeze-hardening 2026-09-26 (dead-stop after cycle 2, live run): a HELD deck is an
+        // armed pre-roll for an in-flight mix — an outgoing deck reaching natural end-of-stream
+        // while the incoming deck is still HELD is a NORMAL mid-transition moment, not a user
+        // stop. Counting HELD as "stopped" here silently disengaged auto-DJ and killed the loop
+        // (the next pick never fired, track 5 never loaded, dead air). Only a deck that is neither
+        // PLAYING nor HELD is "stopped"; a HELD deck keeps the loop engaged until its cycle
+        // completes the handoff.
+        t == DeckTransportState.PLAYING || t == DeckTransportState.HELD
+    }
+
+    /**
      * Story 3.5 (FR-4.1/AC-3): if all decks are not-playing and auto-DJ is engaged, disengage
-     * it — the user explicitly stopped/paused the set. Called from [completeStopDeckCore] (inside
-     * its coroutine, after the DeckStopped dispatch) and from [onPlayPause] (synchronous, after
-     * the play/pause dispatch). NOT called from the auto-DJ loop's own completion path — when
-     * the transition completes normally, the incoming deck is still playing so the check is a
-     * no-op, and the loop continues.
+     * it — the user explicitly stopped/paused the set, or the set ran to its natural end. Called
+     * from [completeStopDeckCore] (inside its coroutine, after the DeckStopped dispatch), from
+     * [onPlayPause] (synchronous, after the play/pause dispatch), and from the transport-sync
+     * loop's sweep (the only observer of a natural end-of-stream that sits on no stop command).
+     * NOT called from the auto-DJ loop's own completion path — when the transition completes
+     * normally, the incoming deck is still playing so the check is a no-op, and the loop continues.
+     *
+     * User requirement 2026-10-11 (the toggle flash): a deck live this tick marks the engagement
+     * as a started set ([autoDjSetHasStarted]) and returns — the sweep must NEVER disengage while
+     * anything is live. When NO deck is live, disengage ONLY if a set actually ran during this
+     * engagement: "engaged with both decks stopped and nothing loaded" is AC-3's documented
+     * load-a-track-to-start state and a fresh toggle (or a restored engaged session with both
+     * decks stopped) must survive every sweep tick, not flash the flag off ~200 ms after engage.
      */
     private fun disengageAutoDjIfBothStopped() {
         if (!store.state.value.autoDjEngaged) return
-        val allStopped = decks.keys.all { deckId ->
-            val t = store.state.value.decks[deckId]?.transportState
-            // Freeze-hardening 2026-09-26 (dead-stop after cycle 2, live run): a HELD deck is an
-            // armed pre-roll for an in-flight mix — an outgoing deck reaching natural end-of-stream
-            // while the incoming deck is still HELD is a NORMAL mid-transition moment, not a user
-            // stop. Counting HELD as "stopped" here silently disengaged auto-DJ and killed the
-            // loop (the next pick never fired, track 5 never loaded, dead air). Only a deck that
-            // is neither PLAYING nor HELD is "stopped"; a HELD deck keeps the loop engaged until
-            // its cycle completes the handoff.
-            t != DeckTransportState.PLAYING && t != DeckTransportState.HELD
+        if (anyDeckLiveNow()) {
+            autoDjSetHasStarted = true
+            return
         }
-        if (allStopped) {
-            store.dispatch(Command.AutoDjEngagedChanged(false))
-        }
+        if (!autoDjSetHasStarted) return
+        store.dispatch(Command.AutoDjEngagedChanged(false))
     }
 
     /**
@@ -1253,6 +1315,88 @@ class MixerController(
      */
     fun onAutoDjEngagedChanged(engaged: Boolean) {
         store.dispatch(Command.AutoDjEngagedChanged(engaged))
+    }
+
+    /**
+     * Story 5.10 (FR-4.1, toolbar AUTO MIX toggle): the single public entry point for the toolbar
+     * toggle, independent of track selection and transport. [onAutoDjEngagedChanged] stays a raw
+     * projection setter for its existing callers (session restore, reset, exhaustion); this is the
+     * user-facing toggle that also manages the in-flight mix cycle.
+     *
+     * **Disable path (currently engaged).** Drops the flag, and:
+     *  - a transition still in its silent pre-roll (committed but NOT yet past its bar boundary —
+     *    `armedTransitionBoundaryCrossed == false`) is interrupted via [interruptArmedTransition]:
+     *    the HELD candidate is released, both envelopes are revoked, and the freed deck is stopped;
+     *  - a transition already windowed (audibly mid-fade, `armedTransitionBoundaryCrossed == true`)
+     *    is deliberately LEFT to run to completion — aborting a live blend would cut the mix
+     *    (same policy as AD-17's "envelope aborts only at the next bar boundary"). The dropped flag
+     *    makes [maybeContinueAutoDjLoop] and [scheduleCycleRetry] no-op when the cycle ends, so no
+     *    new cycle starts afterward.
+     * The currently playing deck is never touched either way (AC-2).
+     *
+     * **Enable path (currently disengaged).** Engages the flag and, when exactly one deck is playing
+     * with the other genuinely re-armable — STOPPED or loaded-but-PAUSED (decision 2026-10-10: a
+     * paused candidate is committed over), no in-flight load on it — immediately re-arms the loop
+     * from the current mix position via [requestMixCycle] — NO grace delay ([autoDjPickGraceMs]
+     * gates only the first human tap on an idle mixer; every other re-arm point skips it). The most
+     * recently used library filter is reused ([lastMixCycleFilter]). With both decks stopped there is
+     * nothing to re-arm: the flag engages and the user must load a track to start a set (AC-3). When
+     * the freed deck is HELD or both decks are PLAYING, the flag engages but the wait is surfaced —
+     * [MixerState.autoDjPendingFreeDeck] flips true so the toggle shows a visible waiting state
+     * (decision 2026-10-10: never silent green-toggle-over-dead-air); it clears on the next
+     * [requestMixCycle] or on disengage.
+     */
+    fun onToggleAutoDj() {
+        if (store.state.value.autoDjEngaged) {
+            val windowed = lastArmedCommit != null && armedTransitionBoundaryCrossed
+            if (!windowed) {
+                interruptArmedTransition()
+            }
+            store.dispatch(Command.AutoDjEngagedChanged(false))
+            // Decision 2026-10-10: disengaging also clears any "waiting for a free deck" pulse.
+            store.dispatch(Command.AutoDjWaitingChanged(false))
+            return
+        }
+        store.dispatch(Command.AutoDjEngagedChanged(true))
+        // A fresh engagement must not inherit a stale failure streak from a pre-disengagement run
+        // (same reset as maybeEngageAutoDj) — the retry budget counts only within one engagement.
+        mixCycleFailedAttempts = 0
+        // Decision 2026-10-10: a fresh engagement must not inherit a stale "waiting for a free
+        // deck" pulse either — the flagged wait belongs to THIS enable only.
+        store.dispatch(Command.AutoDjWaitingChanged(false))
+        // User requirement 2026-10-11: a fresh engagement starts with a clean "set has not
+        // started" slate — with both decks stopped the toggle is the documented AC-3
+        // load-a-track-to-start wait and must survive the transport-sync sweep (the flash fix);
+        // a deck already live at engage time is a started set immediately (so a near-instant
+        // stop still disengages, no 200 ms hole in the guard).
+        autoDjSetHasStarted = anyDeckLiveNow()
+        val playingDeckId = determinePlayingDeck()
+        if (playingDeckId != null) {
+            val freedDeckId = playingDeckId.other()
+            val freedTransport = store.state.value.decks[freedDeckId]?.transportState
+            // Decision 2026-10-10: the freed deck is re-armable while STOPPED OR PAUSED —
+            // a loaded-but-PAUSED candidate is committed over, exactly as onTrackTap replaces a
+            // paused deck (the engine's gate was widened to match). The in-flight-load guard mirrors
+            // maybeEngageAutoDj so an in-flight manual load is never stolen by the commit.
+            val canReArm = (freedTransport == DeckTransportState.STOPPED ||
+                freedTransport == DeckTransportState.PAUSED) &&
+                loadJobs[freedDeckId]?.isActive != true
+            if (canReArm) {
+                requestMixCycle(
+                    activeFilter = lastMixCycleFilter,
+                    playingDeckId = playingDeckId,
+                    freedDeckId = freedDeckId,
+                )
+            } else {
+                // HELD (rapid off→on during armed/HELD) or both decks PLAYING: still wait — no
+                // forced interrupt of an armed transition or a live second deck — but surface the
+                // wait instead of silent green-toggle-over-dead-air (decision 2026-10-10: the
+                // transient autoDjPendingFreeDeck projection becomes visible on the toggle). Both
+                // decks STOPPED keeps the flag false — AC-3's documented "user loads a track to
+                // start a set" state is not a wait.
+                store.dispatch(Command.AutoDjWaitingChanged(true))
+            }
+        }
     }
 
     /**
@@ -1516,10 +1660,29 @@ class MixerController(
      * permanently kill its pre-decode fill.
      */
     fun onSeekRequested(deckId: DeckId, targetFrame: Long) {
-        val deck = decks[deckId] ?: return
         val current = store.state.value.decks[deckId] ?: return
         if (current.nowPlayingTrackId == null) return
         if (current.transportState != DeckTransportState.PLAYING && current.transportState != DeckTransportState.PAUSED) return
+        seekDeckToFrame(deckId, targetFrame)
+    }
+
+    /**
+     * Story 5.11: the shared seek core — the actual reposition used by [onSeekRequested] (after
+     * its held-deck/now-playing guards) AND by the CUE press/release paths.
+     * [Deck.seekTo] stops the decode-ahead thread, calls [AudioEnginePort.seekResetDeckPosition]
+     * to flush the ring and reset the render-side audible position (WITHOUT disengaging the
+     * decoded source — the deck keeps playing/paused through the reposition), repositions the
+     * underlying decoder, and resumes the decode-ahead thread if the deck was playing.
+     * [Command.DeckSeekRequested] is dispatched for the command-pipeline record (AD-3); the real
+     * position update the UI reads arrives on the next `DeckTransportSynced` tick.
+     * Republishes the deck's committed schedule so in-flight bar/phase math self-corrects against
+     * the newly-reset audible position (same "fix 3" reasoning as [onSeekRequested]'s KDoc —
+     * nothing is cancelled or re-picked).
+     */
+    private fun seekDeckToFrame(deckId: DeckId, targetFrame: Long) {
+        val deck = decks[deckId] ?: return
+        val current = store.state.value.decks[deckId] ?: return
+        if (current.nowPlayingTrackId == null) return
         val tempo = current.tempo.takeIf { it > 0f } ?: 1f
         deck.seekTo(targetFrame) { clampedSourceFrame ->
             val audibleTargetFrame = Math.round(clampedSourceFrame / tempo.toDouble())
@@ -1528,9 +1691,61 @@ class MixerController(
         store.dispatch(Command.DeckSeekRequested(deckId, targetFrame))
         // The audible position just jumped - re-anchor this deck's committed schedule onto the
         // new position, same as onTempoChanged's post-change republish. Deliberately does NOT
-        // interrupt any armed transition (see fix 3 above) - the existing candidate/plan stays
-        // intact and self-corrects against the newly-reset audible position.
+        // interrupt any armed transition (see onSeekRequested's fix-3 KDoc) - the existing
+        // candidate/plan stays intact and self-corrects against the newly-reset audible position.
         publishScheduleIfDue(deckId)
+    }
+
+    /**
+     * Story 5.11 (PRD FR-2.6, UX `cue-button`, AC-2/AC-5/AC-6): the standard CDJ press-and-hold
+     * CUE. A press makes the deck audibly play FROM the cue point ([DeckState.cuePointFrames] —
+     * `0` = track start for every deck this story, a user-settable cue being explicitly out of
+     * scope, AC-2) and stays playing for as long as the user holds the button; it lights the
+     * button's engaged visual via [Command.DeckCueHeldChanged] (the pure projection the reducer
+     * handles, AD-3). A release ([onCueReleased]) returns playback to the cue point and pauses
+     * (Story 3.12 stop-as-pause — the UX copy's "stops", resumable).
+     *
+     * Exactly like every other per-deck control, CUE is user-input-only (AD-4): it never moves
+     * tempo/BPM, never mutates any [ControlId] automation flag, and — deck-scoped commands plus a
+     * deck-scoped seek — never touches the OTHER deck. A no-op when nothing is loaded (the UI
+     * disables the button in that case anyway, AC-1).
+     */
+    fun onCuePressed(deckId: DeckId) {
+        val current = store.state.value.decks[deckId] ?: return
+        if (current.nowPlayingTrackId == null) return
+        // Ensure the deck is audibly playing BEFORE the seek so the seek's audible re-anchor is
+        // meaningful and the deck actually sounds from the cue point. onPlayPause is a safe no-op
+        // for a genuinely empty deck and otherwise advances PAUSED->PLAYING / STOPPED-but-loaded
+        // ->PLAYING; a PLAYING deck is left alone. onPlayPause also interrupts any armed
+        // transition (AD-4 user wins) — the cue took back the user's hands.
+        if (current.transportState != DeckTransportState.PLAYING) {
+            onPlayPause(deckId)
+        }
+        seekDeckToFrame(deckId, current.cuePointFrames)
+        store.dispatch(Command.DeckCueHeldChanged(deckId, true))
+    }
+
+    /**
+     * Story 5.11: the release half of the press-and-hold CUE ([onCuePressed]). Returns the deck
+     * to the cue point and pauses it there (Story 3.12 stop-as-pause — resumable, now-playing
+     * identity and position retained). A PLAYING deck is what every well-formed press-and-hold
+     * produces on release, but the stop is guarded so a release after an edge-case state (e.g.
+     * already paused) never un-pauses or wrongly disengages auto-DJ.
+     */
+    fun onCueReleased(deckId: DeckId) {
+        val current = store.state.value.decks[deckId] ?: return
+        if (current.nowPlayingTrackId != null) {
+            seekDeckToFrame(deckId, current.cuePointFrames)
+            if (current.transportState == DeckTransportState.PLAYING) {
+                onStop(deckId)
+            }
+        }
+        // Review patch 2026-10-10 (P-2): the held flag must clear even when nothing is loaded
+        // anymore — a track that reached natural end-of-stream (or was stopped) mid-hold strands
+        // `cueHeld = true` with nothing else clearing it. The press→hold→release contract is the
+        // invariant: release ALWAYS dispatches the clear (the DeckStopped reducer branch clears
+        // `cueHeld` too, belt-and-suspenders for stop-without-release).
+        store.dispatch(Command.DeckCueHeldChanged(deckId, false))
     }
 
     /**
@@ -1740,6 +1955,11 @@ class MixerController(
             logObs("MIX CYCLE: requestMixCycle dropped — mix cycle engine is not initialized")
             return
         }
+        // Story 5.10 review (decision 2026-10-10): any cycle request IS a re-arm — clear the
+        // transient "waiting for a free deck" projection before the windowed-guard below, so the
+        // flag never lingers once a cycle has been started (a windowed-drop still means the loop is
+        // genuinely running and will re-arm itself on completion).
+        store.dispatch(Command.AutoDjWaitingChanged(false))
         // Story 3.11: see this function's own KDoc for the full three-way rationale.
         if (lastArmedCommit != null && armedTransitionBoundaryCrossed) {
             logObs("MIX CYCLE: requestMixCycle no-op - an armed transition is already windowed (mid-fade); its own completion will re-arm the next cycle")
@@ -1799,6 +2019,9 @@ class MixerController(
             when (outcome) {
                 is MixCycleOutcome.Committed -> {
                     mixCycleFailedAttempts = 0
+                    // User requirement 2026-10-11: a committed pick is irrefutably a started set —
+                    // the both-stopped-and-engaged wait state is over the moment a cycle commits.
+                    autoDjSetHasStarted = true
                     armCommittedTransition(outcome, playingDeckId, freedDeckId)
                 }
 
@@ -2391,17 +2614,33 @@ class MixerController(
      * pre-tap snapshot from [onTrackTap]; the live re-checks guard the race where a
      * near-simultaneous second tap put another deck into an in-flight load, or the user engaged
      * auto-DJ themselves mid-load — the snapshot alone could double-fire.
+     *
+     * Story 5.10 review (decision 2026-10-10, AC-3 second Given): when auto-DJ is ALREADY engaged
+     * (the user toggled AUTO MIX on with both decks stopped, then manually loaded the first
+     * track), this same hook bootstraps the loop too — a set started by "engage + manual load"
+     * must not sit idle and fall to dead air at the first track's end. [wasIdleMixer] is not
+     * consulted in that case (it is definitionally `false` once engaged): "otherwise idle" is
+     * re-derived from the other deck being STOPPED with no in-flight load. The fresh-engage
+     * (disengaged) path keeps its original `wasIdleMixer` requirement untouched.
      */
     private fun maybeEngageAutoDj(deckId: DeckId, wasIdleMixer: Boolean) {
-        if (!autoDjBootstrapEnabled || !wasIdleMixer) return
-        if (store.state.value.autoDjEngaged) return
+        if (!autoDjBootstrapEnabled) return
+        val alreadyEngaged = store.state.value.autoDjEngaged
+        if (!alreadyEngaged && !wasIdleMixer) return
         val otherDeckId = deckId.other()
         if (store.state.value.decks[otherDeckId]?.transportState != DeckTransportState.STOPPED) return
         if (loadJobs[otherDeckId]?.isActive == true) return
-        store.dispatch(Command.AutoDjEngagedChanged(true))
-        // Diagnosis fix 2026-09-15: a fresh engagement must not inherit a stale failure streak
-        // from a pre-disengagement run — the retry budget counts only within one engagement.
-        mixCycleFailedAttempts = 0
+        if (!alreadyEngaged) {
+            store.dispatch(Command.AutoDjEngagedChanged(true))
+            // Diagnosis fix 2026-09-15: a fresh engagement must not inherit a stale failure streak
+            // from a pre-disengagement run — the retry budget counts only within one engagement.
+            mixCycleFailedAttempts = 0
+            // User requirement 2026-10-11: a fresh engagement starts with a clean "set has not
+            // started" slate. The tapped deck is already live here, so the slate immediately
+            // re-marks started (a set IS running); the reset exists so that if the subsequent
+            // commit is refused/failed, the pristine both-stopped wait semantics still hold.
+            autoDjSetHasStarted = anyDeckLiveNow()
+        }
         val activeFilter = runCatching { libraryConfigStore?.load()?.activeFilter }.getOrNull() ?: LibraryFilter()
         // This session's fix (user decision "only after manual action"): a fresh set started by a
         // HUMAN tap waits [autoDjPickGraceMs] before its first auto pick, so the user can set the
@@ -2528,20 +2767,34 @@ class MixerController(
      * restore whose snapshot had auto-DJ engaged, re-arm the loop from the EPOCH-REANCHORED
      * projection — [maybeEngageAutoDj]'s bootstrap seam is deliberately not used, because a
      * restore must resume an existing set on its own terms (AD-5), and that seam's `wasIdleMixer`
-     * snapshot would miscount the restored set as an idle-mixer first tap. Normalizes the flag
-     * off deterministically when the restored snapshot has no single playing+freed pair (e.g.
-     * both decks stopped — a stale engaged flag must not chase a loop over nothing). Otherwise
-     * polls the LIVE decks under the same bounded stall budget the transition awaits use ([
-     * transitionMaxStalledPolls], pace [transitionPollIntervalMs]) until the restored playing deck
-     * is genuinely playing with a loaded track and the freed deck is stopped — the re-link in
-     * [reconnectRestoredDecks] is async — and only then re-arms the next cycle with the active
-     * library filter.
+     * snapshot would miscount the restored set as an idle-mixer first tap.
+     *
+     * User requirement 2026-10-11: with NO playing deck (e.g. both decks stopped — AC-3's
+     * documented load-a-track-to-start state) the restored AUTO MIX mode stays IN PLACE from the
+     * prior session instead of being normalized off: nothing re-arms (there is nothing to re-arm),
+     * but the flag is exactly as the user left it and the transport-sync sweep cannot flash it off
+     * either (a fresh controller starts with [autoDjSetHasStarted]=false, and [restoreSession]
+     * never re-links stopped decks). A manual load then starts the set through the normal
+     * engaged-bootstrap seam (P-5 / AC-3 second Given).
+     *
+     * A playing deck with no genuinely-STOPPED freed deck (Story 3.12: the other deck is, say,
+     * HELD→PAUSED) still normalizes the flag off — there is nothing to re-arm onto and a stale
+     * engaged flag must not chase a loop over a dead freed deck. Otherwise polls the LIVE decks
+     * under the same bounded stall budget the transition awaits use ([transitionMaxStalledPolls],
+     * pace [transitionPollIntervalMs]) until the restored playing deck is genuinely playing with a
+     * loaded track and the freed deck is stopped — the re-link in [reconnectRestoredDecks] is
+     * async — and only then re-arms the next cycle with the active library filter.
      */
     private fun maybeReArmRestoredSet(state: MixerState) {
         if (!store.state.value.autoDjEngaged) return
         val playingDeckId = state.decks.entries.firstOrNull { it.value.transportState == DeckTransportState.PLAYING }?.key
         val freedDeckId = state.decks.entries.firstOrNull { it.value.transportState == DeckTransportState.STOPPED }?.key
-        if (playingDeckId == null || freedDeckId == null) {
+        if (playingDeckId == null) return
+        if (freedDeckId == null) {
+            // Story 3.12 (documented decision): a playing deck exists but no genuinely-STOPPED
+            // freed deck to re-arm onto (e.g. the other deck restored HELD->PAUSED) — nothing to
+            // hang on; normalize the flag off gracefully instead of leaving a loop over a dead
+            // freed deck.
             store.dispatch(Command.AutoDjEngagedChanged(false))
             return
         }

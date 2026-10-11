@@ -85,6 +85,20 @@ components:
     min-size: 48px
     idle: '{colors.surface-raised}'
     active: '{colors.accent-brand}'
+  start-stop-button:
+    min-size: 48px
+    idle: '{colors.surface-raised}'
+    active: '{colors.accent-brand}'
+    glyph-idle: play
+    glyph-active: stop
+    gating: manual-mode-only
+  cue-button:
+    min-size: 48px
+    idle: '{colors.surface-raised}'
+    active: '{colors.accent-brand}'
+    glyph: cue
+    behavior: press-and-hold-play-from-cue-release-returns-to-cue-and-pauses
+    gating: manual-mode-only
   sync-indicator:
     locked: '{colors.accent-active}'
     unlocked: '{colors.ink-secondary}'

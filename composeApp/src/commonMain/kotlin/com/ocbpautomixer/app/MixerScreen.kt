@@ -139,6 +139,29 @@ fun MixerScreen(
     libraryScanTotal: Int,
     onScanLibrary: () -> Unit,
     onResetDecks: () -> Unit,
+    // Story 5.10 (AC-1/AC-5): the unfolded top-toolbar AUTO MIX toggle — a true-state projection
+    // of `MixerState.autoDjEngaged` plus the single `onToggleAutoDj` callback that drives
+    // `MixerController.onToggleAutoDj()`. Defaulted (`false` / no-op) so pre-existing MixerScreen
+    // call sites compile unchanged, matching the deck-waveform-param precedent below.
+    autoDjEngaged: Boolean = false,
+    onToggleAutoDj: () -> Unit = {},
+    // Story 5.10 review (decision 2026-10-10): the transient "engaged but waiting for a free deck"
+    // projection — a pure read of `MixerState.autoDjPendingFreeDeck` surfaces a visible waiting
+    // state on the toggle instead of silent engagement when a fresh enable finds no re-armable freed
+    // deck (HELD / both decks PLAYING). Defaulted (`false`) so pre-existing call sites compile
+    // unchanged, same precedent as [autoDjEngaged] above.
+    autoDjWaiting: Boolean = false,
+    // Story 5.11 (FR-2.6 AC-1/AC-6): per-deck START/STOP + CUE callbacks — the controls the
+    // control-mode gate (D3/D4) substitutes for the shared transport row + fade-length chips when
+    // `autoDjEngaged` is false. Deck-scoped: App.kt wires them to MixerController.onStartStop /
+    // onCuePressed / onCueReleased for that deck. Defaulted (`{}`) so pre-existing MixerScreen call
+    // sites compile unchanged (same precedent as the Story 5.10 / 5-4 params above).
+    onStartStopDeck1: () -> Unit = {},
+    onCuePressedDeck1: () -> Unit = {},
+    onCueReleasedDeck1: () -> Unit = {},
+    onStartStopDeck2: () -> Unit = {},
+    onCuePressedDeck2: () -> Unit = {},
+    onCueReleasedDeck2: () -> Unit = {},
     // Story 5-4 (AC: waveform strip on both states): the sidecar waveform-overview bins for each
     // deck, threaded to every DeckColumn call site (unfolded deck 1 + deck 2, folded deck 1).
     // Nullable with `null` defaults so pre-existing MixerScreen call sites compile unchanged.
@@ -173,6 +196,13 @@ fun MixerScreen(
                     ResetDecksButton(onClick = onResetDecks)
                     Spacer(modifier = Modifier.width(UiSpacing.S4))
                     MasterVolumeKnob(value = masterVolume, onValueChange = onMasterVolumeChanged)
+                    Spacer(modifier = Modifier.width(UiSpacing.S4))
+                    // Story 5.10 (AC-1): the AUTO MIX toggle — right of Reset Decks + the master
+                    // knob, left of the Scan Library cluster (the Spacer(weight(1f)) below keeps
+                    // pushing that cluster to the trailing edge). Unfolded-only: this whole Row
+                    // lives inside the UNFOLDED branch, so the folded view renders no such button
+                    // (UX-DR20).
+                    AutoMixToggleButton(engaged = autoDjEngaged, waiting = autoDjWaiting, onClick = onToggleAutoDj)
                     Spacer(modifier = Modifier.weight(1f))
                     if (libraryScanning) {
                         LibraryScanProgressBar(
@@ -209,6 +239,11 @@ fun MixerScreen(
                         onSeekRequested = onSeekRequestedDeck1,
                         mixWindowBars = mixWindowBars,
                         waveform = deck1Waveform,
+                        // Story 5.11 (FR-2.6): per-deck transport group + control-mode gate.
+                        autoDjEngaged = autoDjEngaged,
+                        onStartStop = onStartStopDeck1,
+                        onCuePressed = onCuePressedDeck1,
+                        onCueReleased = onCueReleasedDeck1,
                         modifier = Modifier.weight(1f),
                     )
                     DeckColumn(
@@ -230,6 +265,11 @@ fun MixerScreen(
                         onSeekRequested = onSeekRequestedDeck2,
                         mixWindowBars = mixWindowBars,
                         waveform = deck2Waveform,
+                        // Story 5.11 (FR-2.6): per-deck transport group + control-mode gate.
+                        autoDjEngaged = autoDjEngaged,
+                        onStartStop = onStartStopDeck2,
+                        onCuePressed = onCuePressedDeck2,
+                        onCueReleased = onCueReleasedDeck2,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -268,16 +308,24 @@ fun MixerScreen(
                     // Story 3.4 Task 7 (FR-3.5/UX-DR15): fade-length chips live in the bottom bar,
                     // after the crossfader (DESIGN.md Layout) — they adjust UPCOMING transitions
                     // only (future-only invariant). Folded view deliberately renders none.
-                    MixWindowButtons(selectedBars = mixWindowBars, onSelect = onMixWindowChanged)
+                    // Story 5.11 (D3/D4 control-mode gate): when auto-DJ is ENGAGED these chips (and
+                    // the shared transport row below) are the ONLY transport controls on the bar;
+                    // when disengaged they hide entirely and the per-deck START/STOP + CUE groups
+                    // inside each DeckColumn take over. Mutually exclusive — never both at once.
+                    if (autoDjEngaged) {
+                        MixWindowButtons(selectedBars = mixWindowBars, onSelect = onMixWindowChanged)
+                    }
                     // Story 2.20 (AC-4): the one shared transport cluster, declared AFTER
                     // MixWindowButtons so the accessibility focus order literally ends "...->
                     // crossfader -> transport" (UX-DR23) — do not reorder ahead of it.
-                    SharedTransportRow(
-                        state = sharedTransportState,
-                        onPlayPause = onSharedPlayPause,
-                        onStop = onSharedStop,
-                        onSkip = onSkip,
-                    )
+                    if (autoDjEngaged) {
+                        SharedTransportRow(
+                            state = sharedTransportState,
+                            onPlayPause = onSharedPlayPause,
+                            onStop = onSharedStop,
+                            onSkip = onSkip,
+                        )
+                    }
                 }
             }
 
@@ -349,18 +397,28 @@ fun MixerScreen(
                             onSeekRequested = onSeekRequestedDeck1,
                             mixWindowBars = mixWindowBars,
                             waveform = deck1Waveform,
+                            // Story 5.11 (FR-2.6): per-deck transport group + control-mode gate.
+                            autoDjEngaged = autoDjEngaged,
+                            onStartStop = onStartStopDeck1,
+                            onCuePressed = onCuePressedDeck1,
+                            onCueReleased = onCueReleasedDeck1,
                             modifier = Modifier.weight(1f),
                         )
                         // Story 2.20 (AC-4): folded's transport ALWAYS targets Deck 1 directly
                         // (never through the shared active-deck resolution, AC-5) — folded only
                         // ever shows Deck 1, so there is no ambiguity to resolve.
-                        SharedTransportRow(
-                            state = deck1,
-                            onPlayPause = onPlayPauseDeck1,
-                            onStop = onStopDeck1,
-                            onSkip = onSkip,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        // Story 5.11 (D3/D4): folded honours the same control-mode gate as
+                        // unfolded — auto-DJ ENGAGED → shared transport; disengaged → per-deck
+                        // START/STOP + CUE inside Deck 1's group.
+                        if (autoDjEngaged) {
+                            SharedTransportRow(
+                                state = deck1,
+                                onPlayPause = onPlayPauseDeck1,
+                                onStop = onStopDeck1,
+                                onSkip = onSkip,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                     if (crossfaderRevealed) {
                         // Width is pinned HERE (Crossfader no longer carries an intrinsic width) so
@@ -534,6 +592,57 @@ private fun ResetDecksButton(onClick: () -> Unit) {
 }
 
 /**
+ * Story 5.10 (AC-1..AC-5): the unfolded top-toolbar AUTO MIX toggle — a true-state projection of
+ * `MixerState.autoDjEngaged`. [engaged] reflects the flag and a tap calls [onClick], which routes
+ * to `MixerController.onToggleAutoDj()` (AC-5). Same `Surface`/`clickable`/`heightIn(min = 48.dp)`
+ * chip shell as [ResetDecksButton]/[LibraryScanButton]/[MixWindowChip].
+ *
+ * Idle (`false`) wears a `SurfaceRaised` fill + `InkPrimary` label — the standard chip look (AC-1).
+ * Engaged (`true`) wears an `AccentActive` fill (AC-1) — the SAME green the sync-indicator's
+ * "locked" dot, the automation glow, and the progress/scan fills use, so "automation is active"
+ * reads consistently everywhere. The label flips to `SurfaceBase` on the green fill to hold AA
+ * contrast across every Story 5.9 palette (a light `InkPrimary` on the bright dark-theme green
+ * would fail); `SurfaceBase` is a dark ink on each palette's `AccentActive`.
+ *
+ * Engaged-but-waiting (`[waiting]` — review decision 2026-10-10): the fill stays `AccentActive`
+ * (the flag IS on) but a thin `Warning` ring is drawn around the chip and the TalkBack label
+ * gains the wait reason ("waiting for a free deck"), so an enable that found a HELD or playing
+ * freed deck surfaces its wait instead of silently sitting green over dead air. It is still the
+ * same Switch — [onClick] re-runs [onToggleAutoDj] and the wait clears on the next re-arm or on
+ * disengage.
+ *
+ * Never wears the automation glow: this is a user-driven control, not an automation-driven one.
+ */
+@Composable
+private fun AutoMixToggleButton(engaged: Boolean, waiting: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = UiShapes.Sm,
+        color = if (engaged) UiColors.AccentActive else UiColors.SurfaceRaised,
+        border = if (engaged && waiting) BorderStroke(2.dp, UiColors.Warning) else null,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick)
+            // AC-4: role + explicit on/off state in one merged TalkBack stop. The decision-2026-10-10
+            // waiting state appends its reason so TalkBack never reports "enabled" over a stuck wait.
+            .semantics {
+                role = Role.Switch
+                contentDescription = when {
+                    engaged && waiting -> "Auto mix, enabled, waiting for a free deck"
+                    engaged -> "Auto mix, enabled"
+                    else -> "Auto mix, disabled"
+                }
+            },
+    ) {
+        Text(
+            text = "AUTO MIX",
+            color = if (engaged) UiColors.SurfaceBase else UiColors.InkPrimary,
+            style = UiType.ControlLabel,
+            modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
+        )
+    }
+}
+
+/**
  * Real-time visual companion to [LibraryScanButton] (same request as the button's own feature —
  * a live status indicator, not just the button's own text label). Same 4dp-tall
  * `ControlTrack`/`AccentActive` visual language `DeckColumn`'s progress-line (and its mix-start
@@ -624,8 +733,13 @@ private fun SharedTransportRow(
  * (STOP), and two right-pointing chevrons (SKIP, "&gt;&gt;"). Purely a drawing selector; carries
  * no TalkBack meaning of its own (that stays on `TransportButton`'s own separate
  * `contentDescription` parameter, unchanged by this story per AC-1's own requirement).
+ *
+ * Story 5.11 (FR-2.6): promoted `private` → `internal` and gained the [CUE] glyph so
+ * `DeckColumn.kt`'s per-deck `DeckTransportGroup` (START/STOP + CUE) can reuse this same
+ * 48dp round transport look; `CUE` is drawn as a centred dot (a distinct symbol from PLAY's
+ * triangle / PAUSE's bars / STOP's square / SKIP's chevrons).
  */
-private enum class TransportIcon { PLAY, PAUSE, STOP, SKIP }
+internal enum class TransportIcon { PLAY, PAUSE, STOP, SKIP, CUE }
 
 /**
  * UX-DR16: the real transport button (Story 2.9, AC-4; relocated here from `DeckColumn.kt` in
@@ -649,25 +763,39 @@ private enum class TransportIcon { PLAY, PAUSE, STOP, SKIP }
  * `Skip`'s call sites route through `MixerController.onSkip()` (deck-agnostic since Story 3.6) —
  * this composable itself is agnostic to that; it renders correctly regardless of what `onClick`
  * does.
+ *
+ * Story 5.11 (FR-2.6): promoted `private` → `internal` (reused by `DeckColumn.kt`'s per-deck
+ * `DeckTransportGroup`) and gained [enabled]. When [enabled] is false the button stays visible
+ * (AC-1's visible-but-disabled rule — a deck with nothing loaded, or with analysis still in
+ * flight, shows idle START/STOP/CUE rather than vanishing) but the glyph drops to `InkDisabled`,
+ * the cap drops to `ControlTrack`, taps are ignored, and the TalkBack label carries the reason —
+ * the same disabled idiom `LibraryScanButton` already uses (ink + clickability + description,
+ * no `.disabled()` semantics call).
  */
 @Composable
-private fun TransportButton(
+internal fun TransportButton(
     icon: TransportIcon,
     engaged: Boolean,
     contentDescription: String,
     onClick: () -> Unit,
+    enabled: Boolean = true,
 ) {
-    val glyphColor = UiColors.InkPrimary
+    val glyphColor = if (enabled) UiColors.InkPrimary else UiColors.InkDisabled
+    val capColor = when {
+        engaged && enabled -> UiColors.AccentBrand
+        enabled -> UiColors.SurfaceRaised
+        else -> UiColors.ControlTrack
+    }
     Box(
         modifier = Modifier
             .size(48.dp)
-            .background(if (engaged) UiColors.AccentBrand else UiColors.SurfaceRaised, UiShapes.Full)
+            .background(capColor, UiShapes.Full)
             .semantics {
                 role = Role.Button
                 this.contentDescription = contentDescription
             }
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { onClick() })
+                detectTapGestures(onTap = { if (enabled) onClick() })
             }
             .drawBehind { drawTransportIcon(icon, glyphColor) },
     )
@@ -677,8 +805,11 @@ private fun TransportButton(
  * Story 2.28 (AC-1): draws the glyph for [icon], inset from the button's full 48dp bounds so the
  * icon reads as a discrete symbol rather than filling the entire circle — [TRANSPORT_ICON_INSET]
  * leaves a visible ring of the button's own background color around the glyph on every side.
+ *
+ * Story 5.11 (FR-2.6): promoted `private` → `internal` so `DeckColumn.kt`'s per-deck `CueButton`
+ * draws its `CUE` dot from this same single glyph source — one renderer, no per-file copies.
  */
-private fun DrawScope.drawTransportIcon(
+internal fun DrawScope.drawTransportIcon(
     icon: TransportIcon,
     color: Color,
 ) {
@@ -723,8 +854,11 @@ private fun DrawScope.drawTransportIcon(
             drawPath(firstChevron, color = color)
             drawPath(secondChevron, color = color)
         }
+        TransportIcon.CUE -> {
+            drawCircle(color = color, radius = glyphWidth * 0.3f, center = center)
+        }
     }
 }
 
 /** Story 2.28 (AC-1): the visible margin between a [TransportButton]'s 48dp circle and its glyph. */
-private val TRANSPORT_ICON_INSET = 15.dp
+internal val TRANSPORT_ICON_INSET = 15.dp

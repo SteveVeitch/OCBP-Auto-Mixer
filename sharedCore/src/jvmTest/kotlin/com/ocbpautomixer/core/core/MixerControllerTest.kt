@@ -45,6 +45,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -1070,6 +1071,212 @@ class MixerControllerTest {
             fx.audioEnginePort.recordedCalls().any { it.contains("clearDecodedTrackSource(${DeckId.DECK_2})") },
             "seeking DECK_1 must never clear DECK_2's decoded source",
         )
+    }
+
+    @Test
+    fun `Story 5_11 - onStartStop stops a PLAYING deck and starts it again from PAUSED`() {
+        // Tag-sourced BPM + bounded sink (same rationale as the Story 3.12 test): keeps the deck
+        // deterministically PLAYING instead of racing to end-of-stream before onStartStop runs.
+        val (controller, deck, _) = newController(
+            totalFrames = 5_000_000,
+            sinkCapacityFrames = 10_000L,
+            tagExtractor = tagAnalyzedExtractor(),
+        )
+        controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
+        waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
+
+        controller.onStartStop(DeckId.DECK_1)
+        waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PAUSED }
+        assertEquals(
+            1L,
+            controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId,
+            "START/STOP's stop path is Story 3.12 stop-as-pause — the deck must stay loaded and resumable",
+        )
+
+        controller.onStartStop(DeckId.DECK_1)
+        waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
+        // Story 5.1 review pattern: never leave a ring-full-parked decode-ahead thread running
+        // past this test's scope (same discipline the seek tests enforce).
+        deck.stop()
+    }
+
+    @Test
+    fun `Story 5_11 - onStartStop on a deck with nothing loaded is a safe no-op`() {
+        // Mirrors onPlayPause's own AC-6 guarantee (Story 2.20): the per-deck START/STOP button is
+        // visible-but-disabled when nothing is loaded (AC-1), and even if still invoked it must
+        // never project a misleading PLAYING state onto MixerState.
+        val (controller, _, _) = newController()
+
+        controller.onStartStop(DeckId.DECK_1)
+
+        assertEquals(DeckTransportState.STOPPED, controller.state.value.decks.getValue(DeckId.DECK_1).transportState)
+    }
+
+    @Test
+    fun `Story 5_11 - CUE press-and-hold plays from the cue point and release returns and stops (AC-6)`() {
+        // Press with the deck PAUSED (via stop-as-pause) so the "press starts" half is meaningful:
+        // press must PLAY from cuePointFrames (0 = track start), release must seek back and pause.
+        val fx = newScheduleController(sinkCapacityFrames = 10_000L, tagExtractor = tagAnalyzedExtractor())
+        fx.controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
+        fx.controller.onStop(DeckId.DECK_1)
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PAUSED }
+        fx.audioEnginePort.resetRecording()
+
+        fx.controller.onCuePressed(DeckId.DECK_1)
+
+        val deckPressed = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
+        assertEquals(0L, deckPressed.cuePointFrames, "this story ships cuePointFrames at its default 0 = track start (AC-2)")
+        assertEquals(0L, fx.deck.positionFrames, "press must reposition the deck to the cue point")
+        assertEquals(true, fx.controller.state.value.decks.getValue(DeckId.DECK_1).cueHeld, "press must light the CUE engaged projection")
+        assertTrue(
+            fx.audioEnginePort.recordedCalls().contains("seekResetDeckPosition(${DeckId.DECK_1}, 0)"),
+            "press must flush this deck's ring/audible position to the cue point, converted through tempo (1.0)",
+        )
+
+        fx.controller.onCueReleased(DeckId.DECK_1)
+
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PAUSED }
+        assertEquals(0L, fx.deck.positionFrames, "release must return the deck to the cue point")
+        assertEquals(false, fx.controller.state.value.decks.getValue(DeckId.DECK_1).cueHeld, "release must clear the CUE engaged projection")
+        fx.deck.stop()
+    }
+
+    @Test
+    fun `Story 5_11 - a repeated CUE tap nets to the cue point paused with no cueHeld leakage (AC-6)`() {
+        val fx = newScheduleController(sinkCapacityFrames = 10_000L, tagExtractor = tagAnalyzedExtractor())
+        fx.controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
+
+        fx.controller.onCuePressed(DeckId.DECK_1)
+        fx.controller.onCueReleased(DeckId.DECK_1)
+
+        val deck = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals(DeckTransportState.PAUSED, deck.transportState, "a full cue tap must net to stopped-at-cue (stop-as-pause)")
+        assertEquals(0L, fx.deck.positionFrames, "a full cue tap must leave the deck at the cue point")
+        assertEquals(false, deck.cueHeld, "the transient hold flag must never leak past the release")
+        fx.deck.stop()
+    }
+
+    @Test
+    fun `Story 5_11 - CUE never moves tempo or BPM and never mutates automation-engaged flags (AD-4)`() {
+        val (controller, deck, _) = newController(sinkCapacityFrames = 10_000L, tagExtractor = tagAnalyzedExtractor())
+        controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
+        waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
+        controller.onStop(DeckId.DECK_1)
+        waitUntil { controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PAUSED }
+
+        controller.onCuePressed(DeckId.DECK_1)
+        controller.onCueReleased(DeckId.DECK_1)
+
+        val deckState = controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertFloatEquals(1.0f, deckState.tempo)
+        assertEquals(128f, deckState.bpm, "CUE must never change the resolved BPM")
+        for (control in ControlId.entries) {
+            assertEquals(
+                false,
+                deckState.automationEngaged.getValue(control),
+                "CUE must never engage or clear any automation-engaged flag (got $control)",
+            )
+        }
+        deck.stop()
+    }
+
+    @Test
+    fun `Story 5_11 - CUE press and release never touch the OTHER deck (deck-scoped)`() {
+        val fx = newTwoDeckController(sinkCapacityFrames = 20_000L, tagExtractor = tagAnalyzedExtractor())
+        fx.controller.onTrackTap(DeckId.DECK_1, 1L, "Track One", source("a"))
+        fx.controller.onTrackTap(DeckId.DECK_2, 2L, "Track Two", source("b"))
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING }
+        val deck2Before = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+        // Story 5.1 review pattern: let both decks' load commits fully settle so the recording
+        // starts clean (a load's own DECK_2 calls can otherwise still be in-flight off-thread).
+        Thread.sleep(100)
+        fx.audioEnginePort.resetRecording()
+
+        fx.controller.onCuePressed(DeckId.DECK_1)
+        fx.controller.onCueReleased(DeckId.DECK_1)
+
+        val deck2After = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+        assertEquals(deck2Before.nowPlayingTrackId, deck2After.nowPlayingTrackId, "cueing DECK_1 must never change DECK_2's loaded track")
+        assertEquals(deck2Before.transportState, deck2After.transportState, "cueing DECK_1 must never change DECK_2's transport state")
+        // Same routing invariant the Story 5_1 seek test asserts: cueing DECK_1 must never route
+        // ANY of the operations that would actually disturb DECK_2's own decoded source/position
+        // (a DECK_2 unpause left over from DECK_2's own load is not a routing violation).
+        assertFalse(
+            fx.audioEnginePort.recordedCalls().any { it.contains("seekResetDeckPosition(${DeckId.DECK_2}") },
+            "cueing DECK_1 must never reposition DECK_2's ring (got ${fx.audioEnginePort.recordedCalls()})",
+        )
+        assertFalse(
+            fx.audioEnginePort.recordedCalls().any { it.contains("clearDecodedTrackSource(${DeckId.DECK_2})") },
+            "cueing DECK_1 must never clear DECK_2's decoded source",
+        )
+        assertFalse(
+            fx.audioEnginePort.recordedCalls().any { it.contains("setDecodedSourcePaused(${DeckId.DECK_2}, true)") },
+            "cueing DECK_1 must never pause DECK_2",
+        )
+        fx.controller.onStop(DeckId.DECK_1); fx.controller.onStop(DeckId.DECK_2)
+    }
+
+    @Test
+    fun `Story 5_11 - CUE press on a deck with nothing loaded is a safe no-op`() {
+        val fx = newScheduleController()
+
+        fx.controller.onCuePressed(DeckId.DECK_1)
+
+        val deck = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertEquals(DeckTransportState.STOPPED, deck.transportState, "an empty deck must never be started by CUE")
+        assertEquals(false, deck.cueHeld, "an empty deck must not light the CUE engaged projection")
+        assertTrue(
+            fx.audioEnginePort.recordedCalls().none { it.contains("seekResetDeckPosition") },
+            "an empty deck must never be seeked",
+        )
+
+        fx.controller.onCueReleased(DeckId.DECK_1)
+        assertEquals(false, fx.controller.state.value.decks.getValue(DeckId.DECK_1).cueHeld)
+    }
+
+    @Test
+    fun `Story 5_11 - onStartStop never touches the OTHER deck (deck-scoped, review P-7)`() {
+        val fx = newTwoDeckController(sinkCapacityFrames = 20_000L, tagExtractor = tagAnalyzedExtractor())
+        fx.controller.onTrackTap(DeckId.DECK_1, 1L, "Track One", source("a"))
+        fx.controller.onTrackTap(DeckId.DECK_2, 2L, "Track Two", source("b"))
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING }
+        val deck2Before = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+        Thread.sleep(100)
+        fx.audioEnginePort.resetRecording()
+
+        fx.controller.onStartStop(DeckId.DECK_1)
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PAUSED }
+
+        val deck2After = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+        assertEquals(
+            deck2Before.nowPlayingTrackId,
+            deck2After.nowPlayingTrackId,
+            "starting/stopping DECK_1 must never change DECK_2's loaded track",
+        )
+        assertEquals(
+            DeckTransportState.PLAYING,
+            deck2After.transportState,
+            "starting/stopping DECK_1 must never stop DECK_2",
+        )
+        assertFalse(
+            fx.audioEnginePort.recordedCalls().any {
+                it.contains("clearDecodedTrackSource(${DeckId.DECK_2})") ||
+                    it.contains("setDecodedSourcePaused(${DeckId.DECK_2}, true)")
+            },
+            "per-deck START/STOP must never route to the OTHER deck's decoded source (got ${fx.audioEnginePort.recordedCalls()})",
+        )
+
+        fx.controller.onStartStop(DeckId.DECK_1)
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING }
+        assertEquals(
+            DeckTransportState.PLAYING,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState,
+            "the toggled deck alone must resume; DECK_2's state is untouched by either toggle direction",
+        )
+        fx.controller.onStop(DeckId.DECK_1); fx.controller.onStop(DeckId.DECK_2)
     }
 
     @Test
@@ -2657,6 +2864,220 @@ class MixerControllerTest {
         assertEquals(false, fx.controller.state.value.autoDjEngaged)
     }
 
+    // ── Story 5.10: onToggleAutoDj() — the AUTO MIX toolbar toggle ─────────────────────────────
+
+    @Test
+    fun `onToggleAutoDj disable - stops the loop but lets a windowed transition complete`() {
+        val fx = newArmedFixture()
+        fx.controller.onAutoDjEngagedChanged(true)
+        // Cross the start boundary: DECK_2 begins playing, so the arm is genuinely mid-fade
+        // ("windowed") — an audible blend the disable path must NOT cut short.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 3_510_001L)
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+        val envelopeBefore = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1)
+
+        fx.controller.onToggleAutoDj()
+
+        assertEquals(false, fx.controller.state.value.autoDjEngaged, "toggle off must drop the engaged flag")
+        assertEquals(
+            envelopeBefore,
+            fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.get(DeckId.DECK_1),
+            "a windowed transition's live envelope must NOT be interrupted by disabling auto-mix",
+        )
+        assertEquals(
+            DeckTransportState.PLAYING,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState,
+            "the still-fading incoming deck must keep playing to the end of the blend",
+        )
+    }
+
+    @Test
+    fun `onToggleAutoDj enable - re-arms immediately when a deck is playing`() {
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val candidateId = insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 128f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING
+        }
+        assertEquals(false, fx.controller.state.value.autoDjEngaged, "precondition: auto-mix starts disengaged")
+
+        fx.controller.onToggleAutoDj()
+
+        assertEquals(true, fx.controller.state.value.autoDjEngaged, "toggle on must engage the flag")
+        // A mix cycle must fire immediately (no grace delay) and commit onto the stopped deck.
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == candidateId
+        }
+    }
+
+    @Test
+    fun `onToggleAutoDj enable - re-arms onto a loaded-but-paused freed deck, replacing the paused candidate`() {
+        // Decision 2026-10-10: a loaded-but-PAUSED freed deck (Story 3.12 stop-as-pause — the
+        // normal state a user leaves a deck in) is re-armable; the commit replaces the paused
+        // candidate exactly like onTrackTap replaces a paused deck. The AC-3 Given ("exactly one
+        // deck is currently playing") must now fire the Then's mix cycle.
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val candidateId = insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 128f)
+        val pausedOnDeck2 = insertAnalyzedCandidate(fx, "file:///manual.wav", bpm = 130f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING
+        }
+        fx.controller.onTrackTap(DeckId.DECK_2, pausedOnDeck2, "Manual", source("manual"))
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+        fx.controller.onStop(DeckId.DECK_2)
+        assertEquals(
+            DeckTransportState.PAUSED,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState,
+            "precondition: DECK_2 is loaded-but-paused (Story 3.12 stop-as-pause)",
+        )
+        assertEquals(
+            pausedOnDeck2,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId,
+            "precondition: the paused candidate is what DECK_2 currently carries",
+        )
+
+        fx.controller.onToggleAutoDj()
+
+        assertEquals(true, fx.controller.state.value.autoDjEngaged, "toggle on must engage the flag")
+        assertEquals(
+            false,
+            fx.controller.state.value.autoDjPendingFreeDeck,
+            "a PAUSED freed deck is re-armable - no waiting projection",
+        )
+        // The paused candidate is committed OVER: DECK_2 now carries the engine's pick, and the
+        // manual track is gone exactly as a fresh onTrackTap replacement would leave it.
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == candidateId
+        }
+    }
+
+    @Test
+    fun `onToggleAutoDj enable - both decks playing surfaces the wait instead of silent engagement`() {
+        // Decision 2026-10-10: with no re-armable freed deck (both decks PLAYING), the flag
+        // engages but the wait is surfaced (autoDjPendingFreeDeck) — green toggle over dead air
+        // is no longer silent.
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val secondId = insertAnalyzedCandidate(fx, "file:///s.wav", bpm = 128f)
+        val candidateId = insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 128f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING
+        }
+        fx.controller.onTrackTap(DeckId.DECK_2, secondId, "S", source("s"))
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+
+        fx.controller.onToggleAutoDj()
+
+        assertEquals(true, fx.controller.state.value.autoDjEngaged, "toggle on must engage the flag")
+        assertEquals(
+            true,
+            fx.controller.state.value.autoDjPendingFreeDeck,
+            "no free deck - the wait must be surfaced, never silent engagement",
+        )
+        // No cycle may have committed over either deck's live track.
+        assertNotEquals(
+            candidateId,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId,
+            "both decks playing must not commit a candidate over a live deck",
+        )
+        assertEquals(
+            secondId,
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId,
+            "DECK_2 keeps its own track while the engine waits",
+        )
+    }
+
+    @Test
+    fun `onToggleAutoDj enable - both decks stopped engages without the waiting projection`() {
+        // AC-3: with both decks stopped there is nothing to re-arm — the flag engages and the user
+        // must load a track to start a set. That documented state is NOT a wait, so the projection
+        // stays false (a visible waiting pulse on a deliberate both-stopped engage would be noise).
+        val fx = newMixCycleController()
+        fx.controller.start()
+        fx.controller.onToggleAutoDj()
+        assertEquals(true, fx.controller.state.value.autoDjEngaged, "toggle on must engage the flag")
+        assertEquals(
+            false,
+            fx.controller.state.value.autoDjPendingFreeDeck,
+            "both decks STOPPED is the documented load-to-start state, not a wait",
+        )
+    }
+
+    @Test
+    fun `onToggleAutoDj disable - clears the waiting-for-free-deck projection`() {
+        val fx = newMixCycleController()
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val secondId = insertAnalyzedCandidate(fx, "file:///s.wav", bpm = 128f)
+        fx.controller.start()
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING
+        }
+        fx.controller.onTrackTap(DeckId.DECK_2, secondId, "S", source("s"))
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
+        }
+        fx.controller.onToggleAutoDj()
+        assertEquals(true, fx.controller.state.value.autoDjPendingFreeDeck, "precondition: wait surfaced")
+
+        fx.controller.onToggleAutoDj()
+
+        assertEquals(false, fx.controller.state.value.autoDjEngaged, "toggle off drops the engaged flag")
+        assertEquals(
+            false,
+            fx.controller.state.value.autoDjPendingFreeDeck,
+            "disengaging must clear the waiting projection",
+        )
+    }
+
+    @Test
+    fun `toggle on with both decks stopped then a manual load bootstraps the first cycle (AC-3 second Given)`() {
+        // P-5: AC-3 documents "the user must manually load a track to start a set", but a set
+        // STARTED that way must not sit idle and fall to dead air when that first track ends —
+        // once engaged, the manual load's analysis-resolved hook must bootstrap the loop even
+        // though the pre-tap wasIdleMixer snapshot is definitionally false (autoDjEngaged already
+        // true). "Otherwise idle" is re-derived live: the other deck STOPPED, no in-flight load.
+        val fx = newMixCycleController(autoDjBootstrapEnabled = true)
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val candidateId = insertAnalyzedCandidate(fx, "file:///c.wav", bpm = 128f)
+        fx.controller.start()
+        fx.controller.onToggleAutoDj()
+        assertEquals(true, fx.controller.state.value.autoDjEngaged, "precondition: engaged with both decks stopped")
+
+        fx.controller.onTrackTap(DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING
+        }
+
+        // The engaged + manual-load path must seed the loop: a candidate is committed onto DECK_2.
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == candidateId
+        }
+        assertEquals(
+            true,
+            fx.controller.state.value.autoDjEngaged,
+            "the manual load into an engaged mixer must bootstrap the loop, not leave dead air",
+        )
+    }
+
     @Test
     fun `transition completion triggers next mix cycle on opposite deck when auto-DJ is engaged`() {
         val fx = newMixCycleController()
@@ -2786,12 +3207,40 @@ class MixerControllerTest {
     @Test
     fun `stopping both decks disengages auto-DJ`() {
         val fx = newMixCycleController()
+        // The set must have ACTUALLY started first (user requirement 2026-10-11): a never-started
+        // both-stopped engage is AC-3's load-a-track-to-start wait and stays engaged — only a set
+        // that ran and then got stopped (or paused/ended) disengages.
+        fx.controller.onTrackTap(DeckId.DECK_1, 1L, "A", source("a"))
+        waitUntil(timeoutMs = 5_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING
+        }
         fx.controller.onAutoDjEngagedChanged(true)
         assertEquals(true, fx.controller.state.value.autoDjEngaged)
 
         fx.controller.onStop(DeckId.DECK_1)
-        // DECK_2 is already stopped (default), so both are now stopped — auto-DJ should disengage.
+        // DECK_2 is already stopped (default), so both are now stopped AND a track had played —
+        // auto-DJ should disengage.
         waitUntil(timeoutMs = 2_000) { !fx.controller.state.value.autoDjEngaged }
+    }
+
+    @Test
+    fun `engaging with both decks stopped stays engaged across transport-sync sweeps (AC-3 load-to-start, user requirement 2026-10-11)`() {
+        // User requirement 2026-10-11 (the observed toggle flash): engaging AUTO MIX with both
+        // decks stopped is the documented AC-3 "user must load a track to start a set" state.
+        // Before this fix the transport-sync loop's disengage sweep flipped the flag off ~200 ms
+        // later (TRANSPORT_SYNC_INTERVAL_MS) — the UI flashed engaged then reverted. The flag must
+        // survive every sweep tick while nothing has loaded, and stay engaged through multiple.
+        val fx = newMixCycleController()
+        fx.controller.start()
+        fx.controller.onToggleAutoDj()
+        assertEquals(true, fx.controller.state.value.autoDjEngaged)
+        Thread.sleep(700) // comfortably beyond 3 x TRANSPORT_SYNC_INTERVAL_MS (200 ms) sweep ticks
+        assertEquals(
+            true,
+            fx.controller.state.value.autoDjEngaged,
+            "a fresh both-stopped engage must survive the transport-sync disengage sweep (no toggle flash)",
+        )
+        assertEquals(false, fx.controller.state.value.autoDjPendingFreeDeck, "not a wait — the load-to-start state")
     }
 
     @Test
@@ -3394,8 +3843,15 @@ class MixerControllerTest {
     }
 
     @Test
-    fun `a restored session with both decks stopped and engaged normalizes the flag off (patch 6)`() {
+    fun `a restored engaged session with both decks stopped keeps the AUTO MIX mode in place (user requirement 2026-10-11)`() {
+        // User requirement 2026-10-11: at startup the AUTO MIX mode from the prior session must be
+        // in place with the expected control layout (automix disabled only when there is no prior
+        // session). A restored snapshot that was engaged with both decks stopped is exactly AC-3's
+        // load-a-track-to-start state — the flag must NOT normalize off, and the transport-sync
+        // sweep must not flash it off either (a fresh controller has autoDjSetHasStarted=false;
+        // restore re-links no stopped deck, so nothing ever marks a set started).
         val fx = newMixCycleController()
+        fx.controller.start()
         fx.controller.restoreSession(
             SessionSnapshot(
                 mixerState = MixerState(
@@ -3408,8 +3864,20 @@ class MixerControllerTest {
                 epochProgress = EpochProgress(currentTrackId = null, timeInCurrentTrackMs = 0L),
             ),
         )
-        // No single playing/freed pair -> a stale engaged flag must not chase a loop over nothing.
-        waitUntil(timeoutMs = 2_000) { !fx.controller.state.value.autoDjEngaged }
+        Thread.sleep(700) // comfortably beyond several TRANSPORT_SYNC_INTERVAL_MS (200 ms) sweep ticks
+        assertEquals(
+            true,
+            fx.controller.state.value.autoDjEngaged,
+            "the restored engaged AUTO MIX mode stays in place across restore + transport-sync sweep",
+        )
+        // The set then starts the normal engaged way: a manual load boots the first track and the
+        // set is genuinely running (P-5 / AC-3 second Given) with the flag still engaged.
+        val trackId = insertTrack(fx.database, "file:///loaded.wav")
+        fx.controller.onTrackTap(DeckId.DECK_1, trackId, "Loaded", source("loaded"))
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING
+        }
+        assertEquals(true, fx.controller.state.value.autoDjEngaged, "the manual load starts the set, AUTO MIX stays on")
     }
 
     // ── Story 3.6: onSkip() ───────────────────────────────────────────────────────

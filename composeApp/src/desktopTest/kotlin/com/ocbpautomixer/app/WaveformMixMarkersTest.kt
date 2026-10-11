@@ -7,12 +7,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.ocbpautomixer.core.analysis.BeatGrid
+import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.core.Command
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.DeckState
 import com.ocbpautomixer.core.core.EqBand
@@ -178,6 +182,19 @@ class WaveformMixMarkersTest {
         beatGrid = sampleHeadGrid,
     )
 
+    // Story 5.11: a loaded, FULLY ANALYZED, playing deck — the one state where the per-deck
+    // transport controls are enabled (AC-1): `nowPlayingTrackId` non-null + resolved `bpm`/`beatGrid`
+    // present (the Story 5.11 review patch P-11 gate — analysis landed, not merely "not in flight").
+    private fun loadedPlayingDeck(id: DeckId) = DeckState(
+        id = id,
+        transportState = DeckTransportState.PLAYING,
+        tempo = 1f,
+        totalFrames = 7_200_000L,
+        bpm = 128f,
+        beatGrid = sampleHeadGrid,
+        nowPlayingTrackId = 7L,
+    )
+
     private val waveform = listOf(0.5f, 1f, 0.25f, 0.75f, 0.1f)
 
     @Test
@@ -259,6 +276,9 @@ class WaveformMixMarkersTest {
         deck2: DeckState,
         deck1Waveform: List<Float>?,
         deck2Waveform: List<Float>?,
+        // Story 5.11 (control-mode gate): defaults TRUE so this existing harness keeps rendering
+        // the shared transport its earlier tests assert ("Play" etc). Gating tests pass false.
+        autoDjEngaged: Boolean = true,
     ) {
         MixerScreen(
             viewState = viewState,
@@ -304,6 +324,7 @@ class WaveformMixMarkersTest {
             onResetDecks = {},
             deck1Waveform = deck1Waveform,
             deck2Waveform = deck2Waveform,
+            autoDjEngaged = autoDjEngaged,
         )
     }
 
@@ -390,5 +411,241 @@ class WaveformMixMarkersTest {
             labelCentre,
             1f * density,
         )
+    }
+
+    // --- Story 5.11 control-mode gate + per-deck START/STOP + CUE ---------------------------------
+
+    @Test
+    fun `unfolded auto DJ engaged shows the shared transport and hides the per-deck groups`() {
+        rule.setContent {
+            Box(Modifier.width(600.dp).height(800.dp)) {
+                RenderMixer(
+                    viewState = MixerViewState.UNFOLDED,
+                    deck1 = gridDeck(DeckId.DECK_1),
+                    deck2 = gridDeck(DeckId.DECK_2),
+                    deck1Waveform = waveform,
+                    deck2Waveform = waveform,
+                    autoDjEngaged = true,
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Play").assertExists()
+        rule.onNodeWithContentDescription("Mix window, 16, selected").assertExists()
+        rule.onAllNodesWithContentDescription("Start Deck 1").assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("Start Deck 2").assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("Deck 1 cue, no track loaded").assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("Deck 2 cue, no track loaded").assertCountEquals(0)
+    }
+
+    @Test
+    fun `unfolded auto DJ disengaged hides the shared transport and shows the per-deck groups`() {
+        rule.setContent {
+            Box(Modifier.width(600.dp).height(800.dp)) {
+                RenderMixer(
+                    viewState = MixerViewState.UNFOLDED,
+                    deck1 = gridDeck(DeckId.DECK_1),
+                    deck2 = gridDeck(DeckId.DECK_2),
+                    deck1Waveform = waveform,
+                    deck2Waveform = waveform,
+                    autoDjEngaged = false,
+                )
+            }
+        }
+        // D3/D4: mutually exclusive — shared transport + bar chips hidden, per-deck groups shown.
+        rule.onAllNodesWithContentDescription("Play").assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("Mix window, 16, selected").assertCountEquals(0)
+        // gridDeck carries no nowPlayingTrackId -> AC-1 visible-but-disabled, reason carried in the
+        // label (P-9: disabled START/STOP copy includes the reason).
+        rule.onNodeWithContentDescription("Start Deck 1, no track loaded").assertExists()
+        rule.onNodeWithContentDescription("Start Deck 2, no track loaded").assertExists()
+        rule.onNodeWithContentDescription("Deck 1 cue, no track loaded").assertExists()
+        rule.onNodeWithContentDescription("Deck 2 cue, no track loaded").assertExists()
+    }
+
+    @Test
+    fun `a loaded playing deck enables the per-deck start-stop and cue controls`() {
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = loadedPlayingDeck(DeckId.DECK_1),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { _, _ -> },
+                    onGainChanged = {},
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
+                )
+            }
+        }
+        // Loaded + analyzed + PLAYING: the toggle reads "Stop", and CUE carries the enabled label.
+        rule.onNodeWithContentDescription("Stop Deck 1").assertExists()
+        rule.onNodeWithContentDescription("Deck 1 cue, press and hold to play from cue point").assertExists()
+    }
+
+    @Test
+    fun `a deck whose analysis is still in flight keeps per-deck controls visible but disabled`() {
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = DeckState(
+                        id = DeckId.DECK_1,
+                        totalFrames = 7_200_000L,
+                        nowPlayingTrackId = 7L,
+                        statusMessage = Command.ANALYZING_MESSAGE,
+                    ),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { _, _ -> },
+                    onGainChanged = {},
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
+                )
+            }
+        }
+        // AC-1 visible-but-disabled: loaded but the analysis has NOT landed yet (no resolved
+        // bpm/beatGrid — P-11 gate) -> group stays on screen, taps inert, and both TalkBack labels
+        // carry the reason ("still detecting tempo", P-9/P-10).
+        rule.onNodeWithContentDescription("Start Deck 1, still detecting tempo").assertExists()
+        rule.onNodeWithContentDescription("Deck 1 cue, still detecting tempo").assertExists()
+    }
+
+    @Test
+    fun `folded view honours the control-mode gate`() {
+        rule.setContent {
+            RenderMixer(
+                viewState = MixerViewState.FOLDED,
+                deck1 = gridDeck(DeckId.DECK_1),
+                deck2 = gridDeck(DeckId.DECK_2),
+                deck1Waveform = waveform,
+                deck2Waveform = waveform,
+                autoDjEngaged = true,
+            )
+        }
+        // Engaged: folded keeps ONLY the shared Deck 1 transport; no per-deck group.
+        rule.onNodeWithContentDescription("Play").assertExists()
+        rule.onAllNodesWithContentDescription("Start Deck 1").assertCountEquals(0)
+        rule.setContent {
+            RenderMixer(
+                viewState = MixerViewState.FOLDED,
+                deck1 = gridDeck(DeckId.DECK_1),
+                deck2 = gridDeck(DeckId.DECK_2),
+                deck1Waveform = waveform,
+                deck2Waveform = waveform,
+                autoDjEngaged = false,
+            )
+        }
+        // Disengaged: folded swaps to the per-deck START/STOP + CUE group on Deck 1.
+        rule.onAllNodesWithContentDescription("Play").assertCountEquals(0)
+        rule.onNodeWithContentDescription("Start Deck 1, no track loaded").assertExists()
+        rule.onNodeWithContentDescription("Deck 1 cue, no track loaded").assertExists()
+    }
+
+    @Test
+    fun `loaded before analysis resolution keeps per-deck controls disabled (P-11 pre-window)`() {
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = DeckState(
+                        id = DeckId.DECK_1,
+                        totalFrames = 7_200_000L,
+                        nowPlayingTrackId = 7L,
+                        // statusMessage is "" in the window right after DeckTrackLoaded and before
+                        // the engine publishes the in-flight marker — the old
+                        // statusMessage != ANALYZING_MESSAGE gate mis-enabled controls here (P-11);
+                        // the bpm/beatGrid-presence gate stays correctly disabled.
+                    ),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { _, _ -> },
+                    onGainChanged = {},
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Start Deck 1, still detecting tempo").assertExists()
+        rule.onNodeWithContentDescription("Deck 1 cue, still detecting tempo").assertExists()
+    }
+
+    @Test
+    fun `a deck whose detection failed keeps per-deck controls disabled (P-11 failure window)`() {
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = DeckState(
+                        id = DeckId.DECK_1,
+                        totalFrames = 7_200_000L,
+                        nowPlayingTrackId = 7L,
+                        statusMessage = Command.ANALYSIS_FAILED_MESSAGE,
+                    ),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { _, _ -> },
+                    onGainChanged = {},
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
+                )
+            }
+        }
+        // Analysis FAILED != analysis landed: AC-1's gate stays closed, and the TalkBack reason
+        // says so (P-10 copy) rather than pretending detection is still in flight.
+        rule.onNodeWithContentDescription("Start Deck 1, detection failed").assertExists()
+        rule.onNodeWithContentDescription("Deck 1 cue, detection failed").assertExists()
+    }
+
+    @Test
+    fun `per-deck START-STOP and CUE fire their callbacks on interaction (AC-6, review P-8)`() {
+        var startStopCalls = 0
+        var cuePressedCalls = 0
+        var cueReleasedCalls = 0
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = loadedPlayingDeck(DeckId.DECK_1),
+                    isLive = true,
+                    autoDjEngaged = false,
+                    onLoad = {},
+                    onEqChanged = { _, _ -> },
+                    onGainChanged = {},
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    onStartStop = { startStopCalls++ },
+                    onCuePressed = { cuePressedCalls++ },
+                    onCueReleased = { cueReleasedCalls++ },
+                    mixWindowBars = 16,
+                )
+            }
+        }
+        // AC-6: presence/absence assertions prove the gating; these invoke the controls and prove
+        // the callbacks fire. TransportButton is pointer-driven (like every per-deck control), so
+        // a real synthesized touch (performTouchInput) is the honest interaction — not a semantics
+        // activate.
+        rule.onNodeWithContentDescription("Stop Deck 1").performTouchInput { click() }
+        assertEquals("tapping START/STOP must invoke onStartStop", 1, startStopCalls)
+
+        // CUE is press-and-hold: one injected tap = full press+release cycle = onCuePressed then
+        // onCueReleased (the controller nets press+release to cue-point-paused, AC-6).
+        rule.onNodeWithContentDescription("Deck 1 cue, press and hold to play from cue point").performTouchInput { click() }
+        assertEquals("tapping CUE must invoke onCuePressed", 1, cuePressedCalls)
+        assertEquals("releasing CUE must invoke onCueReleased (P-1: release always follows press)", 1, cueReleasedCalls)
     }
 }

@@ -38,6 +38,12 @@ object MixerReducer {
         if (command is Command.AutoDjEngagedChanged) {
             return state.copy(autoDjEngaged = command.engaged)
         }
+        // Story 5.10 review (decision 2026-10-10): fifth global command — the transient
+        // "engaged but waiting for a free deck" projection. Sets autoDjPendingFreeDeck, touches no
+        // deck. Not persisted by design (defaulted transient field).
+        if (command is Command.AutoDjWaitingChanged) {
+            return state.copy(autoDjPendingFreeDeck = command.waiting)
+        }
         // Story 2.27: reset BOTH decks plus the crossfader. The fifth global (deck-less)
         // command — handled before the deckId guard. Each deck is stopped like DeckStopped
         // (now-playing identity, status message, position, and resolved BPM/grid cleared) AND
@@ -70,6 +76,12 @@ object MixerReducer {
                         totalFrames = -1,
                         bpm = null,
                         beatGrid = null,
+                        // Story 5.11: a reset is a hard hand-back — a held CUE must visually and
+                        // behaviourally clear too (the transient flag never persists; this makes
+                        // the reset-and-render path agree even mid-hold). cuePointFrames stays at
+                        // its default 0 (a user-settable cue is out of scope, AC-2), so it is
+                        // deliberately not reset here.
+                        cueHeld = false,
                     )
                 },
                 crossfader = 0.5f,
@@ -194,6 +206,11 @@ object MixerReducer {
                 statusMessage = "",
                 bpm = null,
                 beatGrid = null,
+                // Story 5.11 review patch 2026-10-10 (P-2): a stopped deck can no longer be held —
+                // clears cueHeld for any stop-without-release (natural end-of-stream or teardown
+                // mid-hold strands the flag otherwise; onCueReleased is the primary clear, this is
+                // belt-and-suspenders so no stop path can leave it set).
+                cueHeld = false,
                 // Story 2.26 (gain fader): same hard hand-back as a load — a stopped deck carries
                 // no track to automate, so gain returns to identity, the envelope mirror clears,
                 // and the GAIN flag drops (envelopes are revoked by the controller's stop path,
@@ -336,11 +353,19 @@ object MixerReducer {
             // arrives on the next DeckTransportSynced tick after the decoder repositions.
             is Command.DeckSeekRequested -> deck
 
+            // Story 5.11: pure transient-flag projection write — the CUE button's engaged visual.
+            // Sets `cueHeld` and does NOTHING else: the real cue behaviour (play-from-cue on
+            // press, return-and-pause on release) lives in MixerController's cue methods, which
+            // reuse the existing seek + play/pause engine paths (AD-3 — the reducer never touches
+            // the engine, and the engine paths never touch this flag).
+            is Command.DeckCueHeldChanged -> deck.copy(cueHeld = command.held)
+
             is Command.CrossfaderChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
 
             is Command.MixWindowChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
 
             is Command.AutoDjEngagedChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
+            is Command.AutoDjWaitingChanged -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
 
             is Command.ResetDecks -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
 
@@ -394,10 +419,12 @@ object MixerReducer {
         is Command.GainAutomationResumed -> deckId
         is Command.DeckGainEnvelopeChanged -> deckId
         is Command.DeckSeekRequested -> deckId
+        is Command.DeckCueHeldChanged -> deckId
         is Command.SelectTransportDeck -> deckId // unreachable — intercepted by the early return above; kept for exhaustiveness.
         is Command.CrossfaderChanged -> null
         is Command.MixWindowChanged -> null
         is Command.AutoDjEngagedChanged -> null
+        is Command.AutoDjWaitingChanged -> null
         is Command.ResetDecks -> null
         is Command.SyncToPlaying -> null
         is Command.SessionRestored -> null

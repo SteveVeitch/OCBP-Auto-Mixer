@@ -39,6 +39,23 @@ data class MixerState(
     val autoDjEngaged: Boolean = false,
 
     /**
+     * Story 5.10 review (decision 2026-10-10): transient "engaged but waiting for a free deck"
+     * projection. Set by `MixerController.onToggleAutoDj`'s enable path when auto-DJ engages or
+     * stays engaged but the freed deck cannot be re-armed right now — HELD or both decks PLAYING
+     * (the decision's "HELD and both-playing still wait, but surface a visible state instead of
+     * silent engagement"). NOT set when both decks are STOPPED (AC-3's documented
+     * user-loads-a-track-to-start-a-set state — nothing is being waited on there).
+     *
+     * Cleared whenever a mix cycle is actually requested (re-arm begins, [Command.AutoDjWaitingChanged]
+     * with `false` on any `requestMixCycle`) or auto-DJ is disengaged, so the flag is a genuine
+     * "engaged, no cycle has started since this engagement" readout, never a stale pulse.
+     *
+     * Transient by construction: defaulted `false` so the versioned serialization schema
+     * (Story 3.7/4.1) round-trips unchanged — the flag is deliberately NOT persisted.
+     */
+    val autoDjPendingFreeDeck: Boolean = false,
+
+    /**
      * Story 2.20 (AC-5): the deck most recently made active — set by [MixerReducer] whenever the
      * command being reduced is [Command.DeckPlaying] or [Command.DeckTrackLoaded] (to that
      * command's `deckId`); no other command touches it. Feeds [resolveSharedTransportDeck]'s

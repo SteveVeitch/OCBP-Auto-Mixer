@@ -61,6 +61,12 @@ hour, with no trainwreck and no jarring edit.**
 - **FR-2.5** Tempo control per deck: auto-lock to the playing BPM; CDJ-style slider;
   speed-bump buttons (small, reflected on the slider); jog buttons (faster/slower, phase
   only — playback BPM unchanged).
+- **FR-2.6** Per-deck manual transport: each deck exposes a START/STOP toggle and a CUE
+  control (placed left of the jog) when auto-mix is disengaged. START/STOP starts/stops that
+  deck; CUE (press-and-hold) plays the deck from its cue point (track start) and returns to
+  cue and pauses on release. When auto-mix is engaged the shared transport cluster and the
+  mix-window (16/32/64) buttons are shown instead; when disengaged they are hidden.
+  *(Added 2026-10-10 — sprint-change-proposal-2026-10-10.md.)*
 
 ### F3. Auto-mix engine
 - **FR-3.1** Detect BPM and establish a beat grid per track.

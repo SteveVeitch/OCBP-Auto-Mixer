@@ -554,6 +554,26 @@ fun App(
                             // Command.ResetDecks (master volume / mix window survive; auto-DJ is
                             // deterministically disengaged by the reducer, review decision 2026-09-15).
                             onResetDecks = { mixerController.onResetDecks() },
+                            // Story 5.10: AUTO MIX toggle — pure projection of the engaged flag
+                            // plus the single toggle entry point (onToggleAutoDj). Disabling lets a
+                            // windowed transition finish but starts no new cycle; enabling re-arms
+                            // immediately from the playing deck (AC-2/AC-3).
+                            autoDjEngaged = mixerState.autoDjEngaged,
+                            onToggleAutoDj = mixerController::onToggleAutoDj,
+                            // Story 5.10 review (decision 2026-10-10): pure projection of the
+                            // transient engaged-but-waiting flag (HELD / both decks PLAYING on a
+                            // fresh enable) — surfaces a visible wait on the toggle.
+                            autoDjWaiting = mixerState.autoDjPendingFreeDeck,
+                            // Story 5.11 (FR-2.6): per-deck START/STOP + CUE — visible while auto-DJ is
+                            // DISENGAGED (control-mode gate, D3/D4). Deck-scoped callbacks: the
+                            // controller already resolves the deck id, so the gate inside each
+                            // DeckColumn just needs these three.
+                            onStartStopDeck1 = { mixerController.onStartStop(DeckId.DECK_1) },
+                            onCuePressedDeck1 = { mixerController.onCuePressed(DeckId.DECK_1) },
+                            onCueReleasedDeck1 = { mixerController.onCueReleased(DeckId.DECK_1) },
+                            onStartStopDeck2 = { mixerController.onStartStop(DeckId.DECK_2) },
+                            onCuePressedDeck2 = { mixerController.onCuePressed(DeckId.DECK_2) },
+                            onCueReleasedDeck2 = { mixerController.onCueReleased(DeckId.DECK_2) },
                         )
                     }
 

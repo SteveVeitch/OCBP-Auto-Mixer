@@ -57,6 +57,7 @@ import com.ocbpautomixer.core.core.EqBand
 import com.ocbpautomixer.core.core.schedule.BarPhaseMath
 import com.ocbpautomixer.core.core.schedule.TransitionPlanner
 import com.ocbpautomixer.core.audio.GainRamp
+import com.ocbpautomixer.core.audio.DeckTransportState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -198,6 +199,17 @@ fun DeckColumn(
     // (FaderTapToSetTest.kt) compile unchanged — a null value renders no strip (Story 5-1's
     // parameter-threading precedent). Deliberately NOT MixerState (Dev Notes contract boundary).
     waveform: List<Float>? = null,
+    // Story 5.11 (FR-2.6 AC-1/AC-6): per-deck START/STOP + CUE transport group. `autoDjEngaged`
+    // is the control-mode gate (D3/D4): engaged → THIS group hidden (the shared transport row +
+    // fade-length chips own the bar), disengaged → group shown. `onStartStop` routes to
+    // `MixerController.onStartStop(deckId)`; `onCuePressed`/`onCueReleased` to the same-named
+    // controller methods (already-deck-scoped — MixerScreen threads the per-deck lambdas).
+    // Defaulted so the many pre-existing test call sites (FaderTapToSetTest.kt etc.) compile
+    // unchanged; the real wiring lives in App.kt.
+    autoDjEngaged: Boolean = false,
+    onStartStop: () -> Unit = {},
+    onCuePressed: () -> Unit = {},
+    onCueReleased: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // review, code review 2026-08-15: exhaustive `when` (not if/else) - a future third DeckId
@@ -242,7 +254,32 @@ fun DeckColumn(
             TempoSlider(deckLabel = deckLabel, state = state, onTempoChanged = onTempoChanged)
             SpeedBumpRow(onSpeedBump = onSpeedBump)
             ProgressLine(state = state, onSeekRequested = onSeekRequested, mixWindowBars = mixWindowBars, waveform = waveform)
-            JogCluster(deckLabel = deckLabel, onLoad = onLoad, onJogNudge = onJogNudge)
+            // Story 5.11 (FR-2.6): the per-deck START/STOP + CUE group and the jog cluster share
+            // one row band — group LEFT, jog RIGHT (`weight(1f)` keeps the jog's internal
+            // centering intact). Same `UiSpacing.S4` gap pattern as the gain/EQ band above. The
+            // control-mode gate hides the group entirely while auto-DJ is engaged (D3/D4) — the
+            // shared transport row + fade-length chips own the bar in that mode.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(UiSpacing.S4),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!autoDjEngaged) {
+                    DeckTransportGroup(
+                        deckLabel = deckLabel,
+                        state = state,
+                        onStartStop = onStartStop,
+                        onCuePressed = onCuePressed,
+                        onCueReleased = onCueReleased,
+                    )
+                }
+                JogCluster(
+                    deckLabel = deckLabel,
+                    onLoad = onLoad,
+                    onJogNudge = onJogNudge,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         } else {
             Text(
                 text = "$deckLabel isn't wired to live audio yet.",
@@ -1433,15 +1470,172 @@ private fun JogNudgeButton(deckLabel: String, label: String, direction: String, 
 }
 
 /**
+ * Story 5.11 (FR-2.6 AC-1): the per-deck transport group — START/STOP then CUE, left-to-right —
+ * rendered in place of the shared transport row while auto-DJ is disengaged (control-mode gate
+ * D3/D4; the caller hides this group entirely when `autoDjEngaged == true`). Start/stop toggles
+ * with the deck's transport state via [onStartStop] (`MixerController.onStartStop`); CUE is the
+ * press-and-hold play-from-cue / release-returns control via [CueButton]. All three buttons stay
+ * VISIBLE but disabled (AC-1: `InkDisabled` glyph on `ControlTrack`, taps ignored, reason in the
+ * TalkBack label) until a track is loaded AND its analysis has landed — a deck with nothing
+ * loaded (or with the tag-read/detection still in flight) renders the group inert rather than
+ * vanishing. `engaged` is deliberately never set here: the per-deck START/STOP is a plain toggle
+ * and neither button wears the automation glow (AD-21 keeps automation on per-deck gain; the
+ * shared transport is the engaged surface in auto-DJ mode).
+ */
+@Composable
+private fun DeckTransportGroup(
+    deckLabel: String,
+    state: DeckState,
+    onStartStop: () -> Unit,
+    onCuePressed: () -> Unit,
+    onCueReleased: () -> Unit,
+) {
+    val controlsEnabled = deckTransportControlsEnabled(state)
+    val playing = state.transportState == DeckTransportState.PLAYING
+    // Review patch 2026-10-10 (P-3): the group must take its INTRINSIC width — a fillMaxWidth
+    // root here starves the weight(1f) JogCluster beside it to ~0 in the shared transport band
+    // (the jog, Load affordance, and nudge buttons collapsed). The story's Dev-Note intent was
+    // always "group takes its intrinsic width"; the outer Row owns the remaining-layout math.
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TransportButton(
+            icon = if (playing) TransportIcon.STOP else TransportIcon.PLAY,
+            engaged = false,
+            // Review patch 2026-10-10 (P-9): the KDoc promised "reason in the TalkBack label"
+            // when disabled; the label now carries it — nothing loaded vs still detecting vs
+            // detection failed — per AC-1's visible-but-disabled rule (mirrors the CUE copy, P-10).
+            contentDescription = when {
+                playing -> "Stop $deckLabel"
+                !controlsEnabled && state.nowPlayingTrackId == null -> "Start $deckLabel, no track loaded"
+                !controlsEnabled && state.statusMessage == Command.ANALYSIS_FAILED_MESSAGE -> "Start $deckLabel, detection failed"
+                !controlsEnabled -> "Start $deckLabel, still detecting tempo"
+                else -> "Start $deckLabel"
+            },
+            onClick = onStartStop,
+            enabled = controlsEnabled,
+        )
+        CueButton(
+            deckLabel = deckLabel,
+            state = state,
+            onCuePressed = onCuePressed,
+            onCueReleased = onCueReleased,
+            enabled = controlsEnabled,
+        )
+    }
+}
+
+/**
+ * Story 5.11 (AC-1): a deck's START/STOP + CUE controls enable only once a track is loaded AND
+ * its BPM/key analysis has actually landed. `nowPlayingTrackId` carries the loaded track, and the
+ * resolved `bpm`/`beatGrid` (written by the `DeckAnalysisResolved` command for BOTH the Instant
+ * tag/sidecar path and the Detected path) carry the landed analysis.
+ *
+ * Review patch 2026-10-10 (P-11): the gate no longer infers "analysis landed" from the mere
+ * ABSENCE of [Command.ANALYZING_MESSAGE] — that string is `""` right after `DeckTrackLoaded` and
+ * after a detection failure, both windows where the analysis has NOT landed yet. Requiring the
+ * resolved signal itself (bpm/beatGrid present) is the explicit check AC-1's "loaded AND its
+ * analysis has landed" calls for. Either missing → disabled (AC-1's visible-but-disabled rule);
+ * loaded + resolved → enabled, regardless of transport state.
+ */
+private fun deckTransportControlsEnabled(state: DeckState): Boolean =
+    state.nowPlayingTrackId != null && (state.bpm != null || state.beatGrid != null)
+
+/**
+ * Story 5.11 (FR-2.6 AC-5/AC-6): the per-deck CUE button — press-and-hold plays from the cue
+ * point, release seeks back to the cue point and stops (the controller's `onCuePressed` /
+ * `onCueReleased` pair implements the real semantics against `DeckState.cuePointFrames`). The
+ * engaged visual (`AccentBrand` cap) is a PURE projection of [DeckState.cueHeld] — AD-3 true
+ * state: the button keeps no local press state, so a hold that ends via this button's own
+ * `tryAwaitRelease` and one the controller aborts elsewhere both render the same truth. Gesture
+ * trade: reuse `TransportButton`'s shell look but with `detectTapGestures(onPress)` (the
+ * [SpeedBumpButton] hold idiom) — a plain `onTap` cannot span press→hold→release, which is this
+ * control's entire meaning. [CueButton] has no meaningful "tap" action, so `onTap` is
+ * deliberately unwired: a stray quick tap routes through the controller's press+release pair and
+ * nets out to the cue point paused (AC-6).
+ */
+@Composable
+private fun CueButton(
+    deckLabel: String,
+    state: DeckState,
+    onCuePressed: () -> Unit,
+    onCueReleased: () -> Unit,
+    enabled: Boolean,
+) {
+    val glyphColor = if (enabled) UiColors.InkPrimary else UiColors.InkDisabled
+    val capColor = when {
+        state.cueHeld && enabled -> UiColors.AccentBrand
+        enabled -> UiColors.SurfaceRaised
+        else -> UiColors.ControlTrack
+    }
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .background(capColor, UiShapes.Full)
+            .semantics {
+                role = Role.Button
+                // Review patch 2026-10-10 (P-10): the disabled copy no longer misreports every
+                // disabled case as "no track loaded" — a loaded-but-still-analyzing deck reads
+                // "still detecting tempo" (the tag-read/detection is in flight, AC-1), one whose
+                // detection FAILED reads "detection failed", and only a genuinely empty deck
+                // reads "no track loaded".
+                contentDescription = when {
+                    enabled -> "$deckLabel cue, press and hold to play from cue point"
+                    state.statusMessage == Command.ANALYSIS_FAILED_MESSAGE -> "$deckLabel cue, detection failed"
+                    state.nowPlayingTrackId != null -> "$deckLabel cue, still detecting tempo"
+                    else -> "$deckLabel cue, no track loaded"
+                }
+                // AC-4: TalkBack-accessible equivalent for the hold gesture — double-tap-and-hold
+                // is not a reliable TalkBack primitive, so activate performs the press+release
+                // pair, netting to (cue point, paused) exactly like a physical tap.
+                onClick {
+                    if (enabled) {
+                        onCuePressed()
+                        onCueReleased()
+                    }
+                    true
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        if (!enabled) return@detectTapGestures
+                        onCuePressed()
+                        // Review patch 2026-10-10 (P-1): the release must ALWAYS fire, even if the
+                        // gesture node is cancelled mid-hold (composition leaves — AUTO MIX toggle
+                        // hides the group, fold/unfold, screen recreation, multi-touch path). The
+                        // Jog idiom's `try { tryAwaitRelease() } finally { ... }` guarantees the
+                        // controller's onCueReleased (seek-back + stop + cueHeld clear) runs no
+                        // matter how the hold ends; without it a cancelled hold strands the deck
+                        // PLAYING with cueHeld stuck true.
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            onCueReleased()
+                        }
+                    },
+                )
+            }
+            .drawBehind { drawTransportIcon(TransportIcon.CUE, glyphColor) },
+    )
+}
+
+/**
  * Story 2.20 (AC-3): assembles `JogNudgeButton("−") + Jog + JogNudgeButton("+")` in a centered
  * row (`UiSpacing.S4` gap, matching the unfolded mockup's literal 16px `.jog-row` gap — one size
  * for both view states, consistent with this file's existing precedent of not varying
  * EQ/Tempo/Progress/Jog sizing by fold state).
+ *
+ * Story 5.11 (FR-2.6): gained [modifier] so MixerScreen's control-mode gate can wrap this cluster
+ * in `RowScope.weight(1f)` beside the per-deck `DeckTransportGroup` — the cluster's own
+ * `fillMaxWidth()` still fills whatever width it is granted, so its internal centering is
+ * unchanged in the default full-width case and in the reduced (group-visible) case alike.
  */
 @Composable
-private fun JogCluster(deckLabel: String, onLoad: () -> Unit, onJogNudge: (Float) -> Unit) {
+private fun JogCluster(deckLabel: String, onLoad: () -> Unit, onJogNudge: (Float) -> Unit, modifier: Modifier = Modifier) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(UiSpacing.S4, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {

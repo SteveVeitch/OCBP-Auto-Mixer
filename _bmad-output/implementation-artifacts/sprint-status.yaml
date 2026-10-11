@@ -446,7 +446,16 @@ development_status:
    # toolbar row (unfolded view only). Disabling stops future mix cycles (non-windowed transitions
    # interrupted; windowed ones complete gracefully). Re-enabling re-arms requestMixCycle
    # immediately from the current playing deck with no grace delay and no audible gap.
-  5-10-auto-mix-toggle-button: ready-for-dev
+  5-10-auto-mix-toggle-button: done
+# Sprint Change Proposal 2026-10-10 (sprint-change-proposal-2026-10-10.md): per-deck manual
+   # transport + auto-mix control-mode gating. 5-11 adds a START/STOP toggle (alternating
+   # play/stop glyph) + CUE button (centred dot — review decision 2026-10-10 kept the dot over
+   # the origin `|<`; press-and-hold plays from the cue point = track start,
+   # release returns to cue and pauses) to each deck, left of the jog, controlling DECK 1 and
+   # DECK 2 individually. Gating: the shared transport cluster (Play/Pause/Skip/Stop) and the
+   # 3 mix-window BAR buttons are auto-mix controls shown only when auto-mix is engaged; the
+   # per-deck START/STOP + CUE show only when disengaged. Added FR-2.6. Approved 2026-10-10.
+   5-11-per-deck-start-stop-cue-and-auto-mix-gating: done
 
 
 action_items:

@@ -59,9 +59,11 @@ Behavioral. Visual specs live in `DESIGN.md.components`.
 | crossfader | Mixer | Visible by default unfolded (FR-2.4). Folded: hidden when idle, swipe-up from bottom recalls it, generous auto-hide after. Never wears an automation glow — automation drives per-deck gain, not the crossfader (AD-21). Drag or tap-to-set (2026-09-01) — same dual-gesture support as eq-fader. |
 | progress-line | Mixer + AA | Per-deck, ABOVE the jog ({components.progress-line}); fills left→right, line end = track end (FR-2.2). |
 | sync-indicator | Mixer | Serato-style per-deck lock showing current BPM ({components.sync-indicator}); locked = {colors.accent-active}. |
-| transport-button | Mixer + AA | Play/pause/skip/stop. Skip = advance-now — engine picks next-best (FR-3.6). On AA, stop = pause (resumable); "New set" is deliberately secondary. |
+| transport-button | Mixer + AA | Play/pause/skip/stop. Skip = advance-now — engine picks next-best (FR-3.6). On AA, stop = pause (resumable); "New set" is deliberately secondary. **Auto-mix control:** shown only when auto-mix is engaged (2026-10-10). |
+| start-stop-button | Mixer (manual mode) | Per-deck start/stop; alternating play ▶ / stop ■ glyph; starts/stops its own deck's transport (FR-2.6). Shown only when auto-mix is **disengaged** (2026-10-10). |
+| cue-button | Mixer (manual mode) | Press-and-hold plays from the cue point (track start); release returns to cue and pauses. `\|<` glyph (FR-2.6). Shown only when auto-mix is **disengaged** (2026-10-10). |
 | master-volume | Mixer | **User-only: automation never writes master volume (AD-21).** Never wears the automation glow. Bidirectional true-state between surface and user input only. Drag or tap-to-set (2026-09-01) — same dual-gesture support as eq-fader/crossfader. |
-| mix-window-button | Mixer | 16-bar default ({components.mix-window-button}); buttons live-adjust upcoming transitions (FR-3.5). |
+| mix-window-button | Mixer | 16-bar default ({components.mix-window-button}); buttons live-adjust upcoming transitions (FR-3.5). **Auto-mix control:** 16/32/64 BAR buttons shown only when auto-mix is engaged (2026-10-10). |
 | library-row + filter-chip | Library browser | Filter by Genre/Artist/Album/Year; the include-all chip clears filters. Rows ≥48dp, tap to load to the selected deck. |
 | automation-glow | Mixer | Subtle {colors.accent-active} halo on exactly the controls automation currently drives — bidirectional true-state per AD-3. Never decoration. |
 
@@ -82,6 +84,7 @@ Behavioral. Visual specs live in `DESIGN.md.components`.
 | Paused = stop | Mixer + AA | Stop is pause — always resumable. |
 | Held at boundary | Mixer + AA | Deck warmed and paused until the next bar of the playing pattern; shows Play to resume (AD-20). |
 | Mid-transition skip | Mixer + AA | Aborts the current envelope; picker re-picks at the next bar boundary (AD-17). |
+| Auto-mix control-mode gating | Mixer | Auto-mix engaged: shared transport cluster + mix-window BAR buttons shown, per-deck START/STOP + CUE hidden. Disengaged: the reverse (2026-10-10, FR-2.6). |
 | New set | AA (secondary) | Clears to a fresh set; primary path remains resume. |
 
 ## Interaction Primitives
@@ -89,6 +92,7 @@ Behavioral. Visual specs live in `DESIGN.md.components`.
 - Tap to act.
 - Swipe-up from the bottom of the folded mixer recalls the crossfader.
 - Jog: tap (small nudge) or tap-and-hold (repeated correction) — phase-only, never BPM.
+- Press-and-hold CUE (2026-10-10): plays from the cue point (track start); release returns to cue and pauses — manual mode only (FR-2.6).
 - 3s automation resume: after the last user adjustment to a control, automation re-engages and ramps from the user's current setting (AD-4). Never an instant jump.
 - Tap-to-set (2026-09-01): Master Volume, EQ, and the crossfader also support tapping directly to a position, in addition to dragging — tempo is unchanged (still drag/bump-only; still banned below).
 - Banned: nothing that fights automation (no gesture steals a control without the 3s hand-back); no drag-to-jump tempo gesture — tempo changes via slider and speed-bump only, always reflected.
