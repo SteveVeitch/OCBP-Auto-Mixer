@@ -867,4 +867,55 @@ class MixCycleEngineTest {
         assertEquals(MatchType.OVERRIDE, plan.matchType)
         assertTrue(plan.candidatePool.isEmpty(), "force-track path bypasses the picker — no candidate pool is recorded")
     }
+
+    @Test
+    fun `manualOverrideOutcome records an OVERRIDE plan, marks both tracks played, and returns Committed for the loaded deck`() {
+        // load-stopped (spec: track-tap-loads-stopped, 2026-10-15): the manual twin of the
+        // force-track override block. The deck is ALREADY loaded by the controller, so this only
+        // records the decision (never clears/loads/primes).
+        val fx = Fixture()
+        val loadedId = fx.insertTrack("file:///manual.wav", title = "Manual")
+        fx.analyze(loadedId, bpm = 128f, key = "8A")
+        val playingId = fx.insertTrack("file:///p.wav")
+
+        val outcome = assertNotNull(
+            fx.engine.manualOverrideOutcome(
+                sessionId = "s1",
+                deckId = DeckId.DECK_2,
+                trackId = loadedId,
+                playingTrackId = playingId,
+                playingBpm = 128f,
+            ),
+        )
+
+        assertEquals(DeckId.DECK_2, outcome.deckId)
+        assertEquals(loadedId, outcome.plan.chosenTrackId)
+        assertEquals(MatchType.OVERRIDE, outcome.plan.matchType)
+        assertTrue(outcome.plan.candidatePool.isEmpty(), "manual override bypasses the picker — no candidate pool")
+
+        val latest = fx.mixPlanRepository.getLatestPlan("s1")!!
+        assertEquals(loadedId, latest.chosenTrackId)
+        assertEquals(MatchType.OVERRIDE, latest.matchType)
+
+        // AD-6/AD-7: both the manual pick and the outgoing playing track are marked played so the
+        // next cycle cannot immediately re-pick either.
+        assertTrue(fx.noRepeatPoolRepository.isExcluded(loadedId, "s1"), "the manual pick must enter the no-repeat pool")
+        assertTrue(fx.noRepeatPoolRepository.isExcluded(playingId, "s1"), "the outgoing track must enter the no-repeat pool")
+    }
+
+    @Test
+    fun `manualOverrideOutcome returns null when the track cannot be resolved`() {
+        // The controller falls back to starting the loaded deck immediately when this returns null
+        // (the user's selection is never silently dropped).
+        val fx = Fixture()
+        assertNull(
+            fx.engine.manualOverrideOutcome(
+                sessionId = "s1",
+                deckId = DeckId.DECK_2,
+                trackId = 999_999L, // no library row
+                playingTrackId = null,
+                playingBpm = null,
+            ),
+        )
+    }
 }

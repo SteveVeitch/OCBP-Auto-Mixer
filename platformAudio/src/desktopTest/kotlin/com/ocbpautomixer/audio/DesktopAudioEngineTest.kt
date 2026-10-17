@@ -154,6 +154,27 @@ class DesktopAudioEngineTest {
         assertEquals(0L, engine.underrunCount(), "all-paused is deliberate silence, never starvation")
     }
 
+    @Test
+    fun `spec track-tap-loads-stopped - a loaded source-engaged paused deck with an empty ring counts no underrun and never advances its position`() {
+        // load-stopped (spec: track-tap-loads-stopped, 2026-10-15): onTrackTap sets the deck's
+        // pause state BEFORE engaging the decoded source and before any frames are pushed
+        // (pause-before-engage, the production ordering — review patch 2026-10-15 mirrors it here).
+        // The render writer gates only on (usingDecodedTrackSource, decodedSourcePaused) and has no
+        // transport knowledge, so the mandatory pause is what stops an EMPTY ring from counting an
+        // underrun every chunk (the documented held-candidate bug, sprint-change-proposal-2026-09-09.md).
+        val engine = DesktopAudioEngine()
+        engine.setDecodedSourcePaused(DeckId.DECK_1, true)
+        engine.useDecodedTrackSource(DeckId.DECK_1) // engaged, paused, ring EMPTY — no frames pushed
+
+        repeat(20) {
+            val out = FloatArray(8)
+            assertEquals(false, engine.mixDeckChunk(out, 4), "a loaded-paused deck with no data must report no data")
+            assertEquals(listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f), out.toList())
+        }
+        assertEquals(0L, engine.underrunCount(), "a paused, empty-ring deck must never count a starving underrun")
+        assertEquals(0L, engine.audiblePositionFrames(DeckId.DECK_1), "a paused deck must never advance its audible position")
+    }
+
     // --- Story 2.13 (Prep D, AD-20): true render-side audible position ---
 
     @Test

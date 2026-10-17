@@ -134,9 +134,6 @@ class MainActivity : ComponentActivity() {
                     analysisRepository = analysisRepository,
                     libraryRepository = repository,
                     libraryConfigStore = configStore,
-                    // Story 3.5 Task 6, review patch 2026-08-27: the production default is `false`
-                    // (test-injection seam); the composition root opts the real app in explicitly.
-                    autoDjBootstrapEnabled = true,
                     autoDjPickGraceMs = 30_000L,
                     mixCycleEngine = mixCycleEngine,
                     sessionStore = sessionStore,

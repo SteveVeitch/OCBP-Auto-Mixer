@@ -33,6 +33,22 @@ class MixerReducerTest {
     }
 
     @Test
+    fun `DeckTrackLoaded projects STOPPED, overriding a prior PLAYING deck (load-stopped spec 2026-10-15)`() {
+        // load-stopped (spec: track-tap-loads-stopped, 2026-10-15): a load is a hard STOPPED
+        // projection so a replaced deck never lies PLAYING for up to the 200 ms transport-mirror
+        // tick. Identity (trackId/title) is retained alongside the STOPPED state.
+        var state = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, 1L, "First"))
+        state = MixerReducer.reduce(state, Command.DeckPlaying(DeckId.DECK_1))
+        assertEquals(DeckTransportState.PLAYING, state.decks.getValue(DeckId.DECK_1).transportState)
+
+        val reloaded = MixerReducer.reduce(state, Command.DeckTrackLoaded(DeckId.DECK_1, 2L, "Second"))
+        val deck = reloaded.decks.getValue(DeckId.DECK_1)
+        assertEquals(DeckTransportState.STOPPED, deck.transportState, "a fresh load must project STOPPED, never a stale PLAYING")
+        assertEquals(2L, deck.nowPlayingTrackId)
+        assertEquals("Second", deck.nowPlayingTitle)
+    }
+
+    @Test
     fun `DeckPlaying and DeckPaused only touch transportState`() {
         val loaded = MixerReducer.reduce(MixerState(), Command.DeckTrackLoaded(DeckId.DECK_1, 1L, "T"))
         val playing = MixerReducer.reduce(loaded, Command.DeckPlaying(DeckId.DECK_1))

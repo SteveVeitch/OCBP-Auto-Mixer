@@ -154,33 +154,21 @@ class MixerController(
      * include-all filter, never a crash.
      */
     private val libraryConfigStore: LibraryConfigStore? = null,
-    /**
-     * Story 3.5 Task 6, review patch 2026-08-27: gates the "first track onto an otherwise-idle
-     * mixer engages auto-DJ and bootstraps the first mix cycle" behavior. A test-injection seam
-     * with an EXPLICIT production opt-in: tests that need precise manual control over exactly
-     * when the first `requestMixCycle` fires (arming/skip/force-track/loop-continuation tests
-     * predating this story, which drive `onTrackTap` then `requestMixCycle` as two separate,
-     * deliberately sequenced steps) leave the `false` default so their own explicit call is the
-     * only one that runs; the composition roots pass `true` explicitly. Default flipped from
-     * `true` (review): a footgun default would silently bootstrap a mix the moment any future
-     * constructor site (a test, a restored-session carrier, an embedder) constructs a controller
-     * without thinking about engagement.
-     */
-    private val autoDjBootstrapEnabled: Boolean = false,
     // Story 2.7: test-injection seam ONLY — do not expose as a user-facing setting (see KDoc on
     // `onEqChanged`). Default is the real AD-4/AC-3 "3 seconds" requirement.
     private val automationResumeDelayMs: Long = 3_000L,
     /**
      * Auto-DJ "grace" before a fresh set's first pick (this session's fix, user decision "only
-     * after manual action"): after a HUMAN track selection ([onTrackTap]) engages a hands-free
-     * set, the bootstrap waits this long before its first auto pick — leaving the user room to
-     * set the playing deck's tempo / confirm the first track without the cycle committing a
-     * second track out from under them immediately. Applies ONLY to the bootstrap seam
-     * ([maybeEngageAutoDj]): loop continuation between auto-picks ([maybeContinueAutoDjLoop]) and
-     * the session-restore re-arm ([maybeReArmRestoredSet]) keep the historical immediate cadence
-     * (FR-4.1: no dead air), and skip/force-track stay instant (a manual override asking for an
-     * immediate result). Deliberately wall-clock (this is a human pause, not musical scheduling —
-     * AD-20 owns musical timing and never sees this value). Test-injection seam: 0 = off.
+     * after manual action"): after a HUMAN track selection ([onTrackTap]) engine-starts a
+     * hands-free set (AUTO MIX engaged, nothing playing), the handler waits this long before its
+     * first auto pick — leaving the user room to set the playing deck's tempo / confirm the first
+     * track without the cycle committing a second track out from under them immediately. Applies
+     * ONLY to that engaged engine-start path ([handleManualLoadWhileEngaged]): loop continuation
+     * between auto-picks ([maybeContinueAutoDjLoop]) and the session-restore re-arm
+     * ([maybeReArmRestoredSet]) keep the historical immediate cadence (FR-4.1: no dead air), and
+     * skip/force-track stay instant (a manual override asking for an immediate result).
+     * Deliberately wall-clock (this is a human pause, not musical scheduling — AD-20 owns musical
+     * timing and never sees this value). Test-injection seam: 0 = off.
      */
     private val autoDjPickGraceMs: Long = 0L,
     // Story 3.3: the one-shot mix-cycle engine (pick → gate → commit → fall-through). Nullable
@@ -271,8 +259,8 @@ class MixerController(
      * Wall-clock nanosecond timestamp of the last MANUAL track selection ([onTrackTap] past its
      * can-load gate) — the anchor for [autoDjPickGraceMs]'s "wait after a human pick" window.
      * Deliberately wall-clock (this is a human pause, not musical scheduling — AD-20 owns musical
-     * timing and never reads this). Only [maybeEngageAutoDj] consults it, and only when the grace
-     * is configured.
+     * timing and never reads this). Only [handleManualLoadWhileEngaged] consults it, and only when
+     * the grace is configured.
      */
     @Volatile
     private var lastManualSelectionNanos = 0L
@@ -717,8 +705,28 @@ class MixerController(
                     store.dispatch(Command.DeckMessage(deckId, loadError))
                     return@launch
                 }
+                // review patch (spec: track-tap-loads-stopped, 2026-10-15): set the restored deck's
+                // pause state BEFORE engaging its decoded source (pause-before-engage, the same
+                // ordering the tap load path uses). The audio callback runs concurrently, so
+                // engaging an EMPTY ring while unpaused would count an underrun for every chunk
+                // between this engage and the play/pause engine calls at the tail of this block
+                // (a restored PAUSED deck in particular must never expose one engaged-and-unpaused
+                // render tick). A restored PLAYING deck un-pauses again at the tail as it starts.
+                audioEnginePort.setDecodedSourcePaused(deckId, savedTransport != DeckTransportState.PLAYING)
                 audioEnginePort.useDecodedTrackSource(deckId)
                 store.dispatch(Command.DeckTrackLoaded(deckId, track.id, track.title, track.artist))
+                // load-stopped (spec: track-tap-loads-stopped, 2026-10-15): DeckTrackLoaded now
+                // projects STOPPED, but this reconcile path is re-linking an ALREADY-live deck
+                // (PLAYING/PAUSED) whose restored transport must land together with its identity —
+                // never a transient STOPPED flash between identity (observed as soon as
+                // nowPlayingTrackId lands) and the play/pause engine calls below. This is a
+                // restoration, not a manual load; Decision B (Story 3.12) requires a restored
+                // PAUSED deck to project PAUSED loaded-but-silent, so the transport command is
+                // dispatched here, ahead of the tempo/publish/engine work.
+                store.dispatch(
+                    if (savedTransport == DeckTransportState.PLAYING) Command.DeckPlaying(deckId)
+                    else Command.DeckPaused(deckId),
+                )
                 // User requirement 2026-10-11: a restored LIVE deck (PLAYING/PAUSED) re-linked
                 // behind its track is evidence of a real prior set — so a later user stop/EOS on
                 // the restored set disengages like any normal set end, never mistaken for the
@@ -817,32 +825,63 @@ class MixerController(
      * default-valued parameter — deliberately placed AFTER [source] (not between [title] and
      * [source]) so every existing 4-positional-arg call site in this codebase's test suite keeps
      * compiling unchanged.
+     *
+     * load-stopped (spec: track-tap-loads-stopped, 2026-10-15): a new-track tap only LOADS — it
+     * never calls `deck.play()` and never dispatches `DeckPlaying`. The deck projects STOPPED with
+     * its now-playing identity intact (title/BPM shown, Play icon). Engagement no longer happens
+     * from a tap at all; ownership of the start now belongs to AUTO MIX when it is engaged and to
+     * the user otherwise:
+     *  - AUTO MIX disengaged — nothing auto-starts; the user starts via [onStartStop], or by
+     *    re-tapping the same track ([onPlayPause] toggle, unchanged).
+     *  - AUTO MIX engaged — [handleManualLoadWhileEngaged] (armed from the analysis child below,
+     *    once the tapped track's analysis has landed) arms the load as the next blended track when
+     *    the other deck is PLAYING, engine-starts it when nothing plays, and does nothing when the
+     *    other deck is PAUSED (the user is tending the set).
+     * The decoded source is engaged PAUSED (pause-before-engage, sprint-change 2026-09-09) so the
+     * render writer skips the empty ring during the hold — no underrun.
      */
     fun onTrackTap(deckId: DeckId, trackId: Long, title: String, source: AudioSource, artist: String? = null) {
-        val deck = decks[deckId] ?: return
         val current = store.state.value.decks[deckId]
         if (current?.nowPlayingTrackId == trackId) {
             onPlayPause(deckId)
             return
         }
+        // Tap semantics: load stopped — the engaged ownership decision ([handleManualLoadWhileEngaged])
+        // or the user's own START owns playback (spec: track-tap-loads-stopped, 2026-10-15).
+        loadTrack(deckId, trackId, title, source, artist, startWhenLoaded = false)
+    }
+
+    /**
+     * load-stopped (spec: track-tap-loads-stopped, 2026-10-15): the shared manual-load core behind
+     * [onTrackTap] and [onForceTrack]'s no-playing fallback. Loads [trackId], engages its decoded
+     * source PAUSED (pause-before-engage, sprint-change 2026-09-09) and dispatches `DeckTrackLoaded`
+     * (the reducer projects STOPPED) — a plain tap never calls `deck.play()`. When AUTO MIX is
+     * engaged, the manual-load ownership decision runs in the analysis child once the tapped track's
+     * analysis lands ([handleManualLoadWhileEngaged]); when it is disengaged nothing auto-starts.
+     *
+     * [startWhenLoaded] is the force-track no-playing fallback's "play now" (FR-3.6): the deck is
+     * started ([startHeldDeck] — unpause + play + `DeckPlaying`) right after its identity lands,
+     * before the analysis lane, exactly as the pre-spec manual load did. A plain tap always passes
+     * false.
+     */
+    private fun loadTrack(
+        deckId: DeckId,
+        trackId: Long,
+        title: String,
+        source: AudioSource,
+        artist: String?,
+        startWhenLoaded: Boolean,
+    ) {
+        val deck = decks[deckId] ?: return
         if (!deck.canLoad(source)) {
             store.dispatch(Command.DeckMessage(deckId, Command.CANNOT_PLAY_MESSAGE))
             return
         }
         // Auto-DJ grace (this session's fix): a genuine manual track pick past the can-load gate
         // anchors the grace-before-first-auto-pick window — the user just told the mixer what to
-        // play and may still be setting the tempo; the bootstrap's first pick waits a beat.
+        // play and may still be setting the tempo; the engaged engine-start path waits a beat
+        // before its first auto pick (spec: track-tap-loads-stopped, 2026-10-15).
         lastManualSelectionNanos = System.nanoTime()
-        // Story 3.5 Task 6 (FR-4.1): snapshot BEFORE any dispatch below whether the mixer was
-        // otherwise fully idle — every deck not-playing and auto-DJ not already engaged. Taken up
-        // front (not after the load completes) so nothing this function itself dispatches can
-        // taint the "was this the set's first track?" read. A tap that fails to load (canLoad
-        // gate above, or a load error below) never reaches the engage-and-kick-off block.
-        // review, code review 2026-08-27: gate on `== STOPPED`, not `!= PLAYING` — a PAUSED deck
-        // means a set the user is tending, not an idle mixer; bootstrapping a second set onto a
-        // paused one would fight the user's paused state.
-        val wasIdleMixer = !store.state.value.autoDjEngaged &&
-            decks.keys.all { id -> store.state.value.decks[id]?.transportState == DeckTransportState.STOPPED }
         store.dispatch(Command.DeckMessage(deckId, ""))
         // review, code review 2026-08-16: also cancel any pending EQ resume timers for this deck
         // before loading a new track - otherwise a timer started by a touch on the PREVIOUS
@@ -876,36 +915,41 @@ class MixerController(
             // review, code review 2026-09-15 (Story 2.27): cooperative checkpoint AFTER the
             // blocking deck.load() — a reset/stop/track-switch that cancelled this job while the
             // decode-ahead thread was still opening the track cannot be observed until here, and
-            // without a checkpoint the tail (useDecodedTrackSource → DeckTrackLoaded → DeckPlaying →
+            // without a checkpoint the tail (useDecodedTrackSource → DeckTrackLoaded →
             // deck.play) would land on a deck a reset just emptied and resurrect it as PLAYING
             // against a dead decoder. Same pattern as the mix-cycle checkpoints below.
             coroutineContext.ensureActive()
+            // load-stopped (spec: track-tap-loads-stopped, 2026-10-15): a manual tap only LOADS.
+            // Engage the decoded source PAUSED (pause-before-engage, sprint-change 2026-09-09) so
+            // the render writer skips it and the empty ring never counts an underrun during the
+            // hold — the writer gates only on (usingDecodedTrackSource, decodedSourcePaused) and
+            // has no transport knowledge, so an engaged source with an empty ring and paused=false
+            // would underrun every chunk. Every start path (onPlayPause, the arm release
+            // [startHeldDeck], the engaged engine-start) pairs its own unpause with deck.play().
+            audioEnginePort.setDecodedSourcePaused(deckId, true)
             audioEnginePort.useDecodedTrackSource(deckId)
             store.dispatch(Command.DeckTrackLoaded(deckId, trackId, title, artist))
-            store.dispatch(Command.DeckPlaying(deckId))
-            // User requirement 2026-10-11: a track that actually loaded is a started set — this
-            // engagement is no longer the pristine AC-3 both-stopped wait, so a later all-stopped
-            // state is a real stop/EOS and may disengage. Set unconditionally (harmless while
-            // disengaged — the disengage guard is itself gated on autoDjEngaged).
-            autoDjSetHasStarted = true
             // Story 3.2: the new track's identity is now live - publish immediately so a
             // previously-committed schedule for this deck is revoked while analysis is still
-            // pending (AD-8), or committed at once if the track is already analyzed.
-            // Review patch 4.4-2026-09-01: publish BEFORE deck.play() so the freshly-published
-            // identity tempo (Task 7.1) reaches the render snapshot ahead of the first decoded
-            // frames — playing first could stretch one callback-buffer at the stale ratio.
+            // pending (AD-8), or committed at once if the track is already analyzed. Published
+            // before any start path can unpause the deck, so the fresh identity tempo reaches the
+            // render snapshot ahead of the first decoded frames.
             publishScheduleIfDue(deckId)
-            audioEnginePort.setDecodedSourcePaused(deckId, false)
-            deck.play()
 
-            // review, code review 2026-08-27 (patch): the bootstrap engage + first mix cycle moved OUT of
-            // this post-load block and INTO the analysis child below ([maybeEngageAutoDj] from the
-            // Instant/Detected arms). Firing it here would call requestMixCycle BEFORE the
-            // analysis lane resolved the tapped track, so the first cycle's arm could never see a
-            // committed grid and would degrade to immediate play on every tagged load. The
-            // [wasIdleMixer] snapshot is still taken up front (above) and passed down — the child
-            // re-evaluates it against live state, so a near-simultaneous second tap can't
-            // double-fire and an analysis that fails still keeps the set alive (AD-7 survival).
+            // review patch (spec: track-tap-loads-stopped, 2026-10-15): [startWhenLoaded] is the
+            // force-track no-playing fallback's "play now" (FR-3.6) — start the deck immediately
+            // after its identity lands, before the analysis lane, exactly as the pre-spec manual
+            // load did. A plain tap always passes false: STOPPED, with the engaged ownership
+            // decision below (or the user's own START) owning playback.
+            if (startWhenLoaded) {
+                startHeldDeck(deckId)
+            }
+
+            // load-stopped (spec: track-tap-loads-stopped, 2026-10-15): the manual-load ownership
+            // decision runs in the analysis child below ([handleManualLoadWhileEngaged] from the
+            // Instant/Detected arms). Firing it here would engage/arm BEFORE the analysis lane
+            // resolved the tapped track, so the arm could never see a committed grid and would
+            // degrade to immediate play on every tagged load.
 
             // review, code review 2026-08-15: launched as a structured CHILD of this load
             // coroutine (via the block's own CoroutineScope receiver, not a sibling
@@ -927,10 +971,13 @@ class MixerController(
                         // Story 3.2: the grid just landed - commit this deck's schedule (AD-8's
                         // "commit requires analysis" now satisfied).
                         publishScheduleIfDue(deckId)
-                        // Story 3.5 Task 6 + review patch 2026-08-27: the grid resolved via the
-                        // sidecar/tag fast path - the earliest point the FIRST mix cycle can
-                        // actually be planned, so engage auto-DJ and seed the loop here.
-                        maybeEngageAutoDj(deckId, wasIdleMixer)
+                        // load-stopped (spec: track-tap-loads-stopped, 2026-10-15): the earliest
+                        // point the manual load's ownership decision can run is once the tapped
+                        // track's analysis has landed — the arm needs a committed grid. AUTO MIX
+                        // engaged decides whether this is an arm-as-next blended track, an
+                        // engine-start, or nothing (other deck PAUSED); disengaged means the tap
+                        // never engages anything.
+                        handleManualLoadWhileEngaged(deckId)
                     }
 
                     is TrackAnalysisResolver.Resolution.NeedsDetection -> {
@@ -956,11 +1003,12 @@ class MixerController(
                                 succeeded = detected !is TrackAnalysisResolver.Resolution.Failed,
                             ),
                         )
-                        // Story 3.5 Task 6 + review patch 2026-08-27: detection completed (success
-                        // or failure). On success the grid is committed so the first cycle can
-                        // plan; on failure it degrades into the survival path (AD-7) — either way
-                        // the set the user just started is under way, so engage and seed the loop.
-                        maybeEngageAutoDj(deckId, wasIdleMixer)
+                        // load-stopped (spec: track-tap-loads-stopped, 2026-10-15): detection
+                        // completed (success or failure). On success the grid is committed so an
+                        // arm-as-next can plan; on failure the engine-start path still holds (AD-7
+                        // survival). Either way the manual load's ownership decision is evaluated
+                        // once — exactly as the Instant arm above.
+                        handleManualLoadWhileEngaged(deckId)
                     }
 
                     // Unreachable from resolve() — it only ever returns Instant or NeedsDetection;
@@ -1180,6 +1228,18 @@ class MixerController(
      */
     private fun disengageAutoDjIfBothStopped() {
         if (!store.state.value.autoDjEngaged) return
+        // review patch (spec: track-tap-loads-stopped, 2026-10-15): a manual track tap loads the
+        // deck STOPPED (Command.DeckTrackLoaded now projects STOPPED) BEFORE its ownership decision
+        // runs — that decision is armed from the load's analysis child, which observes the tap's
+        // AUTO MIX engagement at that later moment ([handleManualLoadWhileEngaged]). During the
+        // load+analysis window both decks can therefore transiently read non-live, and this ~200 ms
+        // sweep (autoDjSetHasStarted was true from the deck that was live a moment ago) would
+        // disengage AUTO MIX — after which the ownership decision returns at its first line and
+        // the user's tap is silently dropped (a deck loaded but never started, loop dead). The
+        // spec's always-rule is that a tap while engaged must never disengage: suppress the sweep
+        // for the whole window. The analysis child is structured under this load job, so the job
+        // stays active until analysis resolves — the guard covers exactly the load→decision span.
+        if (loadJobs.values.any { it.isActive }) return
         if (anyDeckLiveNow()) {
             autoDjSetHasStarted = true
             return
@@ -1359,7 +1419,7 @@ class MixerController(
         }
         store.dispatch(Command.AutoDjEngagedChanged(true))
         // A fresh engagement must not inherit a stale failure streak from a pre-disengagement run
-        // (same reset as maybeEngageAutoDj) — the retry budget counts only within one engagement.
+        // (same reset as handleManualLoadWhileEngaged) — the retry budget counts only within one engagement.
         mixCycleFailedAttempts = 0
         // Decision 2026-10-10: a fresh engagement must not inherit a stale "waiting for a free
         // deck" pulse either — the flagged wait belongs to THIS enable only.
@@ -1377,7 +1437,7 @@ class MixerController(
             // Decision 2026-10-10: the freed deck is re-armable while STOPPED OR PAUSED —
             // a loaded-but-PAUSED candidate is committed over, exactly as onTrackTap replaces a
             // paused deck (the engine's gate was widened to match). The in-flight-load guard mirrors
-            // maybeEngageAutoDj so an in-flight manual load is never stolen by the commit.
+            // handleManualLoadWhileEngaged so an in-flight manual load is never stolen by the commit.
             val canReArm = (freedTransport == DeckTransportState.STOPPED ||
                 freedTransport == DeckTransportState.PAUSED) &&
                 loadJobs[freedDeckId]?.isActive != true
@@ -1449,7 +1509,17 @@ class MixerController(
             val libraryRepository = libraryRepository ?: return
             val track = libraryRepository.getById(forceTrackId) ?: return
             val source = audioSourceFor(track.uri)
-            onTrackTap(deckId, track.id, track.title, source, track.artist)
+            // review patch (spec: track-tap-loads-stopped, 2026-10-15): preserve FR-3.6 "force
+            // plays now". A plain tap loads stopped, so route the no-playing fallback by
+            // engagement: when AUTO MIX is engaged the ownership path decides exactly as a tap
+            // does (nothing playing -> the engine starts the forced track now, preserving
+            // "force plays now"); when it is disengaged nothing auto-starts, so load-and-play
+            // immediately.
+            if (store.state.value.autoDjEngaged) {
+                onTrackTap(deckId, track.id, track.title, source, track.artist)
+            } else {
+                loadTrack(deckId, track.id, track.title, source, track.artist, startWhenLoaded = true)
+            }
         }
     }
 
@@ -2609,45 +2679,124 @@ class MixerController(
     }
 
     /**
-     * Story 3.5 Task 6 + review patch 2026-08-27 (decision 1): engages auto-DJ and bootstraps the
-     * first mix cycle once a track's analysis has actually resolved. [wasIdleMixer] is the
-     * pre-tap snapshot from [onTrackTap]; the live re-checks guard the race where a
-     * near-simultaneous second tap put another deck into an in-flight load, or the user engaged
-     * auto-DJ themselves mid-load — the snapshot alone could double-fire.
+     * load-stopped (spec: track-tap-loads-stopped, 2026-10-15): owns what a MANUAL track load does
+     * once its analysis has resolved, when AUTO MIX is engaged. A tap never engages AUTO MIX any
+     * more — engagement is the user's toggle alone ([onToggleAutoDj], Story 5.10) — so a
+     * disengaged mixer does nothing here and the load stays STOPPED until the user starts it.
      *
-     * Story 5.10 review (decision 2026-10-10, AC-3 second Given): when auto-DJ is ALREADY engaged
-     * (the user toggled AUTO MIX on with both decks stopped, then manually loaded the first
-     * track), this same hook bootstraps the loop too — a set started by "engage + manual load"
-     * must not sit idle and fall to dead air at the first track's end. [wasIdleMixer] is not
-     * consulted in that case (it is definitionally `false` once engaged): "otherwise idle" is
-     * re-derived from the other deck being STOPPED with no in-flight load. The fresh-engage
-     * (disengaged) path keeps its original `wasIdleMixer` requirement untouched.
+     * When engaged, the other deck's projected transport decides ownership:
+     *  - PLAYING — the tapped deck is armed as the next blended track: [armManualSelection] records
+     *    an override [MixPlan], primes the deck HELD, and blends it at the next bar boundary with
+     *    the normal envelope + tempo lock (never an immediate cut). Launched in a fresh coroutine
+     *    (it suspends through the arm's boundary await) and tracked as [mixCycleJob] so a later
+     *    user action's [interruptArmedTransition] supersedes it; auto-DJ is re-checked inside the
+     *    launch to close the race where the user toggled it off while the analysis lane ran.
+     *  - PAUSED — the user is tending the set; load stopped only (no arm, no start, no loop seed).
+     *  - HELD — the other deck is mid-release (the async teardown of this tap's own interrupt);
+     *    wait bounded for it to settle, then re-run the classification once (review patch,
+     *    2026-10-15).
+     *  - anything else (nothing playing: toggle-on-then-load first track, or a tap on the
+     *    currently-playing deck) — the engine starts the tapped track (unpause + play + DeckPlaying,
+     *    [autoDjSetHasStarted] re-marked) and seeds the loop after [autoDjPickGraceMs] with the same
+     *    live re-checks the old bootstrap used ([engineStartManualLoad]).
      */
-    private fun maybeEngageAutoDj(deckId: DeckId, wasIdleMixer: Boolean) {
-        if (!autoDjBootstrapEnabled) return
-        val alreadyEngaged = store.state.value.autoDjEngaged
-        if (!alreadyEngaged && !wasIdleMixer) return
+    private fun handleManualLoadWhileEngaged(deckId: DeckId) {
+        if (!store.state.value.autoDjEngaged) return
         val otherDeckId = deckId.other()
-        if (store.state.value.decks[otherDeckId]?.transportState != DeckTransportState.STOPPED) return
+        // review patch (spec: track-tap-loads-stopped, 2026-10-15): one ownership decision per
+        // gesture — if the OTHER deck has an in-flight manual load (its own load+analysis window
+        // is still running), let THAT deck's analysis child make its own decision instead of
+        // stacking a second decision here (rapid double-tap on the two decks). Restores the
+        // in-flight-load guard the old maybeEngageAutoDj carried; the guard is deliberately only
+        // on the other deck (this deck's own load job is the one calling us, so it is active
+        // by construction and must not veto itself).
         if (loadJobs[otherDeckId]?.isActive == true) return
-        if (!alreadyEngaged) {
-            store.dispatch(Command.AutoDjEngagedChanged(true))
-            // Diagnosis fix 2026-09-15: a fresh engagement must not inherit a stale failure streak
-            // from a pre-disengagement run — the retry budget counts only within one engagement.
-            mixCycleFailedAttempts = 0
-            // User requirement 2026-10-11: a fresh engagement starts with a clean "set has not
-            // started" slate. The tapped deck is already live here, so the slate immediately
-            // re-marks started (a set IS running); the reset exists so that if the subsequent
-            // commit is refused/failed, the pristine both-stopped wait semantics still hold.
-            autoDjSetHasStarted = anyDeckLiveNow()
+        val otherTransport = store.state.value.decks[otherDeckId]?.transportState
+        if (otherTransport == DeckTransportState.PLAYING) {
+            // Supersede any arm that landed for this freed deck while the analysis lane ran (the
+            // tap's own interrupt happened before the load) so the user's manual pick wins.
+            interruptArmedTransition()
+            val job = scope.launch {
+                if (!store.state.value.autoDjEngaged) return@launch
+                armManualSelection(playingDeckId = otherDeckId, loadedDeckId = deckId)
+            }
+            mixCycleJob = job
+            job.invokeOnCompletion { if (mixCycleJob === job) mixCycleJob = null }
+            return
         }
+        if (otherTransport == DeckTransportState.HELD) {
+            // review patch (spec: track-tap-loads-stopped, 2026-10-15): the other deck reads HELD —
+            // the async release of this tap's own `interruptArmedTransition` (Story 3.12 releases a
+            // held candidate via a launched `completeStopDeckCore`, whose STOPPED projection has not
+            // landed yet). Treating this stale projection as "nothing playing" would engine-start
+            // the tapped deck NOW — a hard cut that lands a moment before the release would have
+            // let it be armed as a proper blended next track. Wait bounded for the other deck to
+            // leave HELD, then re-run the classification once (PLAYING → arm, PAUSED → leave,
+            // STOPPED → engine-start); if it stays HELD past the budget, fall through to the
+            // engine-start (the spec's accepted degrade — the user's selection is never dropped).
+            // Tracked as [mixCycleJob] so a superseding user action's [interruptArmedTransition]
+            // cancels this wait exactly like an armed transition.
+            val job = scope.launch {
+                var stalledPolls = 0
+                var lastTransport = otherTransport
+                while (isActive) {
+                    if (!store.state.value.autoDjEngaged) return@launch
+                    val now = store.state.value.decks[otherDeckId]?.transportState
+                    if (now != DeckTransportState.HELD) {
+                        // Release landed (or the state settled) — re-classify on the fresh state.
+                        handleManualLoadWhileEngaged(deckId)
+                        return@launch
+                    }
+                    stalledPolls = if (now == lastTransport) stalledPolls + 1 else 0
+                    lastTransport = now
+                    if (stalledPolls >= transitionMaxStalledPolls) {
+                        logObs(
+                            "MIX CYCLE: manual load on deck $deckId — other deck $otherDeckId still HELD after " +
+                                "$transitionMaxStalledPolls polls — engine-starting the tapped track",
+                        )
+                        engineStartManualLoad(deckId, otherDeckId)
+                        return@launch
+                    }
+                    delay(transitionPollIntervalMs)
+                }
+            }
+            mixCycleJob = job
+            job.invokeOnCompletion { if (mixCycleJob === job) mixCycleJob = null }
+            return
+        }
+        if (otherTransport == DeckTransportState.PAUSED) {
+            // review patch (spec: track-tap-loads-stopped, 2026-10-15): the user is tending the set
+            // (the sibling deck is PAUSED) and just tapped this deck loaded-stopped. The spec's
+            // always-rule is that a tap while engaged must never disengage — but with the sibling
+            // PAUSED, BOTH decks are now non-live, and the transport-sync sweep would disengage
+            // (autoDjSetHasStarted was marked while the tapped deck was still PLAYING a moment ago,
+            // before this load's DeckTrackLoaded projected it STOPPED). Re-anchor the engagement to
+            // AC-3's documented "engaged + loaded-stopped + nothing playing stays engaged" wait so
+            // the sweep leaves it alone (matrix rows 49/50) — the user resumes the set by starting a
+            // deck (or unpausing the sibling), which re-marks it live on the next tick.
+            autoDjSetHasStarted = false
+            return
+        }
+        // Nothing playing — engine-start the loaded track and seed the loop after the pick grace.
+        engineStartManualLoad(deckId, otherDeckId)
+    }
+
+    /**
+     * load-stopped (spec: track-tap-loads-stopped, 2026-10-15): engine-starts the manually-loaded
+     * deck when nothing is playing (AUTO MIX engaged) and seeds the loop — unpause + play +
+     * `DeckPlaying` ([startHeldDeck]), re-mark the set as started, then request the first auto pick
+     * after [autoDjPickGraceMs]. Extracted from [handleManualLoadWhileEngaged] so the HELD
+     * bounded-wait overflow path shares the identical tail.
+     */
+    private fun engineStartManualLoad(deckId: DeckId, otherDeckId: DeckId) {
+        startHeldDeck(deckId)
+        autoDjSetHasStarted = true
         val activeFilter = runCatching { libraryConfigStore?.load()?.activeFilter }.getOrNull() ?: LibraryFilter()
-        // This session's fix (user decision "only after manual action"): a fresh set started by a
-        // HUMAN tap waits [autoDjPickGraceMs] before its first auto pick, so the user can set the
-        // playing deck's tempo / confirm the first track without the cycle committing a second
-        // track out from under them. The wait counts from [lastManualSelectionNanos] (the tap); if
-        // the analysis lane took long enough that the grace already elapsed, the first pick stays
-        // immediate, exactly as before. Loop continuation ([maybeContinueAutoDjLoop]) and restore
+        // This session's fix (user decision "only after manual action"): a set started by a HUMAN
+        // tap waits [autoDjPickGraceMs] before its first auto pick, so the user can set the playing
+        // deck's tempo / confirm the first track. The wait counts from [lastManualSelectionNanos]
+        // (the tap); if the analysis lane took long enough that the grace already elapsed, the
+        // first pick stays immediate. Loop continuation ([maybeContinueAutoDjLoop]) and restore
         // re-arm ([maybeReArmRestoredSet]) deliberately skip this — only a fresh human pick is
         // grace-gated (FR-4.1: no dead air between auto-picks).
         val remainingGraceMs = (autoDjPickGraceMs - (System.nanoTime() - lastManualSelectionNanos) / 1_000_000L)
@@ -2680,6 +2829,123 @@ class MixerController(
                 freedDeckId = otherDeckId,
             )
         }
+    }
+
+    /**
+     * load-stopped (spec: track-tap-loads-stopped, 2026-10-15): arms the manually-loaded deck as
+     * the next blended track while [playingDeckId] keeps playing. The deck is already loaded (the
+     * tap engaged its source, engine-paused) and its identity is dispatched — so this does NOT
+     * reload: it primes the deck HELD (fills the decode ring during the hold), records an override
+     * [MixPlan] through the engine ([MixCycleEngine.manualOverrideOutcome], the manual twin of the
+     * force-track path), then hands off to [armCommittedTransition] for the boundary-aligned,
+     * tempo-locked blend (AD-6/FR-3.4).
+     *
+     * The user's selection must never be silently dropped: if the engine is absent, the track/
+     * analysis lookup fails, the tapped track has no resolved BPM to lock to, the reference deck is
+     * no longer playing, or the prime/arm SETUP throws, the deck is engine-started immediately
+     * instead ([engineStartOrLeaveLoadedStopped] — which refuses the hard start, leaving the track
+     * loaded-stopped, when another deck is still playing). [armCommittedTransition]'s own degrade
+     * paths (missing playing grid / no exit runway) already start the held deck immediately, which
+     * the spec allows.
+     */
+    private suspend fun armManualSelection(playingDeckId: DeckId, loadedDeckId: DeckId) {
+        if (!store.state.value.autoDjEngaged) return
+        val engine = mixCycleEngine
+        val loadedTrackId = store.state.value.decks[loadedDeckId]?.nowPlayingTrackId
+        val playingState = store.state.value.decks[playingDeckId]
+        val outcome = if (engine != null && loadedTrackId != null) {
+            runCatching {
+                engine.manualOverrideOutcome(
+                    sessionId = sessionId,
+                    deckId = loadedDeckId,
+                    trackId = loadedTrackId,
+                    playingTrackId = playingState?.nowPlayingTrackId,
+                    playingBpm = playingState?.bpm,
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
+        if (outcome == null) {
+            logObs("MIX CYCLE: manual selection arm failed on deck $loadedDeckId — starting it immediately")
+            engineStartOrLeaveLoadedStopped(loadedDeckId)
+            return
+        }
+        // review patch (spec: track-tap-loads-stopped, 2026-10-15): arming a boundary-aligned blend
+        // REQUIRES the tapped track's analysis — a BPM to lock the incoming deck to. A null
+        // [MixPlan.chosenBpm] means the analysis row has no BPM (detection ran and found nothing, or
+        // the fast-path row is BPM-less); arming here would crossfade with NO tempo lock (the
+        // two tracks drift apart mid-mix). Take the degrade path instead — the same AD-7 survival
+        // the engine-start path serves.
+        if (outcome.plan.chosenBpm == null) {
+            logObs(
+                "MIX CYCLE: manual selection on deck $loadedDeckId has no resolved BPM — " +
+                    "starting it immediately instead of arming an unlocked blend",
+            )
+            engineStartOrLeaveLoadedStopped(loadedDeckId)
+            return
+        }
+        // review patch (spec: track-tap-loads-stopped, 2026-10-15): [playingDeckId] was classified
+        // PLAYING up to ~200 ms earlier (the store transport mirror lags the live deck). Re-validate
+        // immediately before arming — a boundary-aligned blend armed against a deck that is no
+        // longer playing would freeze the pre-roll boundary await on a stopped clock and strand the
+        // tapped deck HELD (the transition's stall escape would eventually fire, but the user's
+        // selection would sit silent for the whole budget first). If the reference is gone, degrade
+        // (never a silent drop).
+        if (store.state.value.decks[playingDeckId]?.transportState != DeckTransportState.PLAYING) {
+            logObs(
+                "MIX CYCLE: manual selection arm on deck $loadedDeckId — reference deck " +
+                    "$playingDeckId is no longer playing — degrading",
+            )
+            engineStartOrLeaveLoadedStopped(loadedDeckId)
+            return
+        }
+        try {
+            // Prime the already-loaded deck (HELD) BEFORE arming: the arm assumes the freed deck is
+            // loaded + primed, and the held ring fills during the boundary await.
+            decks[loadedDeckId]?.prime()
+            armCommittedTransition(outcome, playingDeckId, loadedDeckId)
+        } catch (e: CancellationException) {
+            // A superseding interrupt (mixCycleJob.cancel via [interruptArmedTransition]) — preserve
+            // cancellation semantics; the interruptor owns the deck's fate (its Story 3.12 HELD
+            // release already covers this deck).
+            throw e
+        } catch (e: Throwable) {
+            // Setup-throw guard (spec: track-tap-loads-stopped, 2026-10-15), following the
+            // 2026-09-26 freeze-hardening precedent: [armCommittedTransition] catches everything
+            // INSIDE its own try, so this catch only sees throws from prime() or the arm's pre-try
+            // setup — the tiny unguarded window where lastArmedCommit may already be set with no
+            // job left to drive the deck out of HELD (a primed deck with no wake-up mechanism is
+            // exactly Story 3.12's stranded-HELD bug). Clear the arm markers and start the held
+            // deck immediately — a hard start is the spec's own accepted degrade; a silent drop is
+            // not. Envelope publishes all live inside the arm's internal try, so nothing to revoke.
+            lastArmedCommit = null
+            armedTransitionBoundaryCrossed = false
+            logObs("MIX CYCLE: manual arm setup failed on deck $loadedDeckId — ${e::class.simpleName}: ${e.message} — starting it immediately")
+            engineStartOrLeaveLoadedStopped(loadedDeckId)
+        }
+    }
+
+    /**
+     * review patch (spec: track-tap-loads-stopped, 2026-10-15): the shared degrade for every manual
+     * arm fallback (engine absent, track/analysis lookup failed, no resolved BPM, reference deck no
+     * longer playing, or setup threw). A hard start ([startHeldDeck]) is the spec's accepted
+     * degrade — but ONLY when nothing is playing: hard-starting the tapped deck while another deck
+     * is already PLAYING would leave two decks sounding with no envelope (an un-blended double-play,
+     * precisely the immediate-cut the spec's blend rule exists to prevent). In that case leave the
+     * tapped track loaded-stopped (identity intact, Play icon) and log; the user or the next mix
+     * cycle takes it from there.
+     */
+    private fun engineStartOrLeaveLoadedStopped(loadedDeckId: DeckId) {
+        val anyPlaying = store.state.value.decks.values.any { it.transportState == DeckTransportState.PLAYING }
+        if (anyPlaying) {
+            logObs(
+                "MIX CYCLE: manual arm degraded on deck $loadedDeckId — another deck is still playing; " +
+                    "leaving the tapped track loaded-stopped (no un-blended double-play)",
+            )
+            return
+        }
+        startHeldDeck(loadedDeckId)
     }
 
     /**
@@ -2765,17 +3031,17 @@ class MixerController(
     /**
      * Story 4.1 review decision D2 + Story 3.5 review patch 2026-08-27 (patch 6): after a session
      * restore whose snapshot had auto-DJ engaged, re-arm the loop from the EPOCH-REANCHORED
-     * projection — [maybeEngageAutoDj]'s bootstrap seam is deliberately not used, because a
-     * restore must resume an existing set on its own terms (AD-5), and that seam's `wasIdleMixer`
-     * snapshot would miscount the restored set as an idle-mixer first tap.
+     * projection. A restore must resume an existing set on its own terms (AD-5): this re-arms a
+     * genuinely playing deck directly and never routes through a manual-load ownership decision
+     * (a restore is not a user tap).
      *
      * User requirement 2026-10-11: with NO playing deck (e.g. both decks stopped — AC-3's
      * documented load-a-track-to-start state) the restored AUTO MIX mode stays IN PLACE from the
      * prior session instead of being normalized off: nothing re-arms (there is nothing to re-arm),
      * but the flag is exactly as the user left it and the transport-sync sweep cannot flash it off
      * either (a fresh controller starts with [autoDjSetHasStarted]=false, and [restoreSession]
-     * never re-links stopped decks). A manual load then starts the set through the normal
-     * engaged-bootstrap seam (P-5 / AC-3 second Given).
+     * never re-links stopped decks). A manual load then starts the set through the engaged
+     * engine-start path ([handleManualLoadWhileEngaged]).
      *
      * A playing deck with no genuinely-STOPPED freed deck (Story 3.12: the other deck is, say,
      * HELD→PAUSED) still normalizes the flag off — there is nothing to re-arm onto and a stale

@@ -163,6 +163,13 @@ object MixerReducer {
                 nowPlayingTitle = command.title,
                 // Story 2.20 (AC-1): same write-on-load lifecycle as nowPlayingTitle.
                 nowPlayingArtist = command.artist,
+                // load-stopped (spec: track-tap-loads-stopped, 2026-10-15): a load only LOADS —
+                // the deck is silent until the engine or the user starts it. Projecting STOPPED
+                // here (identity retained) keeps store truth immediate instead of lying PLAYING
+                // for up to the 200 ms transport-mirror tick after a manual load. The auto-DJ arm
+                // path is unaffected: its freed deck is already STOPPED (or HELD live, mirrored
+                // later) in the store, and every start path still dispatches DeckPlaying.
+                transportState = DeckTransportState.STOPPED,
                 statusMessage = "",
                 // Story 2.11 (Prep B): a fresh track starts analysis-less — a previous track's
                 // resolved BPM/grid must never leak onto the newly-loaded one.

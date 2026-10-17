@@ -352,6 +352,65 @@ class MixCycleEngine(
     }
 
     /**
+     * load-stopped (spec: track-tap-loads-stopped, 2026-10-15): the MANUAL-selection twin of the
+     * force-track override block. The deck is already loaded and engine-paused by
+     * `MixerController.onTrackTap` (and primed by the controller next), so this does NOT clear,
+     * load, or prime anything — it only records the decision: an override [MixPlan]
+     * ([MatchType.OVERRIDE], same construction/recording as the in-[runCycle] force-track path),
+     * the chosen + playing tracks marked played in the no-repeat pool with the same guards, and a
+     * pool-state upsert.
+     *
+     * Returns [MixCycleOutcome.Committed] for the caller to arm via
+     * `MixerController.armCommittedTransition`, or null when the track cannot be resolved (the
+     * caller then falls back to starting the loaded track immediately so the user's selection is
+     * never silently dropped).
+     *
+     * @param deckId the already-loaded deck the manual pick landed on (the outcome's deckId / the
+     *   arm's freed deck).
+     */
+    internal fun manualOverrideOutcome(
+        sessionId: String,
+        deckId: DeckId,
+        trackId: Long,
+        playingTrackId: Long?,
+        playingBpm: Float?,
+    ): MixCycleOutcome.Committed? {
+        val track = runCatching { libraryRepository.getById(trackId) }.getOrNull() ?: return null
+        val decisionFrame = audioEnginePort.currentFrame()
+        val commitFrame = audioEnginePort.currentFrame()
+        noRepeatPoolRepository.markPlayed(trackId = trackId, frame = commitFrame, sessionId = sessionId)
+        // AD-7/AD-6: the outgoing (playing) track has had its turn — mark it so the swap cycle
+        // won't re-pick it (same as the picker/force-track paths).
+        if (playingTrackId != null && playingTrackId > 0L) {
+            noRepeatPoolRepository.markPlayed(trackId = playingTrackId, frame = commitFrame, sessionId = sessionId)
+        }
+        val analysis = runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()
+        val plan = MixPlan(
+            sessionId = sessionId,
+            planId = "$sessionId-cycle-$decisionFrame-$trackId",
+            decisionFrame = decisionFrame,
+            playingTrackId = playingTrackId ?: NO_PLAYING_TRACK_SENTINEL,
+            playingBpm = playingBpm,
+            playingKey = null,
+            candidatePool = emptyList(),
+            filterApplied = FilterSnapshot(),
+            noRepeatExcluded = emptyList(),
+            chosenTrackId = trackId,
+            chosenBpm = analysis?.bpm,
+            chosenKey = analysis?.musicalKey,
+            matchType = MatchType.OVERRIDE,
+        )
+        mixPlanRepository.recordPlan(plan)
+        // review patch (spec: track-tap-loads-stopped, 2026-10-15): NO pool-state upsert here. A
+        // mid-set manual override carries no candidate-pool knowledge — the earlier draft wrote
+        // `totalPoolSize = 1L`, which corrupts the persisted pool projection (it would report a
+        // one-track pool) for a decision that never assembled a pool at all. The row already exists
+        // from the preceding auto cycle and is only meaningfully updated by a real pick
+        // ([runCycle]); markPlayed + the recorded override MixPlan are this path's only writes.
+        return MixCycleOutcome.Committed(deckId, track, plan)
+    }
+
+    /**
      * Waits up to [analysisCommitWaitFrames] of MASTER-CLOCK time for [trackId]'s analysis to
      * land, kicking detection through the single resolver lane. Returns the landed result, or
      * null when the bound elapsed without a definitive answer. A CURRENT_VERSION sidecar row

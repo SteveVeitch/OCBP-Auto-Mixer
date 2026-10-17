@@ -1,5 +1,5 @@
 # generated: 2026-08-13
-# last_updated: 2026-10-10
+# last_updated: 2026-10-17
 # project: OCBP Auto Mixer
 # project_key: NOKEY
 # tracking_system: file-system
@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-10-10
+last_updated: 2026-10-17
 #   5-5 D1 (decision): initial 0.90/1.10 widening still clipped the band's slow-BPM edge (lock is
 #   reference/candidate, strict band admits 1/0.9 ~= 1.1112) — RESOLVED to reciprocal bounds
 #   TEMPO_MIN = 1f/1.10f ~= 0.9091 / TEMPO_MAX = 1f/0.90f ~= 1.1112; regression tests rebuilt to pin both
@@ -456,6 +456,15 @@ development_status:
    # 3 mix-window BAR buttons are auto-mix controls shown only when auto-mix is engaged; the
    # per-deck START/STOP + CUE show only when disengaged. Added FR-2.6. Approved 2026-10-10.
    5-11-per-deck-start-stop-cue-and-auto-mix-gating: done
+   # Project-owner change 2026-10-15 (not from epics.md): a new-track tap only LOADS
+   # (transport STOPPED, identity intact, silence) — the start is owned by AUTO MIX when
+   # engaged (arm-as-next-blended when a reference deck plays; engine-start + pick-grace
+   # when nothing plays; nothing when the other deck is PAUSED) and by the user otherwise.
+   # The idle-mixer "tap auto-engages AUTO MIX" bootstrap seam (autoDjBootstrapEnabled) is
+   # removed. DeckTrackLoaded also projects STOPPED; manual picks record an override MixPlan
+   # (AD-6). Delivered + self-reviewed via the quick-dev flow from baseline 5c683fc; all
+   # suites green; 2 findings deferred (deferred-work.md).
+   5-12-track-tap-loads-stopped-auto-mix-owns-start: done
 
 
 action_items:

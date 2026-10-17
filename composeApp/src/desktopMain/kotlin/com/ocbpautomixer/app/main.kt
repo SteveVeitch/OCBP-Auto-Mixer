@@ -159,9 +159,6 @@ fun main() {
                 analysisRepository = analysisRepository,
                 libraryRepository = repository,
                 libraryConfigStore = configStore,
-                // Story 3.5 Task 6, review patch 2026-08-27: the production default is `false`
-                // (test-injection seam); the composition root opts the real app in explicitly.
-                autoDjBootstrapEnabled = true,
                 // This session's fix (user decision "only after manual action"): 30 s of room for
                 // tempo-setting after a manual track pick before the auto-DJ's first pick lands.
                 autoDjPickGraceMs = 30_000L,
