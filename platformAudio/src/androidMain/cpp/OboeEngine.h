@@ -40,6 +40,10 @@ public:
 
     int32_t tryWrite(const float *frames, int32_t count);
     int32_t tryRead(float *out, int32_t count);
+    // Story 5.13: offset variant (desktop DecodeRingBuffer.tryRead parity) - writes frames
+    // starting at [outOffsetFrames], so the jog tape staging can head a read after already-
+    // produced frames without a temporary copy.
+    int32_t tryRead(float *out, int32_t outOffsetFrames, int32_t count);
     void clear();
 
 private:
@@ -154,6 +158,17 @@ public:
     // Kotlin-side control-thread computation) — applied per-deck, BEFORE the mixer sum, combined
     // multiplicatively with that deck's transition envelope gain. Clamped to [0,1].
     void setDeckCrossfaderGain(int32_t deckIndex, float gain);
+
+    // --- Story 5.13 (AD-25): per-deck jog rate-bend (control-thread setter; pushed from
+    // OboeAudioEngine.publish, never per-callback). A committed bend drives the consumer-side
+    // fractional resampler (see applyJogResample below). Same gate-store discipline as the
+    // schedule/envelope/tempo setters; payload stored before the release-store gate. A bend with
+    // durationFrames <= 0 or netShiftFrames == 0 is a no-op (revokes instead). ---
+    void setDeckJogBend(int32_t deckIndex, int64_t startFrame, int64_t durationFrames, int64_t netShiftFrames);
+    // Revokes [deckIndex]'s bend (identity resample rate again) — absent-map-entry revocation
+    // from publish() lands here; a paused/stopped deck can never carry a stale bend. Unlike the
+    // envelope, a jog bend is a RELATIVE rate offset, so pause deliberately revokes it.
+    void clearDeckJogBend(int32_t deckIndex);
 
     // --- Story 2.19: per-deck 3-band EQ coefficients (control-thread setter; pushed from
     // OboeAudioEngine.publish, never called per-callback). The coefficient MATH (sqrt/cos/sin/pow)
@@ -292,6 +307,44 @@ private:
     std::array<std::array<BiquadState, 2>, kMaxDecks> mEqMidState{};
     std::array<std::array<BiquadState, 2>, kMaxDecks> mEqTrebleState{};
 
+    // --- Story 5.13 (AD-25): per-deck jog rate-bend state ---
+    //
+    // COMMITTED bend (control-thread setters, gate-store like the envelope): the payload fields
+    // are stored before the release-store of mJogActive, so an observer that acquire-observes
+    // active==1 sees consistent values. Absent/revoked = identity (rate 1).
+    std::array<std::atomic<int32_t>, kMaxDecks> mJogActive{};
+    std::array<std::atomic<int64_t>, kMaxDecks> mJogStartFrame{};
+    std::array<std::atomic<int64_t>, kMaxDecks> mJogDurationFrames{};
+    std::array<std::atomic<int64_t>, kMaxDecks> mJogNetShiftFrames{};
+    // Seqlock version for the jog-bend payload (review patch, 5.13): the release-gate above only
+    // orders a 0->1 transition, so a RE-ANCHOR (active already 1) gave the render thread no ordering
+    // and it could read a torn (start, duration, netShift) triple. The control thread bumps this
+    // odd-before / even-after; the render side retries a bounded number of times on an odd or
+    // mismatched read (never an unbounded spin - AD-14).
+    std::array<std::atomic<uint32_t>, kMaxDecks> mJogSeq{};
+    static constexpr int kJogSeqRetries = 8;
+    // RENDER-THREAD-ONLY staging (never touched by the control thread; mirrors DesktopAudioEngine's
+    // per-DeckSource jog fields). Fixed-size, no allocation on the audio path (AD-14). mJogReadPos
+    // is the fractional read position (its integer part indexes mJogTape); mJogStartAbsFrame is the
+    // absolute audible frame at mJogTape[0], advanced by compaction so `start + floor(readPos)` is
+    // the true post-stretch tape position (AC-4). mJogEngaged = reading through the resampler.
+    static constexpr int32_t kJogTapeBlockFrames = 256;
+    static constexpr int32_t kJogTapeCapacityFrames = kJogTapeBlockFrames + 4;
+    std::array<std::array<float, kJogTapeCapacityFrames * 2>, kMaxDecks> mJogTape{};
+    std::array<int32_t, kMaxDecks> mJogTapeLen{};
+    std::array<double, kMaxDecks> mJogReadPos{};
+    std::array<int64_t, kMaxDecks> mJogStartAbsFrame{};
+    std::array<bool, kMaxDecks> mJogEngaged{};
+    std::array<bool, kMaxDecks> mJogRingDry{};
+    // The rate law is keyed on OUTPUT frames elapsed since the bend's onset (the memlog's "integrated
+    // against the deck's audible output frames"), so the integral of (rate-1) over the window is
+    // exactly netShiftFrames (AC-1) and the profile starts at unity at every onset/re-anchor (AC-4).
+    // These four mirror DesktopAudioEngine's DeckSource.jogOutPos/jogBendApplied exactly.
+    std::array<int64_t, kMaxDecks> mJogOutPos{};
+    std::array<int64_t, kMaxDecks> mJogAppliedStart{};
+    std::array<int64_t, kMaxDecks> mJogAppliedDuration{};
+    std::array<int64_t, kMaxDecks> mJogAppliedNetShift{};
+
     /** Story 2.19: evaluates the Direct-Form-I difference equation for one sample through one
      *  band's filter, mirroring `BiquadState.process()` in sharedCore's `Biquad.kt` EXACTLY -
      *  keep both in sync if this ever changes. Static + pure; the only mutation is to [state]. */
@@ -310,6 +363,40 @@ private:
      *  linear between, hold endGain past endFrame; degenerate span falls back to endGain). Static +
      *  pure so the callback does pure index math only (AD-14). */
     static float envelopeGainAt(int64_t position, int64_t startFrame, int64_t endFrame, float startGain, float endGain);
+
+    // --- Story 5.13 (AD-25): per-deck jog rate-bend resampler (render-thread-only state below) ---
+
+    /** Story 5.13: half-sine bend rate law - the SYNCHRONIZED C++ port of sharedCore's
+     *  `JogBendMath.rateAt` (keep both in sync). Before/at-or-past the window, or on a degenerate
+     *  span, returns unity. `rate = 1 + A·sin(π·s)` with `A = netShiftFrames·π/(2·durationFrames)`;
+     *  ∫(rate−1) over the window equals netShiftFrames exactly. Static + pure (AD-14). */
+    static float jogRateAt(int64_t frame, int64_t startFrame, int64_t durationFrames, int64_t netShiftFrames);
+
+    /** Story 5.13: reads one block of the deck's pre-EQ "tape" (raw decode ring, then through the
+     *  deck's stretcher when active) into [out] at [outOffsetFrames]. Sets [mJogRingDry] as the
+     *  honest starvation signal (identity: a short ring read; stretch: an empty decode-ahead).
+     *  Mirrors DesktopAudioEngine.routeThroughStretcher's role as the jog tape source. */
+    int32_t produceJogTape(int32_t deckIndex, float *out, int32_t outOffsetFrames, int32_t maxFrames);
+
+    /** Story 5.13: compacts the deck's jog tape (drops the consumed integer prefix, advancing the
+     *  absolute-frame anchor) then pulls one block. Preserves the sub-frame interpolation phase. */
+    void refillJogTape(int32_t deckIndex);
+
+    /** Story 5.13: engages the jog path for [deckIndex] - resets staging state and anchors the
+     *  absolute-frame origin to the deck's current audible position. */
+    void engageJog(int32_t deckIndex);
+
+    /** Story 5.13: clears the deck's jog staging state on stop/restart/clear/seek. */
+    void resetJogState(int32_t deckIndex);
+
+    /** Story 5.13: consumes [frames] output frames from the deck's jog tape at the bend rate,
+     *  writing them to [target]; sets [tapeAdvanceOut] to the fractional-rate tape consumed (the
+     *  audible-counter advance, AC-4). Returns OUTPUT frames produced (short only on starvation). */
+    int32_t applyJogResample(int32_t deckIndex, float *target, int32_t frames, int64_t &tapeAdvanceOut);
+
+    /** Story 5.13: lossless handoff back to the plain read path the chunk after a bend is revoked -
+     *  any carry heads this chunk, the rest comes from a normal read. Returns OUTPUT frames. */
+    int32_t drainAndDisengageJog(int32_t deckIndex, float *target, int32_t frames);
 };
 
 } // namespace ocbp

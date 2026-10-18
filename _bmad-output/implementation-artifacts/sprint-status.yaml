@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-10-17
+last_updated: 2026-10-18
 #   5-5 D1 (decision): initial 0.90/1.10 widening still clipped the band's slow-BPM edge (lock is
 #   reference/candidate, strict band admits 1/0.9 ~= 1.1112) — RESOLVED to reciprocal bounds
 #   TEMPO_MIN = 1f/1.10f ~= 0.9091 / TEMPO_MAX = 1f/0.90f ~= 1.1112; regression tests rebuilt to pin both
@@ -465,6 +465,15 @@ development_status:
    # (AD-6). Delivered + self-reviewed via the quick-dev flow from baseline 5c683fc; all
    # suites green; 2 findings deferred (deferred-work.md).
    5-12-track-tap-loads-stopped-auto-mix-owns-start: done
+    # Project-owner request 2026-10-17 (branch feature/advanced-mixology): the deck ± jog buttons
+    # are wired on the control side (DeckJogNudged -> DeckState.jogPhaseOffset, PHASE resume timer)
+    # but dead on the audio side - nothing in either engine reads the nudge, so the buttons are
+    # silent. 5-13 makes the nudge audible via AD-25's frozen mechanism: a per-deck consumer-side
+    # fractional resampler (a rate-bend, deliberately NOT SoundTouch tempo) driven by a
+    # frame-indexed bend schedule committed on RenderSnapshot by the control thread; engines
+    # evaluate only. 1/8-beat net shift, ±1-beat accumulated cap, pause-revoke, position stays in
+    # the single post-stretch audible space (audiblePositionFrames). Filed ready-for-dev.
+       5-13-jog-rate-bend-audible-nudge: done
 
 
 action_items:

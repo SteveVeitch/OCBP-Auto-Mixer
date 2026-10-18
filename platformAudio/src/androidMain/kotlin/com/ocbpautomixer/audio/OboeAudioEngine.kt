@@ -108,6 +108,18 @@ class OboeAudioEngine : AudioEnginePort {
                 ),
             )
         }
+        // Story 5.13 (AD-25): push each deck's committed jog rate-bend across JNI as data (a
+        // control-thread crossing, never per-callback). Absent entries revoke to identity (rate 1),
+        // mirroring the tempo/envelope revoke-not-empty rule above; a paused/stopped deck therefore
+        // never carries a stale bend.
+        for (deckId in DeckId.entries) {
+            val bend = snapshot.jogBends[deckId]
+            if (bend == null) {
+                nativeClearDeckJogBend(deckId.deckIndex())
+            } else {
+                nativeSetDeckJogBend(deckId.deckIndex(), bend.startFrame, bend.durationFrames, bend.netShiftFrames)
+            }
+        }
     }
 
     override fun currentFrame(): Long = nativeGetFrameCount()
@@ -176,6 +188,8 @@ class OboeAudioEngine : AudioEnginePort {
     private external fun nativeClearDeckEnvelope(deckIndex: Int)
     private external fun nativeSetMasterVolume(volume: Float)
     private external fun nativeSetDeckCrossfaderGain(deckIndex: Int, gain: Float)
+    private external fun nativeSetDeckJogBend(deckIndex: Int, startFrame: Long, durationFrames: Long, netShiftFrames: Long)
+    private external fun nativeClearDeckJogBend(deckIndex: Int)
     private external fun nativeSetDeckEqCoefficients(deckIndex: Int, coefficients: FloatArray)
     private external fun nativeGetSampleRate(): Int
     private external fun nativeGetFramesPerBurst(): Int

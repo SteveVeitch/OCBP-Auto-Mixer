@@ -6,6 +6,7 @@ import com.ocbpautomixer.core.audio.DeckEqCoefficients
 import com.ocbpautomixer.core.audio.DeckSchedule
 import com.ocbpautomixer.core.audio.EqCurve
 import com.ocbpautomixer.core.audio.GainRamp
+import com.ocbpautomixer.core.audio.JogBend
 import com.ocbpautomixer.core.audio.MixSchedule
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.DeckId
@@ -1109,5 +1110,144 @@ class DesktopAudioEngineTest {
         assertTrue(fake1.closed && fake2.closed, "start() must retire every deck's stretcher up front")
 
         engine.stop() // safe even after a failed start; must not double-close or throw
+    }
+
+    // --- Story 5.13 (AD-25): the consumer-side jog rate-bend (AC-1, AC-4, AC-7) ---
+    //
+    // These drive the real [DesktopAudioEngine.mixDeckChunk] jog path with a committed bend on a
+    // fresh deck (no tempo committed, so [routeThroughStretcher] is the identity path - no native
+    // SoundTouch needed). The decisive observable is `audiblePositionFrames`: on the jog path it
+    // advances by the TAPE consumed, so consuming one full window's `durationFrames` output frames
+    // must advance it by exactly `durationFrames + netShiftFrames` (AC-1) - the shift is integrated
+    // against the deck's output frames, so it is realized regardless of chunking.
+
+    /** Pushes [frames] stereo frames of a ramp whose sample value equals its source frame index,
+     *  so a resampled output's values identify which tape frames were read. Returns frames accepted. */
+    private fun pushRamp(engine: DesktopAudioEngine, deckId: DeckId, frames: Int): Int {
+        val buf = FloatArray(frames * 2)
+        for (i in 0 until frames) {
+            buf[i * 2] = i.toFloat()
+            buf[i * 2 + 1] = i.toFloat()
+        }
+        return engine.pushDecodedFrames(deckId, buf, frames)
+    }
+
+    /** Consumes exactly [outputFrames] output frames of the jog path, in 480-frame chunks. */
+    private fun consumeJogOutput(engine: DesktopAudioEngine, outputFrames: Long): FloatArray {
+        val chunk = FloatArray(960)
+        var produced = 0L
+        var lastValue = 0f
+        while (produced < outputFrames) {
+            val k = minOf(480L, outputFrames - produced).toInt()
+            assertTrue(engine.mixDeckChunk(chunk, k), "the jog path must sound while frames remain")
+            lastValue = chunk[(k - 1) * 2]
+            produced += k
+        }
+        return floatArrayOf(lastValue)
+    }
+
+    @Test
+    fun `a jog rate-bend realizes exactly its requested net shift on the audible position (AC-1)`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        val duration = 20_000L
+        val netShift = 2_500L
+        // Enough decoded frames to feed the whole window plus the shifted consumption.
+        assertEquals((duration + netShift + 64).toInt(), pushRamp(engine, DeckId.DECK_1, (duration + netShift + 64).toInt()))
+
+        val start = engine.audiblePositionFrames(DeckId.DECK_1) // 0 on a fresh deck
+        engine.publish(RenderSnapshot(jogBends = mapOf(DeckId.DECK_1 to JogBend(startFrame = start, durationFrames = duration, netShiftFrames = netShift))))
+
+        consumeJogOutput(engine, duration)
+
+        val advanced = engine.audiblePositionFrames(DeckId.DECK_1) - start
+        assertTrue(advanced == duration + netShift || advanced == duration + netShift - 1,
+            "a full window's tape consumption must equal duration+netShift ($duration+$netShift), got $advanced")
+    }
+
+    @Test
+    fun `the jog rate-bend returns to unity once its window expires (AC-7)`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        val duration = 4_000L
+        val netShift = 500L
+        pushRamp(engine, DeckId.DECK_1, (duration + netShift + 512).toInt())
+
+        val start = engine.audiblePositionFrames(DeckId.DECK_1)
+        engine.publish(RenderSnapshot(jogBends = mapOf(DeckId.DECK_1 to JogBend(startFrame = start, durationFrames = duration, netShiftFrames = netShift))))
+        consumeJogOutput(engine, duration)
+        val afterWindow = engine.audiblePositionFrames(DeckId.DECK_1)
+
+        // Past the (half-open) window the rate is exactly 1, so the next K output frames advance
+        // the position by exactly K - no fractional creep can survive expiry.
+        val k = 100L
+        consumeJogOutput(engine, k)
+        assertEquals(k, engine.audiblePositionFrames(DeckId.DECK_1) - afterWindow, "an expired bend must advance 1:1 (unity)")
+    }
+
+    @Test
+    fun `a re-anchored bend restarts the rate at unity with no content gap (AC-4)`() {        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        pushRamp(engine, DeckId.DECK_1, 4_000)
+
+        val bend1 = JogBend(startFrame = 0L, durationFrames = 2_000L, netShiftFrames = 200L)
+        engine.publish(RenderSnapshot(jogBends = mapOf(DeckId.DECK_1 to bend1)))
+
+        // Consume just 10 output frames: the staging tape is pre-fetched one 256-frame block ahead,
+        // so ~245 frames are still unconsumed when the re-anchor lands - the largest possible tail
+        // for a reset to discard.
+        val chunk = FloatArray(20)
+        assertTrue(engine.mixDeckChunk(chunk, 10))
+        val lastBefore = chunk[9 * 2]
+
+        // Mid-window re-anchor: a new bend (different values) anchored at the current audible position.
+        val anchor = engine.audiblePositionFrames(DeckId.DECK_1)
+        val bend2 = JogBend(startFrame = anchor, durationFrames = 2_000L, netShiftFrames = 200L)
+        engine.publish(RenderSnapshot(jogBends = mapOf(DeckId.DECK_1 to bend2)))
+
+        // The next output frame continues the ramp from where bend1 left off (~1 tape frame later).
+        // A reset of the staging tape would instead re-prime from the decode ring's cursor, jumping
+        // the content forward by up to a full block (~256 frames) - the gap this test forbids.
+        val out = FloatArray(2)
+        assertTrue(engine.mixDeckChunk(out, 1))
+        assertTrue(out[0] - lastBefore < 10f, "re-anchor must not gap the content: last=$lastBefore next=${out[0]}")
+    }
+
+    // --- Story 5.13 review patch (F3): genuine-starvation vs priming on the jog path ---
+
+    @Test
+    fun `a short-but-nonzero jog refill block is priming, never a false underrun`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        // 250 < JOG_TAPE_BLOCK_FRAMES (256): the first refill block comes back SHORT but non-empty,
+        // which the old `got < maxFrames` predicate misread as starvation even though the deck had
+        // ample tape. The deck must sound the whole 50-frame chunk and count no underrun.
+        assertEquals(250, pushRamp(engine, DeckId.DECK_1, 250))
+
+        engine.publish(
+            RenderSnapshot(jogBends = mapOf(DeckId.DECK_1 to JogBend(startFrame = 0L, durationFrames = 20_000L, netShiftFrames = 2_500L))),
+        )
+
+        val chunk = FloatArray(100)
+        assertTrue(engine.mixDeckChunk(chunk, 50), "250 tape frames can feed a 50-frame chunk - the deck must sound")
+        assertEquals(0L, engine.underrunCount(), "a short refill block is FIFO priming, never starvation")
+    }
+
+    @Test
+    fun `a genuinely empty jog source is still counted exactly once`() {
+        val engine = DesktopAudioEngine()
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        // Only 10 frames of tape: enough to prime, then genuinely empty - the honest starvation that
+        // MUST still count (the patch only removes the false positive, never the real underrun).
+        pushRamp(engine, DeckId.DECK_1, 10)
+
+        engine.publish(
+            RenderSnapshot(jogBends = mapOf(DeckId.DECK_1 to JogBend(startFrame = 0L, durationFrames = 20_000L, netShiftFrames = 2_500L))),
+        )
+
+        val chunk = FloatArray(400)
+        // Request far more output than the 10 tape frames can supply -> a genuine shortfall.
+        engine.mixDeckChunk(chunk, 200)
+        assertEquals(1L, engine.underrunCount(), "a genuinely exhausted jog source counts one underrun")
     }
 }

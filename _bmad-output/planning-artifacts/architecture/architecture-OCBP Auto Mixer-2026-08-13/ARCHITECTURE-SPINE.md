@@ -7,7 +7,7 @@ paradigm: 'layered with a pure decision core (control thread) + lock-free real-t
 scope: Android Fold7 + Windows 11 auto-DJ mixer — local-file auto-mix engine, decks & control surface, sessions & persistence, Android Auto projection, functional parity across targets
 status: final
 created: 2026-08-13
-updated: 2026-08-13
+updated: 2026-10-17
 binds: [product-wide]
 sources:
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-08-13/prd.md
@@ -92,8 +92,9 @@ flowchart TD
   adjustment aborts that control's automation; after 3 s of no user adjustment to it,
   automation re-engages and ramps from the user's current setting toward the plan target (a
   gradual re-engagement, never an instant jump to the pre-user value). Jog is phase-only and
-  never aborts BPM-lock or tempo automation (AD-2/addendum: jog changes phase, not BPM);
-  tempo slider and speed-bump do. A jog suspends that deck's phase automation under the same
+  never aborts BPM-lock or tempo automation (AD-2/addendum: jog changes phase, not BPM;
+  AD-25 governs the jog's audible render-side mechanism); tempo slider and speed-bump do. A
+  jog suspends that deck's phase automation under the same
   rule: phase re-engages after 3 s of no jog, ramping from the current phase toward the plan
   target. **Resume arrival time is invariant:** on re-engagement the
   ramp re-anchors the value onto the original musical schedule (the plan target time does not
@@ -335,6 +336,34 @@ flowchart TD
   + local files. CI, code signing, and crash reporting are DEFERRED (see Deferred) — local
   builds are the MVP path.
 
+### AD-25 — Jog is an audible per-deck render-side rate-bend
+
+- **Binds:** FR-2.5 (jog), render-graph per-deck output stage, the render snapshot, both engines
+- **Prevents:** two units inventing different jog magnitudes/endpoints; a fractured deck-position
+  coordinate space; per-tap glitching from a mid-stream tempo re-price of the desktop producer;
+  a pitch-preserved (SoundTouch) artifact passed off as a jog; a second owner of committed tempo
+- **Rule:** the jog's audible effect is a per-deck **consumer-side rate-bend** — a fractional
+  resampler at each deck's output stage. **The control thread owns the bend**, committing it as a
+  **frame-indexed schedule** on the render snapshot (a start frame, a bend profile, and a signed
+  net target of ≈±1/8 beat derived from the deck's grid/BPM) — a new snapshot field crossing the
+  `AudioEnginePort` boundary like `tempos`/`envelopes`; engines only **evaluate** the committed
+  schedule at their frame (AD-2 — evaluating is not deciding), never originate a bend. `DeckState
+  .tempo` is never written, so AD-4's phase-only rule holds by construction. `jogPhaseOffset`
+  remains the UI/phase record only — engines never integrate it, so it is not a second source of
+  the bend; AD-4's phase-automation *resume* ramp is a separate concern this decision does not
+  supply a mechanism for (open item). The bend is **frame-indexed** (AD-20), never wall-clock.
+  It is deliberately **not** carried by SoundTouch tempo (AD-16): a mid-stream tempo change
+  re-prices the desktop producer's pacing clock, and a jog bends pitch while SoundTouch preserves
+  it. **One deck-position space:** the bend is a phase shift within the deck's single post-stretch
+  audible position ([`audiblePositionFrames`]) — the same space `BarPhaseMath` and transition-
+  envelope indexing already share; the bend must not introduce a second convention, and must not
+  be defined against `Deck.positionFrames` (the decode-ahead proxy) or the master `currentFrame`.
+  RT-safe (AD-14: fixed scratch, per-deck fraction carry, no allocation); a short read emits
+  silence while the clock advances (AD-13) — which also bounds a sustained ring-drain.
+  **Placement (AD-18, `Biquad`/`EqCurve` precedent):** the canonical bend math lives in
+  `sharedCore` commonMain; the desktop engine applies it directly and the Android callback carries
+  a synced port of the per-sample kernel, with the committed schedule crossing as data.
+
 ## Consistency Conventions
 
 | Concern | Convention |
@@ -443,7 +472,7 @@ signing, and crash reporting are deferred (see Deferred).
 | FR-2.2 Progress line, time, phrase markers | composeApp + sharedCore | AD-3, AD-10 (phrase markers not reachable until structure lane ships) |
 | FR-2.3 Per-deck 3-band EQ + master volume, bidirectional | composeApp + sharedCore + platformAudio | AD-2, AD-3, AD-4 (master volume is user-only; automation never writes it — automation drives per-deck gain/EQ via AD-21) |
 | FR-2.4 Crossfader (visible by default; hide/reveal on fold) | composeApp | AD-3, AD-19, AD-21 |
-| FR-2.5 Tempo: auto-lock, CDJ slider, speed-bump, jog | sharedCore (reducer) + composeApp | AD-2, AD-3, AD-4 |
+| FR-2.5 Tempo: auto-lock, CDJ slider, speed-bump, jog | sharedCore (reducer) + composeApp + platformAudio (jog rate-bend) | AD-2, AD-3, AD-4, AD-25 |
 | FR-3.1 Detect BPM + establish beat grid | sharedCore (analysis orchestration) + platformAudio (detect) | AD-10, AD-16 |
 | FR-3.2 Bars and phrases (structure awareness) | sharedCore (analysis, pluggable lane) | AD-10 — softened in MVP; phrase detection DEFERRED |
 | FR-3.3 Next-track pick: BPM ±8–10% + Camelot, fallback BPM+no-repeat | sharedCore (picker) | AD-6, AD-7, AD-8 (commit requires analysis) |
@@ -473,3 +502,5 @@ signing, and crash reporting are deferred (see Deferred).
 | Full library re-scan / file-watch | AD-22 tombstone/flagging covers removed + revoked URIs at open; a watcher or full re-scan adds complexity with little MVP value. | When library churn (added/removed files) becomes a real usage pattern. |
 | FLAC on Windows desktop | Desktop MVP parity is declared as mp3 + wav (AD-23); DnB library is mp3-dominant. | If desktop needs FLAC; extend via the decode-port (AD-13). |
 | CI pipeline, code signing, crash reporting | Personal MVP; local Gradle builds + ADB/desktop runs are the working path; adds setup cost with little MVP value. | When an installable/testable milestone (e.g. Alpha for the Fold7) is reached. |
+| Producer pacing re-base on a mid-stream committed-tempo change | The desktop stretch producer re-bases its pacing clock only on the rising edge of engagement (and pause-release); a committed-tempo change while already engaged (e.g. a user tempo-slider drag mid-transition) re-prices `owed` against the whole elapsed budget — the bug class the 2026-09-27 pause re-base patched. Orthogonal to the jog rate-bend (AD-25 deliberately avoids `tempos`). | Its own story with its own test; until it lands, a mid-transition user tempo change is the known rough edge (AD-20/AD-16). |
+| Phase-automation resume mechanism (AD-4) | AD-4 says a jog suspends phase automation and it re-engages after 3 s ramping to the plan target, but no phase-automation render mechanism, command, or write-back path exists yet (AD-25 supplies only the audible jog bend, not the resume ramp). | When the automation engine gains a phase-correct control (post-MVP); AD-25 leaves `jogPhaseOffset` as the UI/phase record until then. |

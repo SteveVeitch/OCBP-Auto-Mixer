@@ -1003,6 +1003,186 @@ class MixerControllerTest {
         assertEquals(false, deck.automationEngaged.getValue(ControlId.PHASE), "a cancelled phase timer must never fire onto the newly-loaded track")
     }
 
+    // --- Story 5.13 (AD-25): the jog nudge's audible rate-bend commit (AC-1/AC-3/AC-5/AC-6/AC-7) ---
+
+    /**
+     * The default `tapTagExtractor` (`tagAnalyzedExtractor`) tags the deck with bpm=128, so
+     * [JogBendMath.beatIntervalFrames] resolves one beat to `BeatGrid.fromBpm(128, 48_000)` =
+     * 22 500 frames and one nudge's net shift to 22 500 / 8 = 2 812 frames.
+     */
+    @Test
+    fun `a forward jog nudge commits a beat-derived rate-bend anchored at the true audible position (AC-1, AC-3)`() {
+        val fx = newMixCycleController()
+        val id = insertTrack(fx.database, "file:///p.wav")
+        tapAndPlay(fx.controller, DeckId.DECK_1, id, "P", source("p"))
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+
+        val bend = fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1)
+        assertEquals(45_000L, bend.startFrame, "the bend must anchor to the render-side audible position, never Deck.positionFrames")
+        assertEquals(22_500L, bend.durationFrames, "the window is one beat")
+        assertEquals(2_812L, bend.netShiftFrames, "(+) nudge -> forward (positive) one-eighth beat")
+        // AC-2: phase-only - the committed tempo and TEMPO automation are untouched.
+        val deck = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertFloatEquals(1.0f, deck.tempo)
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.TEMPO))
+    }
+
+    @Test
+    fun `a backward jog nudge commits a negative net shift of the same magnitude (AC-1)`() {
+        val fx = newMixCycleController()
+        val id = insertTrack(fx.database, "file:///p.wav")
+        tapAndPlay(fx.controller, DeckId.DECK_1, id, "P", source("p"))
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 12_345L)
+
+        fx.controller.onJogNudge(DeckId.DECK_1, -0.1f)
+
+        val bend = fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1)
+        assertEquals(12_345L, bend.startFrame)
+        assertEquals(-2_812L, bend.netShiftFrames, "(-) nudge -> backward (negative) one-eighth beat")
+    }
+
+    @Test
+    fun `the per-phase-window ledger clamps the requested shift to plus-or-minus one beat (AC-6)`() {
+        val fx = newMixCycleController()
+        val id = insertTrack(fx.database, "file:///p.wav")
+        tapAndPlay(fx.controller, DeckId.DECK_1, id, "P", source("p"))
+
+        // Advance the render-side audible position past each bend's window before the next nudge so
+        // the carry is zero between nudges (review patch, 5.13: a re-anchor before the prior window
+        // elapses folds the prior bend's unrealized remainder into the new one). The LEDGER, which
+        // is what AC-6 clamps, is unaffected by elapsed time - it only resets on a PHASE resume.
+        var audible = 0L
+        val beat = 22_500L
+        repeat(8) {
+            fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, audible)
+            fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+            audible += beat
+        }
+        // 8 forward nudges accumulate 8 * 2812 = 22 496 frames of the 22 500-frame cap; a 9th asks
+        // for another 2 812 but is clamped to the remaining 4 frames of headroom (never overshooting).
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, audible)
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+
+        assertEquals(4L, fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1).netShiftFrames,
+            "the 9th nudge must be clamped to the +one-beat cap's remaining headroom")
+
+        // Once at the cap a further nudge is a complete no-op - the published entry does not change.
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+        assertEquals(4L, fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1).netShiftFrames)
+    }
+
+    @Test
+    fun `pausing the deck revokes the bend so no stale bend can fire on unpause (AC-7)`() {
+        val fx = newMixCycleController()
+        val id = insertTrack(fx.database, "file:///p.wav")
+        tapAndPlay(fx.controller, DeckId.DECK_1, id, "P", source("p"))
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 5_000L)
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+        assertEquals(true, fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.containsKey(DeckId.DECK_1))
+
+        fx.controller.onPlayPause(DeckId.DECK_1)
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState != DeckTransportState.PLAYING }
+
+        assertEquals(false, fx.audioEnginePort.lastPublishedSnapshot?.jogBends?.containsKey(DeckId.DECK_1) == true,
+            "a paused deck must carry no live bend (AC-7)")
+    }
+
+    @Test
+    fun `the PHASE resume window resets the ledger and revokes the bend (AC-6, AC-7)`() {
+        val fx = newMixCycleController(automationResumeDelayMs = 50L)
+        val id = insertTrack(fx.database, "file:///p.wav")
+        tapAndPlay(fx.controller, DeckId.DECK_1, id, "P", source("p"))
+
+        // Advance the audible position past each window so the carry stays zero between nudges
+        // (review patch, 5.13); the ledger clamp this test checks is time-independent.
+        var audible = 0L
+        val beat = 22_500L
+        repeat(8) {
+            fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, audible)
+            fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+            audible += beat
+        }
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.PHASE) }
+        assertEquals(false, fx.audioEnginePort.lastPublishedSnapshot?.jogBends?.containsKey(DeckId.DECK_1) == true,
+            "resume must revoke the (by-now inactive) bend entry")
+
+        // The ledger reset to zero: a fresh burst re-clamps with the SAME headroom (22 500 - 8*2812
+        // = 4) - had it carried over the pre-resume accumulation, the 2nd of these would already be
+        // a no-op at the cap.
+        repeat(8) {
+            fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, audible)
+            fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+            audible += beat
+        }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, audible)
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+        assertEquals(4L, fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1).netShiftFrames)
+    }
+
+    /**
+     * Review patch, 5.13 (decision: carry): a re-anchor that lands at the very start of the prior
+     * bend's window has realized almost none of its net shift, so the new bend must fold the prior
+     * bend's unrealized remainder into its own net shift - otherwise a rapid tap-and-hold would
+     * repeatedly abandon unrealized shift and the nudge would feel weak/fade.
+     */
+    @Test
+    fun `a re-anchor before the prior window elapses carries the prior bend's unrealized remainder (AC-1)`() {
+        val fx = newMixCycleController()
+        val id = insertTrack(fx.database, "file:///p.wav")
+        tapAndPlay(fx.controller, DeckId.DECK_1, id, "P", source("p"))
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 10_000L)
+
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+        val first = fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1)
+        assertEquals(10_000L, first.startFrame)
+        assertEquals(2_812L, first.netShiftFrames, "first nudge: no prior bend -> no carry")
+
+        // Second nudge at the very START of the first window (s=0 -> the full 2 812-frame shift is
+        // still unrealized) folds that remainder in, so the re-anchored net shift is 2 812 + 2 812.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 10_000L)
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+        val second = fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1)
+        assertEquals(10_000L, second.startFrame, "the re-anchor is anchored at the (unchanged) audible position")
+        assertEquals(5_624L, second.netShiftFrames,
+            "carry (full prior 2 812) + the new 2 812 step = 5 624")
+
+        // Third nudge mid-window: at s=0.5 the prior bend (net shift 5 624) is half realized, so its
+        // remainder is 2 812; + the 2 812 step = 5 624.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 10_000L + 11_250L)
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+        val third = fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1)
+        assertEquals(5_624L, third.netShiftFrames,
+            "carry (half of prior 5 624 = 2 812) + the new 2 812 step = 5 624")
+    }
+
+    @Test
+    fun `a jog nudge commits no bend when the deck has a now-playing track but no beat reference (AC-5)`() {
+        // No tag, and a waveform-bearing cache row whose bpm/grid are both null is trusted verbatim
+        // by the resolver (no re-detection) - so the playing deck lands with neither a grid nor a BPM.
+        val fx = newMixCycleController(tapTagExtractor = FakeTagExtractor(TagReadResult.Ok(null)))
+        val id = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, id, bpm = null, key = null, grid = null)
+        tapAndPlay(fx.controller, DeckId.DECK_1, id, "P", source("p"))
+        assertEquals(null, fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm, "precondition: no BPM reference")
+
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+
+        assertEquals(false, fx.audioEnginePort.lastPublishedSnapshot?.jogBends?.containsKey(DeckId.DECK_1) == true,
+            "no beat reference -> no bend committed (fail-closed, AC-5)")
+        // The control path still ran - the phase nudge is unchanged (AC-2).
+        assertFloatEquals(0.1f, fx.controller.state.value.decks.getValue(DeckId.DECK_1).jogPhaseOffset)
+    }
+
+    @Test
+    fun `a jog nudge on an empty deck commits no bend (AC-5)`() {
+        val fx = newMixCycleController()
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+        assertEquals(false, fx.audioEnginePort.lastPublishedSnapshot?.jogBends?.containsKey(DeckId.DECK_1) == true,
+            "no now-playing track -> no bend")
+    }
+
     @Test
     fun `onSeekRequested repositions the deck and flushes the render-side position (Story 5_1)`() {
         // Bounded sink capacity (same seam newController's own tests use) - keeps the deck

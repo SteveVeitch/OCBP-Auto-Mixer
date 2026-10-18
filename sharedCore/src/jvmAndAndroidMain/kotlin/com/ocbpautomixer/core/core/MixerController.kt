@@ -8,6 +8,8 @@ import com.ocbpautomixer.core.audio.DeckSchedule
 import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.audio.EqCurve
 import com.ocbpautomixer.core.audio.GainRamp
+import com.ocbpautomixer.core.audio.JogBend
+import com.ocbpautomixer.core.audio.JogBendMath
 import com.ocbpautomixer.core.audio.MixSchedule
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.schedule.BarPhaseMath
@@ -377,6 +379,16 @@ class MixerController(
      */
     private val automationEnvelopes = ConcurrentHashMap<DeckId, GainRamp>()
 
+    // Story 5.13 (AD-25/AC-6): per-deck accumulated jog net-shift ledger, in frames — the running
+    // sum of the netShiftFrames of every bend committed within one ControlId.PHASE engagement
+    // window. Clamped to ±one effective beat so a tap-and-hold can never net-shift a deck more than
+    // ±1 beat before the PHASE resume timer resets it (additional nudges past the cap are clamped,
+    // never queued). Reset to zero on Command.PhaseAutomationResumed (the 3s resume timer), on a
+    // track load, and on stop/reset. ConcurrentHashMap (not a plain map) for the same reason as
+    // automationEnvelopes: it is read/written from the UI-thread nudge path AND the resume
+    // coroutine, which runs on Dispatchers.Default.
+    private val jogBendLedger = ConcurrentHashMap<DeckId, Long>()
+
     // handoff/sprint-change 2026-09-09 (Fix 3): per-deck natural end-of-stream teardown state —
     // edge-triggered latch so a drained dead deck clears its decoded source exactly once, and is
     // re-armed when a re-load brings isAtEndOfStream back false. Same ConcurrentHashMap rationale
@@ -496,6 +508,96 @@ class MixerController(
         val snapshot = lastPublishedSnapshot.copy(envelopes = merged)
         audioEnginePort.publish(snapshot)
         lastPublishedSnapshot = snapshot
+    }
+
+    /**
+     * Story 5.13 (AD-25/AC-3/AC-7): commits/revokes one deck's committed jog rate-bend on
+     * [RenderSnapshot.jogBends], under the same [publishLock]-serialized, read-modify-write,
+     * whole-snapshot-swap discipline as [publishEnvelopeChange]. `null` = revoke (removed from the
+     * map — absent means identity, the same revoke-not-empty rule as `schedule`/`tempos`/
+     * `envelopes`/`eqCoefficients`). RENDER-ONLY: the bend is a control→render artifact; nothing is
+     * recorded in [MixerState] (`jogPhaseOffset` remains the UI's own offset, AC-8).
+     */
+    private fun publishJogBend(deckId: DeckId, bend: JogBend?) {
+        synchronized(publishLock) { publishJogBendLocked(deckId, bend) }
+    }
+
+    /**
+     * [publishJogBend]'s body. The caller MUST hold [publishLock] so a ledger read-modify-write and
+     * its publish are one atomic step (review patch, 5.13: `commitJogBend` runs on the command
+     * thread while `revokeJogBend` also runs from the PHASE-resume coroutine — an unguarded
+     * read-modify-write could lose an update and strand a phantom ledger entry).
+     */
+    private fun publishJogBendLocked(deckId: DeckId, bend: JogBend?) {
+        val merged = lastPublishedSnapshot.jogBends.toMutableMap()
+        if (bend == null) merged.remove(deckId) else merged[deckId] = bend
+        val snapshot = lastPublishedSnapshot.copy(jogBends = merged)
+        audioEnginePort.publish(snapshot)
+        lastPublishedSnapshot = snapshot
+    }
+
+    /**
+     * Story 5.13 (AD-25/AC-6/AC-7): revokes [deckId]'s committed bend AND clears its ledger — the
+     * "no stale bend may resume on unpause" rule (AC-7). Called on pause/stop, on a track load, on
+     * a reset, and when the PHASE resume timer fires after a bend's window has elapsed. The ledger
+     * removal and the publish share one [publishLock] critical section (review patch, 5.13).
+     */
+    private fun revokeJogBend(deckId: DeckId) {
+        synchronized(publishLock) {
+            jogBendLedger.remove(deckId)
+            publishJogBendLocked(deckId, null)
+        }
+    }
+
+    /**
+     * Story 5.13 (AD-25/AC-1/AC-3/AC-5/AC-6): derives and commits one jog nudge's rate-bend.
+     *
+     * Reads the audible reference from [DeckState] ONLY — the deck's committed [DeckState.tempo] and
+     * its [DeckState.beatGrid]/[DeckState.bpm] (AC-5's exact "neither a beat grid nor a BPM in
+     * DeckState" no-op case). [JogBendMath] derives the one-beat window
+     * ([JogBendMath.beatIntervalFrames]) and the net-shift magnitude
+     * ([JogBendMath.netShiftForBeat], ±1/8 beat); the sign comes from [delta] (`+` = forward/right),
+     * and the UI's own magnitude is deliberately ignored (the audible magnitude is the beat-derived
+     * one, not the UI's small tap delta).
+     *
+     * The requested shift is clamped against the per-deck ledger (±one beat, AC-6); a nudge that
+     * would exceed the cap is clamped to the remaining headroom and re-anchors a fresh bend at the
+     * deck's CURRENT true audible position ([AudioEnginePort.audiblePositionFrames] — never
+     * `Deck.positionFrames`, never `currentFrame`, AC-3). Only a PLAYING deck is bent: a paused/held
+     * deck's rate is frozen by the render path, so committing a bend for it could only leave a stale
+     * bend to fire on unpause (AC-7). Every early return here leaves the control path (the
+     * `DeckJogNudged` dispatch and the PHASE resume timer) untouched — those run in [onJogNudge].
+     */
+    private fun commitJogBend(deckId: DeckId, delta: Float) {
+        val deckState = store.state.value.decks[deckId] ?: return
+        if (deckState.nowPlayingTrackId == null) return
+        if (deckState.transportState != DeckTransportState.PLAYING) return
+        val beatInterval = JogBendMath.beatIntervalFrames(deckState.tempo, deckState.bpm, deckState.beatGrid)
+        if (beatInterval <= 0L) return
+        val stepFrames = JogBendMath.netShiftForBeat(deckState.tempo, deckState.bpm, deckState.beatGrid)
+        if (stepFrames == 0L || delta == 0f) return
+        val direction = if (delta < 0f) -1L else 1L
+        val startFrame = audioEnginePort.audiblePositionFrames(deckId)
+        synchronized(publishLock) {
+            val current = jogBendLedger[deckId] ?: 0L
+            val clamped = (current + direction * stepFrames).coerceIn(-beatInterval, beatInterval)
+            val step = clamped - current
+            if (step == 0L) return // already at the ±one-beat cap: clamped, never queued (AC-6)
+            // Carry the prior bend's unrealized remainder into the re-anchored bend so a rapid
+            // tap-and-hold does not abandon it (review patch 2026-10-17: carry, DJ-feel). The
+            // published net shift is `remainder + this step`; the LEDGER advances by `step` ONLY —
+            // the remainder was already debited by the prior commit, so adding it to the ledger too
+            // would double-count it. The render restarts its rate profile at unity on any bundle
+            // change, so folding the remainder into the new window's net shift is the only way to
+            // realize it (AD-25: one committed bend per deck).
+            val prior = lastPublishedSnapshot.jogBends[deckId]
+            val carry = if (prior != null) JogBendMath.unrealizedRemainder(prior, startFrame) else 0L
+            jogBendLedger[deckId] = clamped
+            publishJogBendLocked(
+                deckId,
+                JogBend(startFrame = startFrame, durationFrames = beatInterval, netShiftFrames = carry + step),
+            )
+        }
     }
 
     /**
@@ -893,6 +995,10 @@ class MixerController(
         // find the identical bug class again for these two controls).
         cancelTempoResumeJobs(deckId)
         cancelPhaseResumeJobs(deckId)
+        // Story 5.13 (AC-7): a track load is a fresh phase engagement — revoke any bend committed
+        // on the outgoing track and clear its ledger (the cancelled PHASE timer above can no
+        // longer do it).
+        revokeJogBend(deckId)
         // Story 2.26: same stale-glow-after-track-change fix for the gain fader's resume timer.
         cancelGainResumeJobs(deckId)
         // review, code review 2026-08-15: cancel any still-in-flight load for this deck before
@@ -1035,6 +1141,9 @@ class MixerController(
             deck.pause()
             audioEnginePort.setDecodedSourcePaused(deckId, true)
             store.dispatch(Command.DeckPaused(deckId))
+            // Story 5.13 (AC-7): a paused deck must never carry a stale jog bend that would resume
+            // on unpause — revoke the committed bend and clear its ledger here.
+            revokeJogBend(deckId)
         } else {
             audioEnginePort.setDecodedSourcePaused(deckId, false)
             deck.play()
@@ -1074,6 +1183,8 @@ class MixerController(
             deck.pause()
             audioEnginePort.setDecodedSourcePaused(deckId, true)
             store.dispatch(Command.DeckPaused(deckId))
+            // Story 5.13 (AC-7): stop-as-pause likewise revokes the committed jog bend + ledger.
+            revokeJogBend(deckId)
         }
         // Story 3.5 (FR-4.1/AC-3): if both decks are now not-playing and auto-DJ is engaged,
         // disengage it. The dispatch above is synchronous, so the state is already updated.
@@ -1111,6 +1222,8 @@ class MixerController(
         deck.stop()
         audioEnginePort.clearDecodedTrackSource(deckId)
         store.dispatch(Command.DeckStopped(deckId))
+        // Story 5.13 (AC-7): a torn-down deck carries no jog bend — revoke it + its ledger.
+        revokeJogBend(deckId)
         // Story 3.2: publish AFTER the DeckStopped dispatch so the publisher observes the
         // cleared now-playing identity and revokes this deck's schedule (deck-scoped - the
         // other deck's committed schedule is untouched).
@@ -1162,6 +1275,10 @@ class MixerController(
             cancelPhaseResumeJobs(deckId)
             cancelGainResumeJobs(deckId)
             automationEnvelopes.remove(deckId)
+            // Story 5.13 (AC-7): a reset is a hard hand-back — drop every deck's jog-bend ledger
+            // under [publishLock] (review patch, 5.13: shares the ledger with the command-thread
+            // commit and the PHASE-resume revoke).
+            synchronized(publishLock) { jogBendLedger.remove(deckId) }
         }
         scope.launch {
             try {
@@ -1170,6 +1287,7 @@ class MixerController(
                 store.dispatch(Command.ResetDecks)
                 publishMixerLevels()
                 decks.keys.forEach { deckId -> publishEqCoefficients(deckId) }
+                decks.keys.forEach { deckId -> publishJogBend(deckId, null) }
                 decks.keys.forEach { deckId -> publishScheduleIfDue(deckId) }
             } finally {
                 resetInFlight = false
@@ -1668,11 +1786,21 @@ class MixerController(
      */
     fun onJogNudge(deckId: DeckId, delta: Float) {
         store.dispatch(Command.DeckJogNudged(deckId, delta))
+        // Story 5.13 (AD-25): make the nudge audible — commit a consumer-side rate-bend on the
+        // render snapshot. Purely additive to the pre-5.13 control path: the DeckJogNudged dispatch
+        // above and the PHASE resume timer below are unchanged (AC-2/AC-8), so an active BPM-lock /
+        // tempo automation is never aborted.
+        commitJogBend(deckId, delta)
         phaseResumeJobs[deckId]?.cancel()
         phaseResumeJobs[deckId] = scope.launch {
             delay(automationResumeDelayMs)
             coroutineContext.ensureActive() // review, code review 2026-09-15: no post-reset stale dispatch
             store.dispatch(Command.PhaseAutomationResumed(deckId))
+            // Story 5.13 (AC-6/AC-7): the PHASE engagement window has closed — reset the ledger to
+            // zero and revoke the (by-now inactive) bend entry. The bend's ~one-beat window is long
+            // past by this 3s mark, so the render side is already at identity; this just reclaims
+            // the map slot and re-arms the ±1-beat clamp for the next nudge burst.
+            revokeJogBend(deckId)
         }
     }
 

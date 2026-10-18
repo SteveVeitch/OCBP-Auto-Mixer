@@ -3,6 +3,7 @@ package com.ocbpautomixer.audio
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.ocbpautomixer.core.audio.DeckSchedule
 import com.ocbpautomixer.core.audio.EqCurve
+import com.ocbpautomixer.core.audio.JogBend
 import com.ocbpautomixer.core.audio.MixSchedule
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.DeckId
@@ -338,6 +339,52 @@ class OboeAudioEngineInstrumentedTest {
 
         val positionAfterPublish = engine.audiblePositionFrames(DeckId.DECK_1)
         waitUntil(timeoutMs = 3_000L) { engine.audiblePositionFrames(DeckId.DECK_1) > positionAfterPublish }
+    }
+
+    /**
+     * Story 5.13 (AD-25) / code review patch F8: the consumer-side jog rate-bend on the REAL
+     * Oboe/JNI path. `OboeAudioEngine` has no synchronous mix seam (see the class KDoc), so
+     * content-correct audio math stays out of scope here, as everywhere in this file. What this
+     * DOES guard is exactly the class of bug the code review found in the native jog path
+     * (F1: the drain tail double-applied its output offset and wrote past the output buffer;
+     * F2: a drain that dropped staged tape when a callback was smaller than the carry): engaging a
+     * bend, feeding the deck, then REVOKING it drives `applyJogResample` ->
+     * `drainAndDisengageJog` -> the plain path end-to-end inside the real-time callback. A
+     * double-offset / clipped-drain write would corrupt or crash the native mixer; instead the deck
+     * must keep advancing smoothly with no counted underrun.
+     */
+    @Test
+    fun publishingAndRevokingAJogBendDrivesTheNativeJogPathWithoutStallingOrUnderrunning() {
+        engine.start()
+        val underrunBaseline = engine.underrunCount()
+
+        // A well-fed deck: 2.9s of decode-ahead (under the 3s ring), enough to outlast the whole
+        // engage -> play -> revoke window with no honest starvation.
+        pushSilenceSeconds(DeckId.DECK_1, seconds = 2.9)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        waitUntil(timeoutMs = 5_000L) { engine.audiblePositionFrames(DeckId.DECK_1) > 0L }
+
+        // Engage a beat-scale bend: the deck advances through applyJogResample for its window.
+        val start = engine.audiblePositionFrames(DeckId.DECK_1)
+        engine.publish(
+            RenderSnapshot(
+                jogBends = mapOf(
+                    DeckId.DECK_1 to JogBend(startFrame = start, durationFrames = 24_000L, netShiftFrames = 3_000L),
+                ),
+            ),
+        )
+        waitUntil(timeoutMs = 5_000L) { engine.audiblePositionFrames(DeckId.DECK_1) > start + 4_000L }
+
+        // Revoke (a fresh snapshot with NO bend): the deck drains the staged tape this callback and
+        // hands back to the plain path. This is where F1/F2 lived.
+        engine.publish(RenderSnapshot(jogBends = emptyMap()))
+        val afterRevoke = engine.audiblePositionFrames(DeckId.DECK_1)
+        waitUntil(timeoutMs = 5_000L) { engine.audiblePositionFrames(DeckId.DECK_1) > afterRevoke }
+
+        assertTrue(
+            "the jog engage/drain path must not starve a well-fed deck",
+            engine.underrunCount() == underrunBaseline,
+        )
     }
 
     /**

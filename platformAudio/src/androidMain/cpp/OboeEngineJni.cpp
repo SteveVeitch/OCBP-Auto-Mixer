@@ -104,6 +104,21 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetDeckCrossfaderGain(JNIEnv 
     engineInstance()->setDeckCrossfaderGain(deckIndex, gain);
 }
 
+// --- Story 5.13 (AD-25): per-deck jog rate-bend (control-thread only) ---
+
+JNIEXPORT void JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetDeckJogBend(JNIEnv *, jobject, jint deckIndex, jlong startFrame, jlong durationFrames, jlong netShiftFrames) {
+    engineInstance()->setDeckJogBend(deckIndex,
+                                     static_cast<int64_t>(startFrame),
+                                     static_cast<int64_t>(durationFrames),
+                                     static_cast<int64_t>(netShiftFrames));
+}
+
+JNIEXPORT void JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeClearDeckJogBend(JNIEnv *, jobject, jint deckIndex) {
+    engineInstance()->clearDeckJogBend(deckIndex);
+}
+
 // Story 2.19: [coefficients] is a plain float[15] - 3 bands x 5 floats each, fixed order (bass
 // b0,b1,b2,a1,a2, then mid, then treble). JNI_ABORT on release: read-only, never mutate the
 // Kotlin-side array. Mirrors nativeSetDeckSchedule's existing array-passing pattern.
