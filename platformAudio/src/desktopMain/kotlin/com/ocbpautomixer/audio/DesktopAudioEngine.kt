@@ -345,7 +345,14 @@ private class DeckSource {
  * evaluated per output frame inside [mixDeckChunk] - the transition envelope lives exactly where
  * AD-21 places it, on each deck's own signal before the mixer sum.
  */
-class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = { DesktopSoundTouchBridge() }) : AudioEnginePort {
+class DesktopAudioEngine(
+    private val soundTouchFactory: () -> SoundTouchPort? = { DesktopSoundTouchBridge() },
+    // Story 5.14: injectable nano-time source for the stretch producer's PACING BUDGET only. The
+    // master frame clock (AD-20, mixDeckChunk/currentFrame) stays on real System.nanoTime() and is
+    // deliberately NOT routed through this seam - pacing is a wall-clock real-time budget, the
+    // frame clock is the render authority. Defaulted so production callers are unaffected.
+    private val nanoTime: () -> Long = System::nanoTime,
+) : AudioEnginePort {
     private val snapshotHolder = SnapshotHolder()
     private val frameCounter = AtomicLong(0)
     private val underrunCounter = AtomicLong(0)
@@ -485,13 +492,43 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             val nonIdentity = tempo != null && tempo > 0f && abs(tempo - 1f) >= IDENTITY_TEMPO_EPSILON
             if (nonIdentity) ensureStretcher(deckId)
             val wasEngaged = source.stretchProducerEngaged
+            val prevTarget = source.stretchTargetTempo
+            // Story 5.14: a committed-tempo change while the deck is ALREADY engaged (a user
+            // tempo-slider drag, speed-bump, or automation tempo move) must re-base the pacing
+            // clock too. Otherwise the next producer step re-prices `owed = elapsed x SAMPLE_RATE x
+            // target` against the whole pre-change elapsed budget at the NEW target - tempo up
+            // bursts the decode-ahead, tempo down stalls the producer into silence. Same bug class
+            // the 2026-09-27 pause re-base patched (see setDecodedSourcePaused).
+            //
+            // Desktop-only: Android has NO equivalent pacing clock to mis-re-base - SoundTouch there
+            // runs inside the audio callback (OboeEngine::stretchDeck) pulling straight from the
+            // input buffer, so there is no owed-input budget and no re-base to get wrong. Do not
+            // mirror this change in OboeEngine.cpp / OboeEngine.h.
+            val targetChanged = nonIdentity && wasEngaged && prevTarget.isFinite() && prevTarget != tempo
             source.stretchTargetTempo = if (nonIdentity) tempo else Float.NaN
             source.stretchProducerEngaged = nonIdentity
+            // One nanoTime() read per deck per publish, reused for the elapsed term and the new
+            // anchor - reading twice would fold the gap between the reads into the budget.
+            val now = nanoTime()
             if (nonIdentity && !wasEngaged) {
                 // Rising edge of engagement: reset the pacing accumulator so the producer repays
                 // one lookahead FIFO fill, never the whole track.
-                source.stretchProducerEngagedNanos = System.nanoTime()
+                source.stretchProducerEngagedNanos = now
                 source.stretchProducerConsumedInput = 0L
+            } else if (targetChanged) {
+                // Mid-stream tempo change: re-anchor so the producer's current owed-input backlog
+                // is preserved exactly against the new anchor - continuity, no burst, no stall.
+                // backlog = elapsedOld x SAMPLE_RATE x prevTarget + LOOKAHEAD - consumedOld; we want
+                // the backlog unchanged after the re-anchor (elapsed 0), i.e.
+                // consumedNew = consumedOld - elapsedOld x SAMPLE_RATE x prevTarget. In steady state
+                // (backlog ~ 0) this is ~LOOKAHEAD, so the producer resumes at the new rate with no
+                // extra LOOKAHEAD burst. Clamped at 0 for the badly-behind case (a bounded catch-up
+                // is correct there).
+                val elapsedOldSec = (now - source.stretchProducerEngagedNanos) / 1_000_000_000.0
+                source.stretchProducerConsumedInput = (source.stretchProducerConsumedInput - elapsedOldSec * SAMPLE_RATE * prevTarget)
+                    .coerceAtLeast(0.0)
+                    .toLong()
+                source.stretchProducerEngagedNanos = now
             }
         }
     }
@@ -582,7 +619,7 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             // implies, and the outgoing deck goes silent exactly as its fade should start. A pause
             // transition (hold-release, user pause-resume) is the real anchor: re-base the pacing
             // clock on THIS moment so the budget only ever measures genuinely sounding time.
-            source.stretchProducerEngagedNanos = System.nanoTime()
+            source.stretchProducerEngagedNanos = nanoTime()
             source.stretchProducerConsumedInput = 0L
         }
         source.decodedSourcePaused = paused
@@ -842,7 +879,7 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             source.appliedStretchTempo = target
         }
 
-        val nowNanos = System.nanoTime()
+        val nowNanos = nanoTime()
         val elapsedSec = (nowNanos - source.stretchProducerEngagedNanos) / 1_000_000_000.0
         val inputOwedFrames = elapsedSec * SAMPLE_RATE * target + STRETCH_LOOKAHEAD_FRAMES
         val allowed = (inputOwedFrames - source.stretchProducerConsumedInput).toInt().coerceIn(0, STRETCH_INPUT_CHUNK_FRAMES)

@@ -14,6 +14,7 @@ import com.ocbpautomixer.core.core.EqState
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -450,8 +451,11 @@ class DesktopAudioEngineTest {
         }
     }
 
-    private fun engineWithFake(fake: FakeSoundTouchPort): DesktopAudioEngine =
-        DesktopAudioEngine(soundTouchFactory = { fake })
+    private fun engineWithFake(
+        fake: FakeSoundTouchPort,
+        nanoTime: () -> Long = System::nanoTime,
+    ): DesktopAudioEngine =
+        DesktopAudioEngine(soundTouchFactory = { fake }, nanoTime = nanoTime)
 
     @Test
     fun `identity or absent tempo bypasses the stretcher entirely - advancement stays exactly 1-to-1`() {
@@ -495,6 +499,90 @@ class DesktopAudioEngineTest {
         assertTrue(
             engine.postStretchRingFramesForTest(DeckId.DECK_1) <= 4800,
             "the post-stretch ring stays bounded - the producer never over-produces past the decode-ahead",
+        )
+    }
+
+    // --- Story 5.14: mid-stream tempo-change pacing re-base ---
+
+    /** Drives [DesktopAudioEngine.stretchProducerStep] to steady state (backlog ~0) at the current
+     *  fake clock, draining nothing: emissions stay under the post-stretch ring capacity for the
+     *  budgets these tests use, so the space gate never interferes. */
+    private fun paceToSteadyState(engine: DesktopAudioEngine, deckId: DeckId) {
+        while (engine.stretchProducerStep(deckId)) {
+            // consume what real time has made owed; stops when `allowed <= 0`
+        }
+    }
+
+    @Test
+    fun `a mid-stream tempo change while engaged re-bases pacing - a slower target does not stall the producer`() {
+        // Story 5.14 regression: a committed tempo change while ALREADY engaged must not re-price
+        // the whole pre-change elapsed budget at the new target. Sub-unity (slower) used to stall
+        // the producer: `owed` at the new rate could never catch the already-consumed frames, so it
+        // emitted silence while the frame clock kept advancing.
+        val fake = FakeSoundTouchPort(outputRatio = 1.0)
+        var now = 0L
+        val engine = engineWithFake(fake, nanoTime = { now })
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        engine.yieldDecodeRingForTest(DeckId.DECK_1)
+        pushFrames(engine, DeckId.DECK_1, 60_000)
+
+        // Engage at t=0 with an exact-binary 1.5x rate (exact pacing arithmetic).
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 1.5f)))
+
+        // 0.5s of real time elapses; pace to steady state:
+        // owed = 0.5 x 48000 x 1.5 + 4800 = 40800 frames consumed.
+        now = 500_000_000L
+        paceToSteadyState(engine, DeckId.DECK_1)
+        assertEquals(60_000 - 40_800, engine.decodeRingFramesForTest(DeckId.DECK_1), "steady at the 1.5x budget")
+
+        // Mid-stream change to a slower target at the SAME instant - previously the clock was not
+        // re-based, so the deck stalled until the stale anchor caught up.
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 0.5f)))
+
+        // 100ms later the re-based producer must resume at the new rate (0.1 x 48000 x 0.5 = 2400).
+        now += 100_000_000L
+        assertTrue(engine.stretchProducerStep(DeckId.DECK_1), "the producer keeps pace after a slower mid-stream change")
+        assertEquals(
+            60_000 - 40_800 - 2_400,
+            engine.decodeRingFramesForTest(DeckId.DECK_1),
+            "consumption resumes at the new rate after a slower mid-stream change",
+        )
+    }
+
+    @Test
+    fun `a mid-stream tempo change while engaged re-bases pacing - a faster target does not burst the decode-ahead`() {
+        // Story 5.14 regression: the mirror case. Without a re-base, a faster mid-stream change
+        // re-priced the whole pre-change elapsed budget at the new target and let the producer
+        // swallow a full 2400-frame chunk the instant the tempo changed, bursting the decode-ahead.
+        val fake = FakeSoundTouchPort(outputRatio = 1.0)
+        var now = 0L
+        val engine = engineWithFake(fake, nanoTime = { now })
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        engine.yieldDecodeRingForTest(DeckId.DECK_1)
+        pushFrames(engine, DeckId.DECK_1, 60_000)
+
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 1.5f)))
+        now = 500_000_000L
+        paceToSteadyState(engine, DeckId.DECK_1)
+        assertEquals(60_000 - 40_800, engine.decodeRingFramesForTest(DeckId.DECK_1), "steady at the 1.5x budget")
+
+        // Mid-stream change to a FASTER target at the SAME instant: no real time has passed, so
+        // nothing is owed - the producer must not consume yet.
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_1 to 2.0f)))
+        assertFalse(engine.stretchProducerStep(DeckId.DECK_1), "no real time elapsed after the change: nothing owed, no burst")
+        assertEquals(
+            60_000 - 40_800,
+            engine.decodeRingFramesForTest(DeckId.DECK_1),
+            "the decode-ahead is not burst on a faster mid-stream change",
+        )
+
+        // 10ms later it consumes exactly the new rate's worth (0.01 x 48000 x 2.0 = 960 frames).
+        now += 10_000_000L
+        assertTrue(engine.stretchProducerStep(DeckId.DECK_1))
+        assertEquals(
+            60_000 - 40_800 - 960,
+            engine.decodeRingFramesForTest(DeckId.DECK_1),
+            "resumes at the new rate with no residual burst",
         )
     }
 
