@@ -1,5 +1,5 @@
 # generated: 2026-08-13
-# last_updated: 2026-10-17
+# last_updated: 2026-10-18
 # project: OCBP Auto Mixer
 # project_key: NOKEY
 # tracking_system: file-system
@@ -455,7 +455,7 @@ development_status:
    # DECK 2 individually. Gating: the shared transport cluster (Play/Pause/Skip/Stop) and the
    # 3 mix-window BAR buttons are auto-mix controls shown only when auto-mix is engaged; the
    # per-deck START/STOP + CUE show only when disengaged. Added FR-2.6. Approved 2026-10-10.
-   5-11-per-deck-start-stop-cue-and-auto-mix-gating: done
+  5-11-per-deck-start-stop-cue-and-auto-mix-gating: done
    # Project-owner change 2026-10-15 (not from epics.md): a new-track tap only LOADS
    # (transport STOPPED, identity intact, silence) — the start is owned by AUTO MIX when
    # engaged (arm-as-next-blended when a reference deck plays; engine-start + pick-grace
@@ -464,7 +464,7 @@ development_status:
    # removed. DeckTrackLoaded also projects STOPPED; manual picks record an override MixPlan
    # (AD-6). Delivered + self-reviewed via the quick-dev flow from baseline 5c683fc; all
    # suites green; 2 findings deferred (deferred-work.md).
-   5-12-track-tap-loads-stopped-auto-mix-owns-start: done
+  5-12-track-tap-loads-stopped-auto-mix-owns-start: done
     # Project-owner request 2026-10-17 (branch feature/advanced-mixology): the deck ± jog buttons
     # are wired on the control side (DeckJogNudged -> DeckState.jogPhaseOffset, PHASE resume timer)
     # but dead on the audio side - nothing in either engine reads the nudge, so the buttons are
@@ -473,7 +473,39 @@ development_status:
     # frame-indexed bend schedule committed on RenderSnapshot by the control thread; engines
     # evaluate only. 1/8-beat net shift, ±1-beat accumulated cap, pause-revoke, position stays in
     # the single post-stretch audible space (audiblePositionFrames). Filed ready-for-dev.
-       5-13-jog-rate-bend-audible-nudge: done
+  5-13-jog-rate-bend-audible-nudge: done
+    # Code-review / architecture follow-up 2026-10-18 (branch feature/advanced-mixology): found
+    # during Story 5.13's AD-25 architecture review and deliberately NOT coupled to it (adding a
+    # third interaction to the fragile desktop stretch producer inside the jog story was judged too
+    # risky). DesktopAudioEngine.publish() re-bases the stretch producer's pacing clock
+    # (stretchProducerEngagedNanos/stretchProducerConsumedInput) ONLY on the rising edge of
+    # engagement and on pause-release; a committed-tempo change while the deck is ALREADY engaged
+    # (user tempo-slider drag, speed-bump, or an automation tempo move mid-transition) re-prices
+    # owed = elapsed x SAMPLE_RATE x target against the whole elapsed budget at the new target -
+    # tempo up bursts the decode-ahead, tempo down stalls the producer into silence. Same bug class
+    # as the 2026-09-27 pause re-base. Desktop ONLY: Android applies SoundTouch in-callback with no
+    # owed-budget (OboeEngine.cpp stretchDeck), so no C++ change. Fix = backlog-preserving re-anchor
+    # on a mid-stream target change + an injectable nano-time seam so the budget is unit-testable.
+    # Filed from the ARCHITECTURE-SPINE Deferred row + .memlog.md (gap) 2026-10-17. ready-for-dev.
+  5-14-desktop-stretch-producer-midstream-tempo-rebase: review
+
+  # Analysis Enhancements Increment (2026-10-18): structure-aware auto-mix. Source:
+  # prds/prd-OCBP Auto Mixer-2026-10-18/ (prd.md + addendum.md) + ARCHITECTURE-SPINE
+  # AD-26/27/28 (+ AD-13 capture-scope amendment). Engine-facing only — no manual
+  # control, no AUTO MIX control-mode change. Epics 6 (analysis lane) and 7 (auto-mix
+  # integration) added to epics.md; 6 new stories filed as backlog. Increment-local
+  # requirement IDs are ENH FR-1..8 / ENH NFR-A..E.
+  epic-6: backlog
+  6-1-structure-detector-build-spike-raw-signal-port-extension: backlog
+  6-2-beat-grid-derivation-beatgridding: backlog
+  6-3-outro-anatomy-classification-mix-out-point: backlog
+  6-4-phrase-analysis-labelled-arrangement-map: backlog
+  epic-6-retrospective: optional
+
+  epic-7: backlog
+  7-1-structure-aware-transition-scheduling: backlog
+  7-2-graceful-degradation-picker-unchanged: backlog
+  epic-7-retrospective: optional
 
 
 action_items:

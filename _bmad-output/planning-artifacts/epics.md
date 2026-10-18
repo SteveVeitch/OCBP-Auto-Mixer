@@ -3,12 +3,15 @@ stepsCompleted:
   - step-01-validate-prerequisites
   - step-02-design-epics
   - step-03-create-stories
+  - step-04-final-validation
 inputDocuments:
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-08-13/prd.md
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-08-13/addendum.md
   - planning-artifacts/architecture/architecture-OCBP Auto Mixer-2026-08-13/ARCHITECTURE-SPINE.md
   - planning-artifacts/ux-designs/ux-OCBP Auto Mixer-2026-08-13/DESIGN.md
   - planning-artifacts/ux-designs/ux-OCBP Auto Mixer-2026-08-13/EXPERIENCE.md
+  - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-10-18/prd.md
+  - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-10-18/addendum.md
 ---
 
 # OCBP Auto Mixer - Epic Breakdown
@@ -636,5 +639,214 @@ So that everything I learn on one target works on the other (NFR-1, AD-19).
 **And** both view states work on both targets — two-deck unfolded, and single-deck folded landscape on the Fold7 / selectable folded on Windows (AD-19).
 **And** the Android Auto skip path and the phone skip path produce the same outcome (AD-17).
 **And** any parity gap found is fixed in `sharedCore` first (single source of behavior), never papered over with a platform branch (AD-3, AD-18).
+
+<!-- ============================================================================
+     ANALYSIS ENHANCEMENTS INCREMENT (added 2026-10-18)
+     Source: prds/prd-OCBP Auto Mixer-2026-10-18/ (prd.md + addendum.md)
+     Architecture: ARCHITECTURE-SPINE.md AD-26/27/28 + AD-13 capture-scope amendment
+     Engine-facing only — no manual control, no AUTO MIX control-mode change.
+     Increment-local IDs are ENH FR-n / ENH NFR-n (see the spine's capability map).
+     ============================================================================ -->
+
+## Analysis Enhancements Increment — Structure-Aware Auto-Mix
+
+This increment ships the deferred structure lane: **Beatgridding**, **Outro Anatomy**, **Phrase
+Analysis**, and the **AUTO MIX integration** that consumes them. The user picks the music; the
+engine uses the new signals automatically. It is the deferred remainder of MVP PRD FR-3.2 and the
+architecture Deferred row "Phrase/structure detection"; the analysis-versioned sidecar interface
+held, so it lands without core re-architecture.
+
+### Functional Requirements (increment)
+
+- **ENH FR-1** Per-track Beat Grid — a Beat Grid (true Downbeat anchor + measured tempo) per track,
+  stored in the Analysis Sidecar; a grid whose confidence is too low is not used. (UJ-1)
+- **ENH FR-2** Off-Grid Intro handling — the grid latches onto the steady rhythm; an
+  acoustic/ambient/uneven-pickup opening is not treated as bar 1 and the true Downbeat is resolved.
+  (UJ-1)
+- **ENH FR-3** Outro classification + Mix-Out Point — classify each ending as DJ-Friendly /
+  Musical-Cold / Uneven and record a Mix-Out Point. (UJ-2)
+- **ENH FR-4** Arrangement map — a Phrase map (ordered Intro/Up/Down/Drop/Outro labels with
+  boundaries) at 4/8/16/32-bar granularity. (UJ-3)
+- **ENH FR-5** Phrase-aligned transition start — start a transition on a Phrase Boundary of the
+  playing pattern, within the existing Mix Window. (UJ-3)
+- **ENH FR-6** Mix-Out-Point exit — complete the outgoing transition at/before the outgoing track's
+  Mix-Out Point; no blend runs into a beatless/broken ending. (UJ-2)
+- **ENH FR-7** Graceful degradation — a track lacking the new analysis is still mixed on the MVP
+  heuristic; no stall, no dead air, no shrunken pool. (UJ-1, UJ-3)
+- **ENH FR-8** Picker unchanged — scoring stays harmonic-key + BPM (MVP FR-3.3); the new signals
+  affect transition timing/exit only, never the pick.
+
+### NonFunctional Requirements (increment)
+
+- **ENH NFR-A** All three analyses run in the Analysis Lane; never block the UI, a load, or a live
+  mix (extends AD-8).
+- **ENH NFR-B** Identical behaviour on Android and Windows (extends MVP NFR-1).
+- **ENH NFR-C** Per-track analysis stays bounded in time so the AD-8 bounded-wait commit stays
+  viable (`[ASSUMPTION: a few seconds/track on the Fold7]`; exact budget set at the build spike).
+- **ENH NFR-D** New data is additive, presence-gated sidecar fields; **no Analysis Version bump**;
+  schema stays stable (extends AD-9; AD-26). The version is reserved for detector
+  raw-signal-semantics changes.
+- **ENH NFR-E** BPM/key MP3 tag read/write is unchanged; the new data is not written to tags.
+
+### Additional Requirements (increment, from Architecture)
+
+- **AD-26** Structure outputs are **sidecar-only and additive**: derived docs are nullable fields on
+  the versioned `analysis` row (`waveform_overview` precedent), presence-gated; **no
+  `CURRENT_VERSION` bump**; two schemas (port = raw-signal contract, sidecar = core-derived
+  outputs); a **derivation fingerprint** distinguishes staleness from absence; the control thread is
+  the sole sidecar reader/writer.
+- **AD-27** Structure derivation is **pure core logic** in sharedCore over **raw signals only** from
+  the detection port (beat positions, Downbeat/anchor candidates, a coarse energy/novelty envelope);
+  the derived grid carries a **persisted confidence** marker and the tag fast-path `Bpm`-grid an
+  explicit **derived-from-BPM-only** marker (legacy unmarked grids read as unmarked fallback and are
+  backfilled); **low-confidence ≠ analysis-pending**; the AD-8 commit gate stays the MVP predicate
+  and is **not extended**; the detector pin gains a **license axis**.
+- **AD-28** The scheduler — one owned function — starts on a Phrase Boundary and completes at/before
+  the Mix-Out Point; picker scoring and the no-repeat pool are **untouched**; a **precedence total
+  order** applies (Mix-Out = hard ceiling; Mix Window = default duration, not a floor; start = the
+  latest viable Phrase Boundary; then bar-phase degrade; then a shortened exit with a
+  minimum-envelope floor); positions are stored in **source-file frames at the 48 kHz anchor** and
+  converted once at schedule time; the chosen start + Mix-Out Point are recorded in the **MixPlan**;
+  signals are control-thread reads only, never the audio-facing snapshot.
+- **AD-13 (amended 2026-10-18)** Structure capture uses a **separate, low-priority paced side
+  decode off the playback path**; MVP fields keep the decode-ahead stream; the per-track capture
+  budget is set by the increment's first build spike.
+- **AD-11 (footnote, 2026-10-18)** The keyless `phrase_points` placeholder is **superseded**;
+  derived structure lives as serialized docs on the versioned `analysis` row.
+- **AD-10** The concrete detector library remains the build-spike pin (AD-26/27 fix *where* the
+  logic lives, not *which* algorithm), with the license axis evaluated.
+
+### FR Coverage Map (increment)
+
+- ENH FR-1, FR-2: Epic 6 — Beatgridding (sharedCore derivation + port raw signals) (AD-26/27)
+- ENH FR-3: Epic 6 — Outro Anatomy (AD-26/27)
+- ENH FR-4: Epic 6 — Phrase Analysis (AD-26/27)
+- ENH FR-5, FR-6: Epic 7 — Phrase-aligned start + Mix-Out-Point exit (AD-28/21/20)
+- ENH FR-7, FR-8: Epic 7 — Graceful degradation + picker unchanged (AD-28/7/8)
+- ENH NFR-A–E: span Epics 6 & 7 (AD-8/9/11/14/26)
+
+## Epic List (increment)
+
+### Epic 6: Structure-Aware Analysis Lane
+The analysis lane learns each track's true beat grid, ending anatomy, and phrase arrangement — persisted additively in the sidecar, never blocking playback.
+**FRs covered:** ENH FR-1, ENH FR-2, ENH FR-3, ENH FR-4
+
+### Epic 7: Structure-Aware Auto-Mix
+The engine starts transitions on phrase boundaries and completes them at the outgoing track's Mix-Out Point, degrading cleanly when the new analysis is absent.
+**FRs covered:** ENH FR-5, ENH FR-6, ENH FR-7, ENH FR-8
+
+---
+
+## Epic 6: Structure-Aware Analysis Lane
+
+The analysis lane learns each track's true beat grid, ending anatomy, and phrase arrangement — persisted additively in the sidecar (AD-26), derived as pure core logic over raw port signals (AD-27), and never blocking playback (ENH NFR-A).
+
+**Prerequisite:** the MVP analysis lane (Story 2.2 `Analyzer`/detection port, Story 2.11 bpm/beat-grid into `DeckState`) and the sidecar store (AD-9) are `done`.
+
+### Story 6.1: Structure detector build spike + raw-signal port extension
+
+As a user,
+I want one structure-analysis lane that produces raw beat/structure signals on both targets,
+So that everything built on top of it is shared and never blocks playback (ENH NFR-A; AD-10/AD-27).
+
+**Acceptance Criteria:**
+
+**Given** the AD-10 build spike,
+**When** the candidate structure detector is exercised on Android ART and the desktop JVM,
+**Then** a KMP-viable detector is pinned that emits **raw signals only** — beat positions, Downbeat/anchor candidates, and a coarse energy/novelty envelope — through `platformAudio`'s detection port, and the **license axis** is evaluated (no distribution-incompatible licence; SoundTouch is LGPL) (AD-27, AD-10).
+**And** the detection port's output schema (the **raw-signal** contract, distinct from the sidecar contract) is extended for these signals; `AnalysisResult.CURRENT_VERSION` is bumped only if detector **raw-signal semantics** change (AD-26).
+**And** whole-track capture runs on a **separate, low-priority paced side decode off the playback path** (AD-13 amendment), and its per-track wall-clock is **measured on the Fold7**, fixing the ENH NFR-C budget.
+**And** the sidecar gains the additive, presence-gated derived-document fields (nullable, `waveform_overview` precedent) on the versioned `analysis` row, plus a **derivation fingerprint**; there is **no `CURRENT_VERSION` bump** and no use of the keyless `phrase_points` placeholder (AD-26, AD-11 footnote).
+**And** the lane never blocks the UI, a track load, or a live mix, and the audio thread never touches the sidecar (ENH NFR-A, AD-14).
+
+### Story 6.2: Beat Grid derivation (Beatgridding)
+
+As a user,
+I want each track's true beat grid,
+So that a blend stays in time even when the track opens off-grid (ENH FR-1, ENH FR-2; UJ-1).
+
+**Acceptance Criteria:**
+
+**Given** a track whose raw signals have been captured (Story 6.1),
+**When** sharedCore derives its Beat Grid,
+**Then** derivation is pure, deterministic Kotlin in `commonMain` producing a **true Downbeat anchor + measured tempo** (AD-27, AD-18), persisted as an additive sidecar document (AD-26).
+**And** for an Off-Grid Intro (acoustic/ambient opening or uneven pickup), bar 1 resolves to the first beat of the steady grid, **not to file position zero** (ENH FR-2).
+**And** the derived grid carries a **persisted confidence** value/marker; a low-confidence grid is marked and the engine falls back to the MVP BPM-downsampled heuristic with no stall (ENH FR-1, AD-27).
+**And** a grid sourced from the tag fast-path is written with an explicit **derived-from-BPM-only** marker, and a legacy (pre-increment) unmarked grid row reads as an **unmarked fallback** and is backfilled on next encounter (AD-27).
+**And** every analyzed track ends with either a measured grid, a marked fallback, or an explicit low-confidence marker — never silently un-gridded (ENH FR-1, AD-27).
+**And** bar/beat/phase scheduling uses the measured grid in place of the fallback **only** when it is present and confident (ENH FR-1).
+
+### Story 6.3: Outro Anatomy — classification + Mix-Out Point
+
+As a user,
+I want the engine to know how each track ends and where to exit it,
+So that a blend never keeps running over a beatless or broken ending (ENH FR-3; UJ-2).
+
+**Acceptance Criteria:**
+
+**Given** a track whose raw signals have been captured (Story 6.1),
+**When** sharedCore derives its Outro anatomy,
+**Then** it classifies the ending as **DJ-Friendly**, **Musical/Cold**, or **Uneven** and records a **Mix-Out Point**, both persisted as additive sidecar documents (ENH FR-3, AD-26/27).
+**And** a DJ-Friendly Outro's Mix-Out Point sits at the start of its stripped ending block; a Musical/Cold Outro's sits before the beat drops out; an Uneven Outro's sits at the **nearest viable Phrase Boundary** (ENH FR-3).
+**And** no DJ-style loop-to-extend is applied to an Uneven Outro in this increment (ENH FR-3 non-goal).
+**And** every analyzed track ends with an Outro classification and a Mix-Out Point; when derivation is low-confidence it serves the MVP behaviour rather than stalling (AD-27).
+**And** derivation is pure core logic over the port's raw signals — no platform-specific structure code (AD-27, AD-18).
+
+### Story 6.4: Phrase Analysis — labelled arrangement map
+
+As a user,
+I want each track's arrangement mapped into labelled phrases,
+So that transitions have musical boundaries to align to (ENH FR-4; UJ-3).
+
+**Acceptance Criteria:**
+
+**Given** a track whose raw signals have been captured (Story 6.1),
+**When** sharedCore derives its Phrase map,
+**Then** it produces ordered **Phrase Labels** (Intro / Up / Down / Drop / Outro) with boundaries at 4/8/16/32-bar granularity, persisted as an additive sidecar document (ENH FR-4, AD-26/27).
+**And** every Phrase boundary falls on a **bar line of the track's Beat Grid** (ENH FR-4).
+**And** the map exposes, at minimum, boundaries usable as transition start points and an Outro block usable to bound a transition (ENH FR-4).
+**And** an un-analyzed track has no Phrase map and is scheduled via the MVP fallback (ENH FR-7 groundwork).
+**And** derivation is pure core logic over the port's raw signals (AD-27, AD-18).
+
+---
+
+## Epic 7: Structure-Aware Auto-Mix
+
+The engine consumes the three signals with no user action and no control-mode change (AD-28): transitions start on a Phrase Boundary and complete at the outgoing track's Mix-Out Point, within the existing Mix Window, degrading to the MVP heuristic when the new signals are absent.
+
+**Prerequisite:** Epic 6 (`done`) — the sidecar carries derived structure; the picker (Story 3.1) and the frame-position scheduler (Story 3.2) are `done`.
+
+### Story 7.1: Structure-aware transition scheduling (phrase start + Mix-Out-Point exit)
+
+As a user,
+I want transitions to start on a phrase and finish before the outgoing track breaks down,
+So that a hands-free set reads as intentional (ENH FR-5, ENH FR-6; UJ-2, UJ-3).
+
+**Acceptance Criteria:**
+
+**Given** a committed next track and the outgoing track's Phrase map + Mix-Out Point,
+**When** the mix window approaches,
+**Then** the transition's start frame corresponds to a **Phrase Boundary** of the playing pattern and the envelope completes **at or before the outgoing track's Mix-Out Point** (ENH FR-5, ENH FR-6, AD-28).
+**And** scheduling is **one owned function** using Story 3.2's frame-position target mechanism — the existing Mix Window (16/32/64 bars) governs the envelope duration over that start (ENH FR-5, AD-20/28).
+**And** the **precedence total order** holds: Mix-Out Point is a hard ceiling; the Mix Window is a default duration (not a floor) and may compress; the start snaps to the latest Phrase Boundary that still allows a viable envelope; if none qualifies it degrades to a **bar-phase start**, and failing that exits with a shortened envelope at a defined minimum-envelope floor rather than dead-airing (AD-28).
+**And** all sidecar positions are read in **source-file frames at the 48 kHz anchor** and converted into the audible space (committed tempo + the AD-25 bend term) **exactly once, at schedule time** in sharedCore's grid math (AD-28).
+**And** the chosen start boundary, the Mix-Out Point, and which signals fed the decision are written into the **MixPlan** (ENH FR-5, AD-6/28).
+**And** the signals are **control-thread reads only** — never mixed into the audio-facing `DeckState`/`MixerState` snapshot (AD-28, AD-14), and the "Next track in N bars" microcopy stays schedule-driven (UX-DR25).
+
+### Story 7.2: Graceful degradation + picker unchanged
+
+As a user,
+I want the improvements to cost nothing when a track isn't analyzed, and the pick to stay the same,
+So that nothing stalls, dead-airs, or shrinks my library's usable pool (ENH FR-7, ENH FR-8; UJ-1, UJ-3).
+
+**Acceptance Criteria:**
+
+**Given** a track with no Beat Grid / Phrase map / Outro classification at mix time,
+**When** the engine mixes it,
+**Then** it falls back to the MVP behaviour (BPM + harmonic pick, Beat Grid fallback, time-in-track window) — no stall, no skip, no dead air (ENH FR-7).
+**And** the AD-8 bounded-wait-for-analysis commit behaviour is unchanged, and absence of the new analysis never shrinks the eligible picker pool (ENH FR-7, SM-C2).
+**And** the picker's scoring stays harmonic-key + BPM (MVP FR-3.3): for the same pool and playing track, the chosen next track is identical to the MVP picker's choice; the new signals affect only when/how a committed track is blended in (ENH FR-8, AD-28).
+**And** a low-confidence signal degrades to MVP behaviour and is **not** treated as analysis-pending (no AD-8 bounded wait) (AD-27).
+**And** behaviour is identical on Android and Windows (ENH NFR-B) and the BPM/key MP3 tag read/write is unchanged (ENH NFR-E).
 
 

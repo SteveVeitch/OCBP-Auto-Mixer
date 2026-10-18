@@ -4,14 +4,16 @@ type: architecture-spine
 purpose: build-substrate
 altitude: initiative
 paradigm: 'layered with a pure decision core (control thread) + lock-free real-time render layer (pull-based DSP graph)'
-scope: Android Fold7 + Windows 11 auto-DJ mixer — local-file auto-mix engine, decks & control surface, sessions & persistence, Android Auto projection, functional parity across targets
+scope: Android Fold7 + Windows 11 auto-DJ mixer — local-file auto-mix engine, decks & control surface, sessions & persistence, Android Auto projection, functional parity across targets; analysis-lane structure awareness (beat-grid + phrase + outro) feeding phrase-aligned auto-mix
 status: final
 created: 2026-08-13
-updated: 2026-10-17
+updated: 2026-10-18
 binds: [product-wide]
 sources:
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-08-13/prd.md
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-08-13/addendum.md
+  - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-10-18/prd.md
+  - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-10-18/addendum.md
 companions: []
 ---
 
@@ -27,13 +29,16 @@ against the frame clock's timeline.
 
 - **sharedCore** — the decision core (control thread): pure, deterministic mixing state
   machine. Owns MixerState, the command/reducer pipeline, MixPlan picking, analysis
-  *orchestration* (worker lifecycle, sidecar versioning, results merge — pure logic),
-  metadata, persistence. Zero-platform Kotlin. Expresses every timing decision as a
+  *orchestration* (worker lifecycle, sidecar versioning, results merge — pure logic) and
+  **structure derivation** (Beat Grid anchor, Phrase map, Outro classification, Mix-Out
+  Point — pure logic over the detection port's raw signals, AD-27), metadata, persistence.
+  Zero-platform Kotlin. Expresses every timing decision as a
   frame-position target on the master clock; never reads wall-clock (AD-20).
 - **platformAudio** — the real-time render layer: pull-based DSP render graph
   (per-deck decode ring buffer → time-stretch/pitch → 3-band EQ → gain → mixer/crossfader →
-  master → sink) plus the native analysis-DSP kernels (BPM/beat-grid/key detection via a
-  detection port). The render callback only reads state and decoded frames; it never decides.
+  master → sink) plus the native analysis-DSP kernels (raw BPM/beat-grid/key/beat-position/
+  downbeat/energy signals via a detection port — AD-10; the core derives structure from
+  them, AD-27). The render callback only reads state and decoded frames; it never decides.
 - **composeApp** — pure projection: reads MixerState, emits commands. No mutation, no
   rendering logic.
 
@@ -172,8 +177,12 @@ flowchart TD
   verifies the KMP-viable choice for both targets) with a defined degradation path: key read
   from the MP3 tag when present, Camelot-unchecked BPM-only match as fallback; beat grid from
   the BPM-downsampled grid. Detection data therefore has a single source: the sidecar, filled
-  by the detection port. Softens FR-3.2 in MVP; FR-2.2 "phrase markers as discovered" is not
-  reachable until that lane ships.
+   by the detection port. **(2026-10-18)** the "port output schema = sidecar contract" identity
+   holds **only for the MVP fields** (bpm / key / grid-from-sample); the increment's
+   derived-structure sidecar contract is the *core's output* (AD-27) — see AD-26; do not re-derive
+   that the port emits phrase/outro fields. FR-3.2's structure lane now ships (2026-10-18
+   increment); FR-2.2 "phrase markers as discovered" are backed by the Phrase map (rendering them
+   is a separate UI story).
 
 ### AD-11 — SQLDelight shared schema
 
@@ -181,7 +190,10 @@ flowchart TD
 - **Prevents:** dual-schema drift between Android and Windows targets
 - **Rule:** one shared SQL schema (tracks, tags, phrase points, analysis version,
   pool/no-repeat state) compiled for Android + Desktop; library filtering
-  (Genre/Artist/Album/Year) and pool state are plain SQL.
+  (Genre/Artist/Album/Year) and pool state are plain SQL. **(2026-10-18)** the `phrase_points`
+  placeholder table is **superseded** for the increment — derived structure is stored as serialized
+  documents on the versioned `analysis` row (AD-26); a later story may replace the placeholder with
+  keyed, version-stamped rows, but the keyless/versionless shape is not used.
 
 ### AD-12 — kotlinx.serialization for all persistence
 
@@ -206,8 +218,18 @@ flowchart TD
   thread. **Underrun policy:** if the callback finds an empty deck ring buffer, the render
   graph emits silence while the master clock keeps advancing (scheduling stays on the musical
   frame — no replan, no hold) and logs the underrun; decode-ahead refills. Format support =
-  what the port decodes; no bundled ffmpeg in MVP; a decode-port interface exists for later
-  extension.
+   what the port decodes; no bundled ffmpeg in MVP; a decode-port interface exists for later
+   extension. **Analysis capture scope (2026-10-18):** the *MVP* fields (bpm / key / grid) may be
+   sourced from the decode-ahead lane's float stream; but the increment's **structure fields**
+   (Phrase map, Outro classification, Mix-Out Point) need **whole-track capture**, which runs on
+   the analysis lane's **own, separate, low-priority paced decode** — *not* the deck's playback
+   ring (bounded and forward-only; it cannot assemble a whole-track envelope before commit, and a
+   concurrent codec instance on it previously caused playback underruns). The earlier
+   "decode-ahead feeds the analysis lane" sentence is therefore **narrowed to the MVP fields
+   only**. The whole-track capture cost is materially longer than the MVP sampling window —
+   acceptable because the AD-8 commit wait is bounded and AD-28's degradation covers
+   not-yet-derived tracks; the exact per-track budget is the increment's **first build spike**,
+   ahead of the detector-library pin.
 
 ### AD-14 — Single lock-free audio thread
 
@@ -364,12 +386,125 @@ flowchart TD
   `sharedCore` commonMain; the desktop engine applies it directly and the Android callback carries
   a synced port of the per-sample kernel, with the committed schedule crossing as data.
 
+### AD-26 — Analysis enhancement outputs are sidecar-only and additive (not a version bump)
+
+- **Binds:** analysis worker (AD-8), analysis sidecar + SQLDelight schema (AD-9, AD-11), detection
+  port output contract (AD-10, AD-27), every signal consumer
+- **Prevents:** two consumers reading divergent sidecar shapes; an MP3-tag write from an analysis
+  refresh (contradicting NFR-E); a gratuitous `CURRENT_VERSION` bump routing the whole library
+  through the shipped stale→`clearBpmTag`+re-detect path; a silent reuse of a pre-increment row as
+  if it were complete; a fractured "which schema is the port contract" reading vs AD-27
+- **Rule:** the new derived analysis — the **Beat Grid** (Downbeat anchor + measured tempo), the
+  **Phrase map** (Intro / Up / Down / Drop / Outro with boundaries), and the **Outro classification
+  + Mix-Out Point** — is written **only** to the analysis sidecar (AD-9), never to MP3 tags; the
+  BPM/key tag read/write behaviour is unchanged (no new tag slots, interop surface fixed).
+  **Two schemas, not one:** the detection port's output schema is the **raw-signal** contract
+  (AD-27); the **sidecar contract** is the core-derived outputs. AD-10's "the port's output schema
+  is the versioned sidecar contract" identity holds **only for the MVP fields** (bpm / key /
+  grid-from-sample); for the derived-structure fields the sidecar contract is the core's output, so
+  swapping the underlying detector *still* does not touch the core (the AD-10 guarantee is
+  preserved, not inverted). **Additive, not a version bump:** the new fields are added as nullable
+  sidecar fields — serialized documents on the versioned `analysis` row (the `waveform_overview`
+  precedent) — NULL on a pre-increment row, presence-gated and backfilled per consumer. There is
+  **no `CURRENT_VERSION` bump** for this increment: a pre-increment row's bpm/key/grid is correct
+  (only the new fields are missing), so a bump would send every row down the resolver's stale path
+  (`clearBpmTag` + full re-detect) — a tag *write* that contradicts NFR-E and a whole-library
+  re-detect wave the increment does not need. **Version owner:** `sharedCore`
+  `AnalysisResult.CURRENT_VERSION` is bumped **only** when *detector raw-signal semantics* change
+  (the 2→3 tempo-collapse class); a change to the *derivation* heuristics (pure Kotlin, AD-27) is
+  covered by the additive fields' presence, not by the version. **Raw signals are not persisted**
+  (derived outputs only), so re-derivation implies a fresh detection pass — which is exactly why the
+  version is not bumped gratuitously. **Staleness vs absence:** field presence handles *absence* (a
+  NULL field triggers derivation); a **derivation fingerprint** carried on each derived document
+  handles *staleness* (a derivation-heuristic change invalidates only the derived docs and
+  re-derives them — still with no detector `CURRENT_VERSION` bump and no BPM-tag write). Derived
+  structure is stored as serialized documents on the
+  versioned `analysis` row; the keyless/versionless `phrase_points` placeholder (AD-11) is
+  superseded for this increment (a later story may replace it with keyed, version-stamped rows — but
+  the unversioned middle ground does not survive this increment). The control thread is the sole
+  reader/writer of the sidecar; the audio thread never touches it (AD-14).
+
+### AD-27 — Structure derivation is pure core logic over raw port signals; low-confidence ≠ pending
+
+- **Binds:** analysis-lane module split (AD-18), detection port (AD-10), sharedCore analysis,
+  AD-8 commit gate, transition scheduler (AD-28)
+- **Prevents:** phrase/outro heuristics smeared into per-platform native code (untestable,
+  divergent between targets); a low-confidence result conflated with analysis-pending (a stall); a
+  track left silently un-gridded; a BPM-fallback grid mistaken for a measured grid; a fifth
+  "analyzed" predicate drifting from the others
+- **Rule:** the detection port yields **raw signals only** — beat positions, Downbeat/anchor
+  candidates, and any coarse energy/novelty envelope — as native DSP per AD-10. sharedCore derives
+  the **musical outputs** as pure, deterministic Kotlin: the Beat Grid anchor, the Phrase map, the
+  Outro classification, and the Mix-Out Point. Same module-split precedent as the picker and
+  AD-25's bend math (AD-18): canonical logic in `commonMain`, testable without audio hardware
+  (AD-2, AD-19). **Confidence is persisted, not implied:** the detector-derived Beat Grid carries a
+  persisted confidence value (or marker) beside it, and the tag fast-path's `BeatGrid.fromBpm`
+  fallback grid is written with an explicit **derived-from-BPM-only** marker, so a fallback grid is
+  never mistaken for a measured one — the scheduler can always tell them apart. Every analyzed
+  track carries either a measured grid, a marked fallback grid, or an explicit low-confidence
+  marker (no silent un-gridded track). A pre-increment grid row (written before this increment, no
+  marker) is treated as an **unmarked fallback** on read and is backfilled with the marker on next
+  encounter — so a legacy fallback grid is never mistaken for a measured one. **Confidence vs pending:** a low-confidence grid/output is
+  **not** analysis-pending — it never triggers AD-8's bounded wait (that is for *pending* analysis
+  only); it falls back to the MVP BPM-downsampled heuristic and the track mixes normally. **One
+  predicate, one owner:** AD-8's commit gate stays the **MVP predicate** (`analysisVersion` +
+  detector-complete bpm + waveform) and does **not** extend to the new fields — a
+  tag-fast-path row with no phrase data is still committable (so FR-7/SM-C2 hold: absence of the
+  new analysis never shrinks the pool or dead-airs). The new fields are checked only by the
+  scheduler's AD-28 degradation path (absent / low-confidence → current behaviour); there is no
+  fifth predicate. **Algorithm pin:** the concrete detector library that produces the raw signals
+  remains the AD-10 build-spike pin — this decision fixes *where* the logic lives, not *which*
+  algorithm — and the spike gains a **license axis** (the project already ships LGPL SoundTouch;
+  avoid a detector licence incompatible with distribution).
+
+### AD-28 — Scheduler consumes phrase start + Mix-Out Point; picker unchanged; control-thread-only
+
+- **Binds:** transition scheduler (AD-20, AD-21), picker (AD-6, AD-7), MixPlan (AD-6), the
+  render-snapshot boundary (AD-14), sidecar position space (AD-25, AD-26)
+- **Prevents:** two units re-scoring picks on the new signals (scope creep, pool shrinkage); a
+  second owner of the "when to start / when to exit" decision; a schedule against a fallback grid
+  as if measured; a dead-air exit when phrase-start × window × Mix-Out cannot be jointly
+  satisfied; a sidecar-position coordinate fracture; the new signals creeping into the audio
+  thread
+- **Rule:** the enhancement signals change **transition timing and exit only**. The scheduler
+  starts a transition on a **Phrase Boundary** of the playing pattern (FR-5) and completes the
+  outgoing deck's envelope at/before its **Mix-Out Point** (FR-6). Picker scoring is
+  **untouched** — still harmonic-key + BPM (MVP FR-3.3, AD-6/AD-7) — and the no-repeat pool
+  behaviour is unchanged; a track is never excluded from the pool merely because its new analysis
+  is absent (a stated counter-metric SM-C2, not an optimization). Four further clauses make this
+  one owned function:
+  - **Coordinate space:** every sidecar position (grid anchor, Phrase Boundary, Mix-Out Point) is
+    stored in **source-file frames at the 48 kHz decode anchor**. Conversion into the audible
+    space — including the committed tempo and the AD-25 bend term — happens **exactly once, at
+    schedule time**, in sharedCore's existing grid math. No derivation-time conversion; no second
+    deck-position convention (AD-25).
+  - **Precedence when the constraints collide** (a total order, so both units build the same
+    scheduler): the **Mix-Out Point is a hard ceiling** — the envelope is never allowed to run
+    into a beatless/broken ending (UJ-2); the Mix Window is the **default envelope duration, not a
+    floor**, so it may compress to honour the ceiling; the start snaps to the **latest Phrase
+    Boundary that still allows a viable envelope**; when no phrase boundary qualifies, the
+    scheduler degrades to a **bar-phase start** (AD-10 behaviour); failing that, it exits at the
+    Mix-Out Point with a shortened envelope rather than dead-airing. A Mix-Out Point already
+    passed, or too near to fit the minimum envelope, triggers that prompt shortened exit (a defined
+    minimum-envelope floor) — never a dead-air tail. The current track is never
+    the fallback (AD-7).
+  - **Recorded:** the chosen start boundary, the Mix-Out Point, and which signals fed the decision
+    are written into the **MixPlan** (AD-6) — this is what SM-2 measures and what makes a cycle
+    replayable.
+  - **Boundary:** the signals are **control-thread reads only** (the `musicalKey` precedent) for
+    scheduling; they are **not** mixed into the audio-thread snapshot (`DeckState`/`MixerState`
+    audio-facing fields) and never a live mutation crossing the lock-free boundary (AD-14). A
+    future UI story that renders phrase markers reads them over the existing display-data path
+    (an AD-3 read projection), never by promoting them into the audio-facing state.
+  An absent or low-confidence signal degrades to current behaviour (bar-phase + time-in-track,
+  AD-10) — never dead air.
+
 ## Consistency Conventions
 
 | Concern | Convention |
 | --- | --- |
 | Naming | Single Kotlin codebase, one name per module: `composeApp`, `sharedCore`, `platformAudio`. Domain terms: `MixerState`, `MixPlan`, `command`/`action`, decks. |
-| Data & formats | All persistence via kotlinx.serialization (AD-12); SQLDelight is the single schema source (AD-11); audio frames are float at 48 kHz (AD-15); analysis data versioned in the sidecar (AD-9); BPM/key also written to the MP3 tag via jaudiotagger for interop; raw detection DSP lives in the platformAudio detection port (AD-10). |
+| Data & formats | All persistence via kotlinx.serialization (AD-12); SQLDelight is the single schema source (AD-11); audio frames are float at 48 kHz (AD-15); analysis data versioned in the sidecar (AD-9, AD-26); BPM/key also written to the MP3 tag via jaudiotagger for interop; raw detection DSP lives in the platformAudio detection port (AD-10), while structure derivation (Beat Grid anchor, Phrase map, Outro classification, Mix-Out Point) is pure core logic over those signals (AD-27). |
 | State & cross-cutting | One MixerState projection (AD-3); mutations only through the command/action pipeline + single reducer — no direct mutation from UI; user input wins over automation per control with 3 s resume (AD-4); audio thread reads only snapshot + decode ring buffers, never stores (AD-14). |
 | Timing | All scheduling expressed as frame-position targets on the master frame clock (AD-20); never wall-clock. |
 
@@ -436,13 +571,13 @@ Minimal source tree:
   sharedCore/          # pure Kotlin, zero-platform — the decision core
     core/              # MixerState, action pipeline, single reducer, audio orchestration, frame targets (AD-20)
     picker/            # MixPlan cycle: pool -> filter no-repeat -> score -> choose -> commit
-    analysis/          # orchestration only: worker lifecycle, sidecar versioning, results merge (AD-8)
+    analysis/          # orchestration + structure derivation: worker lifecycle, sidecar versioning, results merge, beat-grid/phrase/outro derivation (AD-8, AD-27)
     metadata/          # SQLDelight schema, sidecar cache, jaudiotagger MP3 tag read/write (AD-9)
     persist/           # kotlinx.serialization session save/restore (AD-5, AD-12)
   platformAudio/       # thin real-time sinks + decoders — pull-based render graph
     android/           # Oboe low-latency sink + MediaCodec decode-ahead ring buffers
     desktop/           # WASAPI fixed-buffer sink + JavaSound/JLayer (AD-23)
-    detect/            # native analysis-DSP kernels: BPM via SoundTouch, key + beat-grid (AD-10)
+    detect/            # native analysis-DSP kernels — RAW signals only: BPM (SoundTouch), beat positions, downbeat candidates, energy envelope (AD-10, AD-27)
 ```
 
 Deployment & environments — the operational envelope:
@@ -469,15 +604,15 @@ signing, and crash reporting are deferred (see Deferred).
 | FR-1.3 Include-all (ignore filter) mode | sharedCore (metadata) | AD-11 |
 | FR-1.4 Read BPM/key tag; detect if missing; write back | sharedCore (analysis orchestration + metadata) + platformAudio (detect) | AD-8, AD-9, AD-10 |
 | FR-2.1 Two decks; folded/unfolded layouts | composeApp | AD-19, AD-1 |
-| FR-2.2 Progress line, time, phrase markers | composeApp + sharedCore | AD-3, AD-10 (phrase markers not reachable until structure lane ships) |
+| FR-2.2 Progress line, time, phrase markers | composeApp + sharedCore | AD-3, AD-10 (phrase markers now backed by the Phrase map, AD-26; rendering them is a separate UI story) |
 | FR-2.3 Per-deck 3-band EQ + master volume, bidirectional | composeApp + sharedCore + platformAudio | AD-2, AD-3, AD-4 (master volume is user-only; automation never writes it — automation drives per-deck gain/EQ via AD-21) |
 | FR-2.4 Crossfader (visible by default; hide/reveal on fold) | composeApp | AD-3, AD-19, AD-21 |
 | FR-2.5 Tempo: auto-lock, CDJ slider, speed-bump, jog | sharedCore (reducer) + composeApp + platformAudio (jog rate-bend) | AD-2, AD-3, AD-4, AD-25 |
 | FR-3.1 Detect BPM + establish beat grid | sharedCore (analysis orchestration) + platformAudio (detect) | AD-10, AD-16 |
-| FR-3.2 Bars and phrases (structure awareness) | sharedCore (analysis, pluggable lane) | AD-10 — softened in MVP; phrase detection DEFERRED |
+| FR-3.2 Bars and phrases (structure awareness) | sharedCore (analysis) + platformAudio (detect port) | AD-10, AD-26, AD-27 — structure lane now shipping (2026-10-18 increment); detector algorithm pinned at the analysis story |
 | FR-3.3 Next-track pick: BPM ±8–10% + Camelot, fallback BPM+no-repeat | sharedCore (picker) | AD-6, AD-7, AD-8 (commit requires analysis) |
-| FR-3.4 Bar/phrase-aligned transitions + volume envelope | sharedCore (core) + platformAudio (render) | AD-2, AD-10, AD-20, AD-21 |
-| FR-3.5 Mix window 8 bars, live-adjustable | sharedCore (core) | AD-10; fine-tuning beyond 8 bars DEFERRED |
+| FR-3.4 Bar/phrase-aligned transitions + volume envelope | sharedCore (core) + platformAudio (render) | AD-2, AD-10, AD-20, AD-21, AD-28 |
+| FR-3.5 Mix window live-adjustable (16/32/64 bars, default 16) | sharedCore (core) | AD-10, AD-21 |
 | FR-3.6 Override: skip the pick / force a track | sharedCore (picker + reducer) + composeApp | AD-4, AD-6 |
 | FR-4.1 Continuous auto-DJ, no dead air | sharedCore (core) | AD-2, AD-7 |
 | FR-4.2 Session survives kill/restart | sharedCore (persist) | AD-5, AD-12 |
@@ -490,17 +625,33 @@ signing, and crash reporting are deferred (see Deferred).
 | NFR-3 On-load analysis with caching; hundreds-scale library | sharedCore | AD-8, AD-9, AD-11 |
 | NFR-4 AA session continues in background/standby | composeApp (androidMain) + sharedCore | AD-17, AD-24, AD-5 |
 
+Rows below are the **Analysis Enhancements increment** (`prd-OCBP Auto Mixer-2026-10-18`); `ENH FR-n` / `ENH NFR-n` disambiguate its local IDs from the MVP PRD's dotted IDs.
+
+| Capability / Area | Lives in | Governed by |
+| --- | --- | --- |
+| ENH FR-1 / FR-2 Beatgridding — true Beat Grid + Downbeat anchor + Off-Grid Intro handling | sharedCore (analysis: derivation) + platformAudio (detect port: raw signals) | AD-26, AD-27, AD-10 |
+| ENH FR-3 Outro Anatomy — ending classification + Mix-Out Point | sharedCore (analysis: derivation) + platformAudio (detect port: raw signals) | AD-26, AD-27 |
+| ENH FR-4 Phrase Analysis — labelled arrangement map (Intro/Up/Down/Drop/Outro) | sharedCore (analysis: derivation) + platformAudio (detect port: raw signals) | AD-26, AD-27 |
+| ENH FR-5 / FR-6 Phrase-aligned transition start + Mix-Out-Point exit | sharedCore (core: transition scheduler) + platformAudio (render envelope) | AD-28, AD-21, AD-20, AD-2 |
+| ENH FR-7 / FR-8 Graceful degradation + picker unchanged | sharedCore (core: scheduler + picker) | AD-28, AD-7, AD-8, AD-10 |
+| ENH NFR-A–E Lazy + bounded analysis, sidecar-versioned, tag behaviour unchanged, parity | all modules | AD-8, AD-9, AD-11, AD-14, AD-26 |
+
 ## Deferred
 
 | Deferred item | Why it can wait | Revisit condition |
 | --- | --- | --- |
 | YT Music companion (FR-5.1–5.3) | Accessibility bridge is the most fragile/OS-dependent integration and adds event-feed complexity (track-end detection); high cost, non-blocking to the core value of hands-free local mixing. | Post-MVP, when local mixing is proven; model as a port — abstract `MusicCompanion` (play/pause/skip/next/now-playing/track-ended) with a Fold7 accessibility-bridge impl + Windows browser impl; handoff fires a local set when a YT track ends. |
-| Phrase/structure detection (FR-3.2 remainder) | MVP timeline must not be hostage to unproven structure-detection research; beat-grid + 16-bar window + time-in-track heuristic already covers transitions. FR-2.2 phrase markers are unreachable until this lane ships. | Post-MVP; slot in as a pluggable analysis lane — the analysis-versioned sidecar interface stays stable so a structure detector lands without core changes. |
+| Phrase/structure detection (FR-3.2 remainder) | MVP timeline must not be hostage to unproven structure-detection research; beat-grid + 16-bar window + time-in-track heuristic already covers transitions. FR-2.2 phrase markers are unreachable until this lane ships. | **Resolved 2026-10-18** — see `prd-OCBP Auto Mixer-2026-10-18` and AD-26/AD-27/AD-28. The pluggable structure lane now ships (beat-grid + Phrase map + Outro anatomy/Mix-Out Point); the analysis-versioned sidecar interface held, so it landed without core re-architecture. The concrete detector algorithm stays the AD-10 build-spike pin. |
 | Device-adaptive latency tuning | MVP uses a simple fixed-buffer strategy (Oboe low-latency Android, fixed buffer Windows); the 48 kHz anchor is unaffected by bitrate. | Post-MVP when low-latency tuning matters; Oboe offers automatic latency tuning to adopt. |
 | Fine mix-window tuning beyond 8 bars | 8 bars (~10–12 s at 174 BPM) was the original agreed default; fade-length buttons already live-adjust upcoming transitions; no session data yet. | **Resolved 2026-09-01** — see `sprint-change-proposal-2026-09-01.md`. The first real sessions showed 4/8/16 bars was too short; range widened to 16/32/64 bars (default 16), deliberately capped at 64 (not a higher option) to limit how often a larger window pushes shorter tracks into the AD-7 earliest-viable-boundary fallback. |
 | Bundled-ffmpeg full format coverage | Platform decode covers MP3/flac/wav/etc. and avoids the ffmpeg-native maintenance burden in MVP. | If platform decode proves insufficient for the format set; extend via the decode-port interface. |
 | Full library re-scan / file-watch | AD-22 tombstone/flagging covers removed + revoked URIs at open; a watcher or full re-scan adds complexity with little MVP value. | When library churn (added/removed files) becomes a real usage pattern. |
 | FLAC on Windows desktop | Desktop MVP parity is declared as mp3 + wav (AD-23); DnB library is mp3-dominant. | If desktop needs FLAC; extend via the decode-port (AD-13). |
 | CI pipeline, code signing, crash reporting | Personal MVP; local Gradle builds + ADB/desktop runs are the working path; adds setup cost with little MVP value. | When an installable/testable milestone (e.g. Alpha for the Fold7) is reached. |
-| Producer pacing re-base on a mid-stream committed-tempo change | The desktop stretch producer re-bases its pacing clock only on the rising edge of engagement (and pause-release); a committed-tempo change while already engaged (e.g. a user tempo-slider drag mid-transition) re-prices `owed` against the whole elapsed budget — the bug class the 2026-09-27 pause re-base patched. Orthogonal to the jog rate-bend (AD-25 deliberately avoids `tempos`). | Its own story with its own test; until it lands, a mid-transition user tempo change is the known rough edge (AD-20/AD-16). |
 | Phase-automation resume mechanism (AD-4) | AD-4 says a jog suspends phase automation and it re-engages after 3 s ramping to the plan target, but no phase-automation render mechanism, command, or write-back path exists yet (AD-25 supplies only the audible jog bend, not the resume ramp). | When the automation engine gains a phase-correct control (post-MVP); AD-25 leaves `jogPhaseOffset` as the UI/phase record until then. |
+| Whole-track analysis capture budget (Fold7) | Structure derivation (Phrase map / Outro / Mix-Out Point) needs whole-track signal capture; the MVP lane only sampled a short window, so the per-track wall-clock cost is unmeasured (NFR-C). | The increment's **first build spike** — measure whole-track capture off the playback path on the Fold7 before fixing the lane shape; feeds NFR-C. |
+| Beat-Grid / Phrase / Outro detector library pin | AD-10 already defers the concrete detector to a build spike; the increment fixes only *where* the logic lives (AD-26/AD-27), not which library. | At the analysis story: pick a KMP-viable detector for both targets, with a license axis (avoid a distribution-incompatible licence; SoundTouch is LGPL). |
+| Manual grid editing / downbeat nudge | The increment trusts the automatic grid; a PRD non-goal. | Backlog — revisit if the automatic grid proves unreliable on specific library items (PRD §7.2). |
+| Loop-to-extend Uneven Outros | The increment resolves an Uneven Outro to the nearest viable Phrase Boundary; no DJ-style loop extension. | Candidate next increment. |
+| Drop-avoidance / energy-reactive timing | The increment consumes Phrase boundaries + Mix-Out Point only; it does not react to the Up/Down energy curve (PRD non-goal). | Post-increment, if sets want drop-aware timing. |
+| Stack minor refresh (Oboe 1.10.0 → 1.11.0; SQLDelight 2.3.2 → 2.4.1) | Tech-currency lens flagged both one minor behind (2026-10); additive/low-risk, and the Stack is a SEED verified at authoring. | When a build next touches these deps; re-verify AD-24's minSdk-23 driver claim if SQLDelight is bumped. |
