@@ -502,7 +502,19 @@ development_status:
    # estimate; on-device figure tracked in deferred-work.md; Budget-measurement subtask unchecked);
    # 8 deferrals filed. review -> done.
   6-1-structure-detector-build-spike-raw-signal-port-extension: done
-  6-2-beat-grid-derivation-beatgridding: backlog
+    # Filed ready-for-dev 2026-10-19 (bmad-create-story): Beat Grid derivation — pure-core (commonMain)
+    # true Downbeat anchor + measured tempo over Story 6-1's StructureSignals, persisted as an additive
+    # beat_grid_doc (marker: MEASURED | BPM_FALLBACK | LOW_CONFIDENCE) + a persisted confidence; low-
+    # confidence falls back to BeatGrid.fromBpm with no stall (confidence != pending); tag fast-path
+    # writes the derived-from-BPM-only marker; a legacy unmarked grid row backfills on next encounter.
+    # Includes the 6-1 code-review deferral: the structure_fingerprint == null escalation gate so the
+    # lane reaches the already-analyzed/tag-fast-path population (no clearBpmTag, no version bump).
+    # Implemented 2026-10-19 (opencode / big-pickle): pure-core BeatGridDerivation + BeatGridDoc
+    # (confidence + GridSource marker, kotlinx.serialization codec); resolver persists the measured
+    # grid / LOW_CONFIDENCE fallback / tag-path BPM_FALLBACK marker; escalation gate; measured-grid
+    # integration guard. :sharedCore:jvmTest + :platformAudio:desktopTest + :composeApp:desktopTest
+    # green; both-target Android compiles green. Status -> review.
+   6-2-beat-grid-derivation-beatgridding: done
   6-3-outro-anatomy-classification-mix-out-point: backlog
   6-4-phrase-analysis-labelled-arrangement-map: backlog
   epic-6-retrospective: optional

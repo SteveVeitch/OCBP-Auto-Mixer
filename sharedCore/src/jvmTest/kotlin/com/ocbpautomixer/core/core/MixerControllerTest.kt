@@ -5,6 +5,7 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.Analyzer
 import com.ocbpautomixer.core.analysis.BeatGrid
+import com.ocbpautomixer.core.analysis.BeatGridDoc
 import com.ocbpautomixer.core.analysis.DetectionPort
 import com.ocbpautomixer.core.analysis.StructureCapture
 import com.ocbpautomixer.core.analysis.StructureSignals
@@ -1901,7 +1902,11 @@ class MixerControllerTest {
                 // Story 5-3: the row must be waveform-bearing (analysis complete) so the resolver's
                 // cache lane returns the sentinel grid ver batim; a waveform-less row would escalate
                 // to detection and defeat this test's whole premise before the grid is even seen.
+                // Story 6.2: it must also be structure-fingerprinted so the AC-7 gate does not
+                // escalate it for a structure backfill (same cache-lane premise).
                 waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+                beatGridDoc = BeatGridDoc.encode(BeatGridDoc(0L, 0L, 0f, BeatGridDoc.GridSource.LOW_CONFIDENCE)),
             ),
         )
         fixture.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 30_000L)
@@ -2082,8 +2087,12 @@ class MixerControllerTest {
                 beatGrid = BeatGrid.fromBpm(128f, 48_000),
                 // Story 5-3: waveform-bearing so the engine's awaitAnalysis resolve() fast path
                 // returns this seed INSTANT — a waveform-less seed would escalate to a fake
-                // re-detection (bpm 128) and break the committed-BPM assertion below.
+                // re-detection (bpm 128) and break the committed-BPM assertion below. Story 6.2:
+                // the structure fingerprint is likewise required — a waveform-bearing row with no
+                // fingerprint escalates under the AC-7 gate, re-detecting through the fake port.
                 waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+                beatGridDoc = BeatGridDoc.encode(BeatGridDoc(0L, BeatGrid.fromBpm(128f, 48_000).intervalFrames, 1f, BeatGridDoc.GridSource.BPM_FALLBACK)),
             ),
         )
         // A PHANTOM playing id (no library row) distinct from the candidate's real row id - the
@@ -2466,6 +2475,18 @@ class MixerControllerTest {
          *  CURRENT_VERSION row escalates to detection under the resolver's AC-4 gate, and these
          *  tests' premise is the cache lane (the engine's awaitAnalysis fast path hits resolve too). */
         waveformOverview: List<Float>? = listOf(0.25f, 0.5f, 1f, 0.5f),
+        /** Story 6.2: alongside the waveform, every seeded mix-cycle row carries a structure
+         *  fingerprint by default — the resolver's AC-7 gate escalates a waveform-bearing row with no
+         *  fingerprint, and these tests' premise is the cache lane. A test that wants to exercise the
+         *  escalation itself passes `structureFingerprint = null`. */
+        structureFingerprint: String? = StructureSignals.FINGERPRINT,
+        /** Story 6.2 code review 2026-10-19: a fully-analyzed cache row must also carry a derived doc,
+         *  or the resolver's new doc-absence gate escalates it into a (fake-port) detection that never
+         *  writes a doc. Defaults to a BPM-fallback marker built from the seeded grid (or a marked
+         *  low-confidence doc when the row carries no grid). */
+        beatGridDoc: List<Byte>? = grid?.let {
+            BeatGridDoc.encode(BeatGridDoc(it.startFrame, it.intervalFrames, 1f, BeatGridDoc.GridSource.BPM_FALLBACK))
+        } ?: BeatGridDoc.encode(BeatGridDoc(0L, 0L, 0f, BeatGridDoc.GridSource.LOW_CONFIDENCE)),
     ) {
         fx.analysisRepository.saveAnalysis(
             trackId,
@@ -2476,6 +2497,8 @@ class MixerControllerTest {
                 beatGrid = grid,
                 decodedTotalFrames = decodedTotalFrames,
                 waveformOverview = waveformOverview,
+                structureFingerprint = structureFingerprint,
+                beatGridDoc = beatGridDoc,
             ),
         )
     }
@@ -4819,7 +4842,7 @@ class MixerControllerTest {
         val resolvedId = insertTrack(fx.database, "file:///resolved.wav")
         fx.analysisRepository.saveAnalysis(
             resolvedId,
-            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)),
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f), structureFingerprint = StructureSignals.FINGERPRINT, beatGridDoc = BeatGridDoc.encode(BeatGridDoc(0L, 0L, 0f, BeatGridDoc.GridSource.LOW_CONFIDENCE))),
         )
         val missingId = insertTrack(fx.database, "file:///missing.wav")
         // Already resolved AND already length-verified — must NOT be re-verified (no fresh decode,
@@ -4827,7 +4850,7 @@ class MixerControllerTest {
         val preVerifiedId = insertTrack(fx.database, "file:///preverified.wav")
         fx.analysisRepository.saveAnalysis(
             preVerifiedId,
-            AnalysisResult(AnalysisResult.CURRENT_VERSION, 132f, "9A", null, decodedTotalFrames = 12_345L, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)),
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, 132f, "9A", null, decodedTotalFrames = 12_345L, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f), structureFingerprint = StructureSignals.FINGERPRINT, beatGridDoc = BeatGridDoc.encode(BeatGridDoc(0L, 0L, 0f, BeatGridDoc.GridSource.LOW_CONFIDENCE))),
         )
 
         val progressCalls = mutableListOf<Pair<Int, Int>>()

@@ -105,6 +105,36 @@ class TrackAnalysisResolverTest {
         }
     }
 
+    /**
+     * Story 6.2 code review 2026-10-19 (P-5): a structure port that emits a STEADY on-grid beat train
+     * long enough to derive a MEASURED grid — [StructureCapableDetectionPort] emits a single beat
+     * (below MIN_BEATS), so it only ever exercises the LOW_CONFIDENCE path. Proves the resolver
+     * commits a MEASURED grid and honours the measured-grid range guard.
+     */
+    private class SteadyStructureDetectionPort(
+        private val bpm: Float,
+        private val key: String?,
+        private val beatPositions: List<Long>,
+        private val downbeatCandidates: List<Long>,
+    ) : DetectionPort {
+        override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float = bpm
+        override fun detectKey(samples: FloatArray, sampleRate: Int): String? = key
+        override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
+            BeatGrid(startFrame = startFrame, intervalFrames = 1000L)
+        override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray =
+            floatArrayOf(0.25f, 0.5f, 1f, 0.5f)
+        override fun openStructureCapture(sampleRate: Int): StructureCapture = object : StructureCapture {
+            override fun accept(chunk: FloatArray, frames: Int) = Unit
+            override fun finish(): StructureSignals = StructureSignals(
+                sampleRate = sampleRate,
+                envelopeRateHz = 100,
+                energyEnvelope = List(beatPositions.size) { 1f },
+                beatPositions = beatPositions,
+                downbeatCandidates = downbeatCandidates,
+            )
+        }
+    }
+
 private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
     private var delivered = 0
     override fun decodeNextChunk(out: FloatArray): Int {
@@ -168,12 +198,31 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
 
     private val source = AudioSource.FilePath(uri = "file:///a.mp3", path = "/a.mp3")
 
+    /**
+     * Story 6.2 code review 2026-10-19: a seeded fully-analyzed CURRENT_VERSION row must now carry a
+     * derived doc, or the resolver's new doc-absence escalation gate re-enters detection — which a
+     * non-structure fake port cannot resolve (it never writes a doc), so the row would escalate on
+     * every load. [GridSource.BPM_FALLBACK] is the honest marker for a cache row whose grid is
+     * BPM-derived rather than measured.
+     */
+    private fun fallbackDoc(
+        startFrame: Long = 0L,
+        intervalFrames: Long = 22_500L,
+    ): List<Byte> = BeatGridDoc.encode(
+        BeatGridDoc(startFrame, intervalFrames, 1f, BeatGridDoc.GridSource.BPM_FALLBACK),
+    )
+
+    /** A marked low-confidence doc (for rows that carry no derivable grid). */
+    private fun lowConfidenceDoc(): List<Byte> = BeatGridDoc.encode(
+        BeatGridDoc(0L, 0L, 0f, BeatGridDoc.GridSource.LOW_CONFIDENCE),
+    )
+
     @Test
     fun `AC-4 - a sidecar hit at the current version is instant and never reads the tag or detects`() {
         val database = inMemoryDatabase()
         val trackId = insertTrack(database, source.uri)
         val analysisRepository = AnalysisRepository(database)
-        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)))
+        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f), structureFingerprint = StructureSignals.FINGERPRINT, beatGridDoc = fallbackDoc()))
         val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
         val detectionPort = FakeDetectionPort(999f, "1A")
         val resolver = TrackAnalysisResolver(
@@ -193,6 +242,106 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
     }
 
     @Test
+    fun `code review 2026-10-19 - a confident structure capture commits a MEASURED grid to the sidecar`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // 128 BPM => interval 22500 at 48 kHz; eight steady beats clears MIN_BEATS with a steady run.
+        val interval = 22_500L
+        val beats = (0 until 8).map { it * interval }
+        val port = SteadyStructureDetectionPort(bpm = 128f, key = "8A", beatPositions = beats, downbeatCandidates = emptyList())
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(port),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+
+        val resolution = resolver.detectAndPersist(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Detected)
+        assertEquals(
+            BeatGrid(startFrame = 0L, intervalFrames = interval),
+            resolution.result.beatGrid,
+            "a MEASURED derivation must BECOME the committed grid (AC-6), not the BPM-downsampled fallback",
+        )
+        assertEquals(
+            BeatGrid(startFrame = 0L, intervalFrames = interval),
+            analysisRepository.loadAnalysis(trackId)?.beatGrid,
+        )
+        assertEquals(
+            BeatGridDoc.GridSource.MEASURED,
+            BeatGridDoc.decode(analysisRepository.loadAnalysis(trackId)?.beatGridDoc)?.source,
+        )
+    }
+
+    @Test
+    fun `code review 2026-10-19 - a range correction never rescales a MEASURED grid`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        val measured = BeatGrid(startFrame = 45_000L, intervalFrames = 22_000L)
+        analysisRepository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                AnalysisResult.CURRENT_VERSION,
+                bpm = 256f,
+                musicalKey = "8A",
+                beatGrid = measured,
+                rawBpm = 256f,
+                waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+                beatGridDoc = BeatGridDoc.encode(BeatGridDoc(45_000L, 22_000L, 1f, BeatGridDoc.GridSource.MEASURED)),
+            ),
+        )
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(FakeDetectionPort(999f, "1A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+            // 256 is out of [80,180] and halves to 128 — a MEASURED grid must survive verbatim.
+            analysisRangeProvider = { AnalysisRange.RANGE_80_180 },
+        )
+
+        val resolution = resolver.resolve(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
+        assertEquals(128f, resolution.result.bpm, "the bpm field is range-corrected")
+        assertEquals(measured, resolution.result.beatGrid, "the measured spacing is ground truth, never rescaled")
+    }
+
+    @Test
+    fun `code review 2026-10-19 - a fingerprinted row with no derived doc escalates when decodable, else stays cached`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // A 6-1-era row: fingerprint stamped, no derived doc written.
+        analysisRepository.saveAnalysis(
+            trackId,
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", BeatGrid.fromBpm(128f, 48_000), waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f), structureFingerprint = StructureSignals.FINGERPRINT),
+        )
+
+        fun resolver(decodable: Boolean) = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(decodable = decodable),
+            analyzer = Analyzer(FakeDetectionPort(999f, "1A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+
+        assertEquals(
+            TrackAnalysisResolver.Resolution.NeedsDetection,
+            resolver(decodable = true).resolve(trackId, source),
+            "a doc-less fingerprinted row must re-enter the structure lane",
+        )
+        val cached = resolver(decodable = false).resolve(trackId, source)
+        assertTrue(cached is TrackAnalysisResolver.Resolution.Instant)
+        assertEquals(128f, cached.result.bpm, "an undecodable row keeps serving its cached bpm, never loses it")
+    }
+
+    @Test
     fun `Story 2_11 - a CURRENT_VERSION sidecar row with bpm but no grid is backfilled in place without re-detection`() {
         val database = inMemoryDatabase()
         val trackId = insertTrack(database, source.uri)
@@ -201,7 +350,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         // grid null (its path never decoded audio, so it could not derive one). Story 5-3 adds the
         // waveform so the row stays in the cache lane (a waveform-less row escalates to
         // detection under the AC-4 gate).
-        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)))
+        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f), structureFingerprint = StructureSignals.FINGERPRINT, beatGridDoc = fallbackDoc()))
         val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
         val detectionPort = FakeDetectionPort(999f, "1A")
         val resolver = TrackAnalysisResolver(
@@ -226,6 +375,8 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
                 "8A",
                 BeatGrid(startFrame = 0L, intervalFrames = 22_500L),
                 waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+                beatGridDoc = fallbackDoc(),
             ),
             analysisRepository.loadAnalysis(trackId),
         )
@@ -239,7 +390,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val database = inMemoryDatabase()
         val trackId = insertTrack(database, source.uri)
         val analysisRepository = AnalysisRepository(database)
-        val alreadyGridded = AnalysisResult(AnalysisResult.CURRENT_VERSION, 174f, "12B", BeatGrid(startFrame = 96_000L, intervalFrames = 16_551L), waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f))
+        val alreadyGridded = AnalysisResult(AnalysisResult.CURRENT_VERSION, 174f, "12B", BeatGrid(startFrame = 96_000L, intervalFrames = 16_551L), waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f), structureFingerprint = StructureSignals.FINGERPRINT, beatGridDoc = fallbackDoc(96_000L, 16_551L))
         analysisRepository.saveAnalysis(trackId, alreadyGridded)
         val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
         val resolver = TrackAnalysisResolver(
@@ -267,7 +418,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         // grid from, so the row must be returned unchanged (and never rewritten). Story 5-3: the
         // row still carries a waveform (an empty-but-non-null overview is enough to converge), so
         // "verified unanalyzable" stays Instant instead of escalating forever.
-        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, null, null, null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)))
+        analysisRepository.saveAnalysis(trackId, AnalysisResult(AnalysisResult.CURRENT_VERSION, null, null, null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f), structureFingerprint = StructureSignals.FINGERPRINT, beatGridDoc = lowConfidenceDoc()))
         val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
         val resolver = TrackAnalysisResolver(
             decodePort = FakeDecodePort(),
@@ -281,11 +432,11 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
 
         assertTrue(resolution is TrackAnalysisResolver.Resolution.Instant)
         assertEquals(
-            AnalysisResult(AnalysisResult.CURRENT_VERSION, null, null, null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)),
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, null, null, null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f), structureFingerprint = StructureSignals.FINGERPRINT, beatGridDoc = lowConfidenceDoc()),
             resolution.result,
         )
         assertEquals(
-            AnalysisResult(AnalysisResult.CURRENT_VERSION, null, null, null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)),
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, null, null, null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f), structureFingerprint = StructureSignals.FINGERPRINT, beatGridDoc = lowConfidenceDoc()),
             analysisRepository.loadAnalysis(trackId),
         )
         assertEquals(0, tagExtractor.callCount)
@@ -299,7 +450,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         // A legacy pre-gate hostile value (e.g. 9999): deriving a grid from it would cement a
         // nonsense interval as authoritative. The same isPlausibleBpm gate the tag path trusts must
         // leave such rows untouched (code review 2026-08-16).
-        val hostile = AnalysisResult(AnalysisResult.CURRENT_VERSION, 9999f, "8A", null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f))
+        val hostile = AnalysisResult(AnalysisResult.CURRENT_VERSION, 9999f, "8A", null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f), structureFingerprint = StructureSignals.FINGERPRINT, beatGridDoc = fallbackDoc())
         analysisRepository.saveAnalysis(trackId, hostile)
         val tagExtractor = FakeTagExtractor(TagReadResult.Ok(null))
         val resolver = TrackAnalysisResolver(
@@ -345,7 +496,19 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         assertEquals(
             // Story 2.23 code review (AC-8 decision resolution): the tag-hit path now always
             // records rawBpm (the ground-truth pre-correction value) alongside the corrected bpm.
-            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", BeatGrid(startFrame = 0L, intervalFrames = 22_500L), rawBpm = 128f),
+            // Story 6.2 (AC-4): the tag fast-path also stamps the explicit derived-from-BPM-only
+            // marker (GridSource.BPM_FALLBACK) on its BPM-downsampled grid — the doc carries the
+            // same start/interval as the grid.
+            AnalysisResult(
+                AnalysisResult.CURRENT_VERSION,
+                128f,
+                "8A",
+                BeatGrid(startFrame = 0L, intervalFrames = 22_500L),
+                rawBpm = 128f,
+                beatGridDoc = BeatGridDoc.encode(
+                    BeatGridDoc(startFrame = 0L, intervalFrames = 22_500L, confidence = 0f, source = BeatGridDoc.GridSource.BPM_FALLBACK),
+                ),
+            ),
             analysisRepository.loadAnalysis(trackId),
             "the tag-read result must be cached into the sidecar so the next load takes the faster path",
         )
@@ -608,6 +771,8 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
                 "8A",
                 BeatGrid.fromBpm(128f, 48_000),
                 waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+                beatGridDoc = fallbackDoc(0L, 22_500L),
             ),
         )
         val detectionPort = FakeDetectionPort(999f, "1A")
@@ -791,7 +956,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         // bpm <= 0f -> Analyzer.analyze converts it to a null bpm (Story 2.2 behavior).
         val resolver = TrackAnalysisResolver(
             decodePort = FakeDecodePort(totalFrames = 48_000 * 3),
-            analyzer = Analyzer(FakeDetectionPort(0f, null)),
+            analyzer = Analyzer(StructureCapableDetectionPort(0f, null)),
             analysisRepository = analysisRepository,
             tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
             tagWriter = FakeTagWriter(),
@@ -981,9 +1146,11 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
                 AnalysisResult.CURRENT_VERSION,
                 bpm = 80f,
                 musicalKey = "8A",
-                beatGrid = BeatGrid(startFrame = 999L, intervalFrames = 999L),
+                beatGrid =                 BeatGrid(startFrame = 999L, intervalFrames = 999L),
                 rawBpm = 160f,
                 waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+                beatGridDoc = fallbackDoc(999L, 999L),
             ),
         )
         val tagWriter = FakeTagWriter()
@@ -1026,9 +1193,11 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
                 AnalysisResult.CURRENT_VERSION,
                 bpm = 156f,
                 musicalKey = "8A",
-                beatGrid = BeatGrid.fromBpm(156f, 48_000),
+                beatGrid =                 BeatGrid.fromBpm(156f, 48_000),
                 rawBpm = 39f,
                 waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+                beatGridDoc = fallbackDoc(),
             ),
         )
         val tagWriter = FakeTagWriter()
@@ -1062,9 +1231,11 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
                 AnalysisResult.CURRENT_VERSION,
                 bpm = 80f,
                 musicalKey = "8A",
-                beatGrid = BeatGrid(startFrame = 45_000L, intervalFrames = 36_000L),
+                beatGrid =                 BeatGrid(startFrame = 45_000L, intervalFrames = 36_000L),
                 rawBpm = 160f,
                 waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+                beatGridDoc = fallbackDoc(45_000L, 36_000L),
             ),
         )
         val resolver = TrackAnalysisResolver(
@@ -1095,7 +1266,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val trackId = insertTrack(database, source.uri)
         val analysisRepository = AnalysisRepository(database)
         // Simulates a row written before this fix existed - no rawBpm was ever recorded for it.
-        val legacy = AnalysisResult(AnalysisResult.CURRENT_VERSION, bpm = 156f, musicalKey = "8A", beatGrid = BeatGrid.fromBpm(156f, 48_000), waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f))
+        val legacy = AnalysisResult(AnalysisResult.CURRENT_VERSION, bpm = 156f, musicalKey = "8A", beatGrid = BeatGrid.fromBpm(156f, 48_000), waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f), structureFingerprint = StructureSignals.FINGERPRINT, beatGridDoc = fallbackDoc())
         analysisRepository.saveAnalysis(trackId, legacy)
         val tagWriter = FakeTagWriter()
         val resolver = TrackAnalysisResolver(
@@ -1157,7 +1328,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         )
         val resolver = TrackAnalysisResolver(
             decodePort = FakeDecodePort(totalFrames = 48_000 * 3),
-            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analyzer = Analyzer(StructureCapableDetectionPort(128f, "8A")),
             analysisRepository = analysisRepository,
             tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
             tagWriter = FakeTagWriter(),
@@ -1302,7 +1473,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val analysisRepository = AnalysisRepository(database)
         analysisRepository.saveAnalysis(
             trackId,
-            AnalysisResult(AnalysisResult.CURRENT_VERSION, 174f, "8A", BeatGrid.fromBpm(174f, 48_000), waveformOverview = listOf(1f, 2f)),
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, 174f, "8A", BeatGrid.fromBpm(174f, 48_000), waveformOverview = listOf(1f, 2f), structureFingerprint = StructureSignals.FINGERPRINT, beatGridDoc = fallbackDoc(0L, BeatGrid.fromBpm(174f, 48_000).intervalFrames)),
         )
         val tagWriter = FakeTagWriter()
         val tagExtractor = FakeTagExtractor(TagReadResult.Ok(TrackTags(bpm = 115f, musicalKey = "8A")))

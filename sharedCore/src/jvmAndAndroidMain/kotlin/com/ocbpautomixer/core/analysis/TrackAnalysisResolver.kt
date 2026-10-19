@@ -117,6 +117,15 @@ class TrackAnalysisResolver(
     }
 
     /**
+     * Story 6.2 (AD-26/AD-27): whether the row's committed grid is a MEASURED structure grid (its
+     * `beat_grid_doc` decodes to [BeatGridDoc.GridSource.MEASURED]) — the guard that stops a range
+     * correction from regenerating the grid over ground-truth measured spacing (see
+     * [rescaleGridPhase]'s call site). A missing/corrupt/absent doc is not measured (fail-closed).
+     */
+    private fun isMeasuredGrid(row: AnalysisResult): Boolean =
+        BeatGridDoc.decode(row.beatGridDoc)?.source == BeatGridDoc.GridSource.MEASURED
+
+    /**
      * Fast, synchronous path (AC-1/AC-4) — safe to call inline (no decode, no background thread
      * needed) since it never opens a decoder or runs detection: at most one tag read (a
      * local/cached-copy jaudiotagger read — the same cost the existing ingest-time tag read
@@ -160,6 +169,37 @@ class TrackAnalysisResolver(
             if (cached.waveformOverview == null) {
                 return Resolution.NeedsDetection
             }
+            // Story 6.2 (AC-7 / AD-26 staleness-vs-absence; the 6-1 code review's mandated
+            // escalation): a row that IS detector-complete (CURRENT_VERSION + waveform present) but
+            // was never STRUCTURE-captured (structure_fingerprint == null) must also escalate through
+            // this same NeedsDetection path, so the structure lane actually fires for the existing
+            // library. Without it, resolve() serves every waveform-bearing row Instant, and because
+            // FR-1.4's tag fast-path means most real loads never reach detectAndPersist, the
+            // fingerprint stays null forever and the whole Epic 6/7 lane does nothing for the normal
+            // population (Review deferral 2026-10-19).
+            //
+            // This is an IN-PLACE backfill, distinct from the STALE-VERSION path below: the row keeps
+            // its analysis version (no CURRENT_VERSION bump, no global re-detect wave) and the tag is
+            // NOT cleared (clearBpmTag is for the stale-detector concern only). detectAndPersist then
+            // runs a real detection pass — it captures structure, derives the grid, stamps the
+            // fingerprint/doc, and (like any detection pass) re-detects bpm/key and rewrites the tag
+            // best-effort; a re-detected-in-range BPM leaves the value unchanged.
+            //
+            // Convergence mirrors the waveform gate's semantics: a structure-capable port (the
+            // shipped KotlinDetectionPort) always writes a fingerprint on a non-EMPTY capture, so the
+            // row goes Instant the load after. A port with no capture leaves the fingerprint null and
+            // the row re-escalates, exactly like the documented waveform failed-backfill population.
+            if (cached.structureFingerprint == null || cached.beatGridDoc == null) {
+                // Code review 2026-10-19: also gate on the derived doc's absence, so a 6-1-era row
+                // (structure_fingerprint stamped, no beat_grid_doc written) actually re-enters the
+                // structure lane. And only escalate when the source can still be decoded: an
+                // undecodable pre-increment row must keep serving its cached bpm/grid (the pre-6.2
+                // behaviour) rather than lose it to a detection pass guaranteed to fail — an AD-22
+                // re-grant re-derives once access returns.
+                if (decodePort.canDecode(source)) {
+                    return Resolution.NeedsDetection
+                }
+            }
             // Story 2.23 code review (2026-09-02, AC-8 decision resolution): re-derive the
             // corrected bpm from the persisted raw (pre-correction) value against the CURRENTLY
             // selected range on every call — so a range switch in Settings genuinely applies the
@@ -179,10 +219,18 @@ class TrackAnalysisResolver(
                     // Story 3.10 F2: the regenerated grid keeps the cached grid's measured phase
                     // (rescaled to the corrected interval) — a tag- or detector-derived phase must
                     // survive a Settings range switch, never re-anchor to the sample head.
+                    // Story 6.2 integration guard (AC-6): a MEASURED structure grid is ground truth in
+                    // source frames — a range correction changes only the bpm field, never the measured
+                    // beat spacing (Dev Notes: intervalFrames is the measured spacing, independent of
+                    // the range correction). Keep it verbatim rather than regenerating from the BPM.
                     cached.copy(
                         bpm = corrected,
-                        beatGrid = cached.beatGrid?.let { rescaleGridPhase(it, corrected) }
-                            ?: BeatGrid.fromBpm(corrected, OUTPUT_SAMPLE_RATE),
+                        beatGrid = if (isMeasuredGrid(cached)) {
+                            cached.beatGrid
+                        } else {
+                            cached.beatGrid?.let { rescaleGridPhase(it, corrected) }
+                                ?: BeatGrid.fromBpm(corrected, OUTPUT_SAMPLE_RATE)
+                        },
                     )
                 } else {
                     cached
@@ -256,6 +304,15 @@ class TrackAnalysisResolver(
             // on this very load, with no re-scan and no explicit reanalysis.
             val range = analysisRangeProvider()
             val correctedBpm = tagBpm.correctedIntoRange(range)
+            // Story 6.2 (AC-4): a tag-sourced grid is the AD-10 BPM-downsampled path — no audio
+            // decode, no structure capture — so it is recorded with the explicit derived-from-BPM-only
+            // marker (GridSource.BPM_FALLBACK) alongside the grid itself. This is the "legacy unmarked
+            // grid row" upgrade path. Because such a row is waveform-less, the Story 5-3 waveform gate
+            // (not the structure gate) escalates it on the next load, and detectAndPersist then
+            // backfills a real capture + derived doc. This tag branch runs only when no CURRENT_VERSION
+            // row decodes (cached == null), so it does not normally clobber a stored measured doc;
+            // merge-preserve still protects a stored doc when the incoming value is null.
+            val tagGrid = BeatGrid.fromBpm(correctedBpm, OUTPUT_SAMPLE_RATE)
             val result = AnalysisResult(
                 analysisVersion = AnalysisResult.CURRENT_VERSION,
                 bpm = correctedBpm,
@@ -268,7 +325,16 @@ class TrackAnalysisResolver(
                 // tag-sourced grid is byte-identical to what detection would compute for the same
                 // BPM — one derivation, no second ad-hoc lane (Story 2.4's AC-5, extended to the
                 // grid). Never null here: a plausible tag BPM always yields a valid grid.
-                beatGrid = BeatGrid.fromBpm(correctedBpm, OUTPUT_SAMPLE_RATE),
+                beatGrid = tagGrid,
+                // Story 6.2 (AC-4): the explicit derived-from-BPM-only marker for the tag-sourced grid.
+                beatGridDoc = BeatGridDoc.encode(
+                    BeatGridDoc(
+                        startFrame = tagGrid.startFrame,
+                        intervalFrames = tagGrid.intervalFrames,
+                        confidence = 0f,
+                        source = BeatGridDoc.GridSource.BPM_FALLBACK,
+                    ),
+                ),
                 // Story 2.23 code review (AC-8 decision resolution): the ground-truth pre-correction
                 // value, so a future range switch can recompute from here rather than from an
                 // already-corrected number (see the sidecar-hit branch above).
@@ -355,7 +421,27 @@ class TrackAnalysisResolver(
             // nothing was captured would corrupt AD-26's staleness-vs-absence contract from day one
             // (nothing is there to ever derive). A non-EMPTY capture is one with a real envelope.
             val result = if (structureSignals != null && structureSignals != StructureSignals.EMPTY) {
-                detectedResult.copy(structureFingerprint = StructureSignals.FINGERPRINT)
+                // Story 6.2 (AD-26/AD-27): derive the Beat Grid from the captured RAW signals through
+                // the single pure-core derivation (BeatGridDerivation) — never a platform kernel, never
+                // a second grid lane. The doc is the additive, presence-gated derived output; the
+                // fingerprint records "captured" (Story 6-1). No CURRENT_VERSION bump (AD-26).
+                // Code review 2026-10-19: pass the detected BPM as the agreement reference, so a
+                // measured interval that locks onto a subdivision/half-time pulse is flagged
+                // low-confidence (never committed as MEASURED).
+                val doc = BeatGridDerivation.derive(structureSignals, detectedResult.bpm)
+                detectedResult.copy(
+                    structureFingerprint = StructureSignals.FINGERPRINT,
+                    beatGridDoc = BeatGridDoc.encode(doc),
+                    // A confident MEASURED grid BECOMES the row's committed grid, so it reaches
+                    // DeckState.beatGrid through the unchanged lane (AC-6). A low-confidence
+                    // derivation KEEPS the MVP BPM-downsampled fallback grid and only records the
+                    // marker — an explicit fallback, never absent, never a stall (AC-3/AC-5).
+                    beatGrid = if (doc.source == BeatGridDoc.GridSource.MEASURED && doc.intervalFrames > 0L) {
+                        BeatGrid(startFrame = doc.startFrame, intervalFrames = doc.intervalFrames)
+                    } else {
+                        detectedResult.beatGrid
+                    },
+                )
             } else {
                 detectedResult
             }
