@@ -109,7 +109,17 @@ class DesktopDatabaseDriverFactory(
         if (!tableExists(driver, "no_repeat_pool")) return 3
         if (!hasColumn(driver, "analysis", "raw_bpm")) return 4
         if (!hasColumn(driver, "analysis", "decoded_total_frames")) return 5
-        if (!hasColumn(driver, "analysis", "beat_grid_doc")) return 6
+        // Story 6-1 code review: probe ALL FOUR columns 6.sqm adds, not just `beat_grid_doc`. A
+        // partially-applied 6.sqm (four separate ALTERs with `user_version` set only after
+        // `Schema.migrate` returns) must not be detected as current: a DB missing any of the other
+        // three would then never be repaired and would fail later with "no such column".
+        if (!hasColumn(driver, "analysis", "beat_grid_doc") ||
+            !hasColumn(driver, "analysis", "outro_anatomy_doc") ||
+            !hasColumn(driver, "analysis", "phrase_map_doc") ||
+            !hasColumn(driver, "analysis", "structure_fingerprint")
+        ) {
+            return 6
+        }
         return 7
     }
 

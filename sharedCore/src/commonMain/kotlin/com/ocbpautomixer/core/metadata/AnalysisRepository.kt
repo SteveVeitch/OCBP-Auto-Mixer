@@ -8,6 +8,13 @@ import com.ocbpautomixer.core.metadata.db.AppDatabase
  * `structure_fingerprint` column value is normalized to `null` instead of being trusted. */
 private const val MAX_STRUCTURE_FINGERPRINT_LENGTH = 128
 
+/** Story 6-1 code review (AD-26): an upper bound on a plausible derived structure document, so a
+ * hostile/corrupt/oversized `*_doc` BLOB fails closed to `null` on read instead of being boxed into
+ * a `List<Byte>` (a ~16x transient on every `loadAnalysis`, which Epic 3's picker calls once per
+ * candidate per mix cycle). Real derived docs (beat grid / outro anatomy / phrase map) are at most a
+ * few KB even for a long track, so this is a generous ceiling. */
+private const val MAX_STRUCTURE_DOC_BYTES = 1 shl 20
+
 /**
  * Plain-SQL sidecar repository for [AnalysisResult] (AD-9/AD-11). Pure Kotlin,
  * zero platform code - mirrors [LibraryRepository]'s shape. Lives in `metadata/`
@@ -48,7 +55,10 @@ class AnalysisRepository(private val database: AppDatabase) {
             beat_grid_doc = result.beatGridDoc?.let { encodeDoc(it) } ?: existing?.beat_grid_doc,
             outro_anatomy_doc = result.outroAnatomyDoc?.let { encodeDoc(it) } ?: existing?.outro_anatomy_doc,
             phrase_map_doc = result.phraseMapDoc?.let { encodeDoc(it) } ?: existing?.phrase_map_doc,
-            structure_fingerprint = normalizeFingerprint(result.structureFingerprint) ?: existing?.structure_fingerprint,
+            // Story 6-1 code review: the merge-preserve fallback is normalized too, so a corrupt or
+            // oversized STORED fingerprint (hand-edited/tampered) is rewritten to a clean absent
+            // (`null`) state on the next save instead of being re-cemented forever verbatim.
+            structure_fingerprint = normalizeFingerprint(result.structureFingerprint) ?: normalizeFingerprint(existing?.structure_fingerprint),
         )
     }
 
@@ -116,11 +126,13 @@ class AnalysisRepository(private val database: AppDatabase) {
     private fun encodeDoc(doc: List<Byte>): ByteArray = doc.toByteArray()
 
     /**
-     * Inverse of [encodeDoc]. Byte-array → `List<Byte>` is total (no length header needed, unlike
-     * the waveform codec whose element size is fixed): any stored blob decodes to exactly its own
-     * bytes, and `null` stays `null`. Never throws.
+     * Inverse of [encodeDoc]. Byte-array → `List<Byte>` for a plausible blob; `null`/oversized
+     * stays `null`. Fail-closed like [decodeWaveformOverview]: a hostile/corrupt stored blob larger
+     * than [MAX_STRUCTURE_DOC_BYTES] is treated as absent (the derivation lane re-derives it) rather
+     * than boxed into a `List<Byte>`. Never throws.
      */
-    private fun decodeDoc(bytes: ByteArray?): List<Byte>? = bytes?.toList()
+    private fun decodeDoc(bytes: ByteArray?): List<Byte>? =
+        bytes?.takeIf { it.size <= MAX_STRUCTURE_DOC_BYTES }?.toList()
 
     /**
      * Story 6-1 (AD-26): the derivation fingerprint is validated for plausibility before it is

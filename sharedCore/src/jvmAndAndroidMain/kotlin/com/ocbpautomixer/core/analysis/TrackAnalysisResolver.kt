@@ -344,12 +344,17 @@ class TrackAnalysisResolver(
                 raw.copy(decodedTotalFrames = decodedTotalFrames)
             }
             // Story 6-1 (AD-26): stamp the derivation fingerprint when the whole-track structure
-            // capture ran (a structure-capable port — the real `KotlinDetectionPort`). The
-            // derived-doc contents stay absent in this story (derivation is Stories 6.2-6.4); the
-            // fingerprint alone records "captured", so a later load can tell a not-yet-derived row
-            // from a never-captured one. A port with no capture leaves the fingerprint null and the
-            // persisted row byte-identical to before this story.
-            val result = if (structureSignals != null) {
+            // capture ran (a structure-capable port — the real `KotlinDetectionPort`) AND produced
+            // real signals. The derived-doc contents stay absent in this story (derivation is
+            // Stories 6.2-6.4); the fingerprint alone records "captured", so a later load can tell a
+            // not-yet-derived row from a never-captured one. A port with no capture leaves the
+            // fingerprint null and the persisted row byte-identical to before this story.
+            //
+            // Code review 2026-10-19: an EMPTY capture (a degenerate/short/all-non-finite stream —
+            // see StructureSignals.EMPTY) must NOT stamp a fingerprint. Stamping "captured" when
+            // nothing was captured would corrupt AD-26's staleness-vs-absence contract from day one
+            // (nothing is there to ever derive). A non-EMPTY capture is one with a real envelope.
+            val result = if (structureSignals != null && structureSignals != StructureSignals.EMPTY) {
                 detectedResult.copy(structureFingerprint = StructureSignals.FINGERPRINT)
             } else {
                 detectedResult

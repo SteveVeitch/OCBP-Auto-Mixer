@@ -3,6 +3,7 @@ package com.ocbpautomixer.audio.detect
 import com.ocbpautomixer.core.analysis.StructureCapture
 import com.ocbpautomixer.core.analysis.StructureSignals
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sqrt
 
@@ -118,21 +119,33 @@ object StructureDetector {
                 1
             }
 
-            val beats = ArrayList<Long>()
-            val downbeats = ArrayList<Long>()
-            var lastPeakIndex = Int.MIN_VALUE
+            // Candidate onsets: a cell above the statistics threshold that is a local maximum.
+            // A zero-novelty cell is never an onset (keeps a silent/flat stream at no beats, and
+            // keeps the statistics threshold from admitting a spurious last-cell peak).
+            val candidates = ArrayList<Int>()
             for (i in env.indices) {
                 val value = env[i]
-                // A zero-novelty cell is never an onset (keeps a silent/flat stream at no beats,
-                // and keeps the statistics threshold from admitting a spurious last-cell peak).
                 if (value <= 0f || value < beatThreshold) continue
                 val isLocalMax = (i == 0 || value >= env[i - 1]) &&
                     (i == env.size - 1 || value > env[i + 1])
-                if (!isLocalMax) continue
-                if (lastPeakIndex != Int.MIN_VALUE && i - lastPeakIndex < minSeparation) continue
-                lastPeakIndex = i
-                beats.add(i.toLong() * frameSize)
-                if (value >= strongThreshold) downbeats.add(i.toLong() * frameSize)
+                if (isLocalMax) candidates.add(i)
+            }
+            // Non-maximum suppression keeps the STRONGEST peak in every separation window, not
+            // merely the first one seen: iterating strongest-first (ties by earlier index, so the
+            // result stays deterministic) and dropping every candidate within `minSeparation` of an
+            // already-kept peak means a genuine onset is never suppressed in favour of a weaker
+            // neighbouring spurious peak. Kept peaks are then emitted in ascending time order.
+            val ranked = candidates.sortedWith(compareByDescending<Int> { env[it] }.thenBy { it })
+            val kept = ArrayList<Int>()
+            for (candidate in ranked) {
+                if (kept.none { abs(it - candidate) < minSeparation }) kept.add(candidate)
+            }
+            kept.sort()
+            val beats = ArrayList<Long>(kept.size)
+            val downbeats = ArrayList<Long>()
+            for (index in kept) {
+                beats.add(index.toLong() * frameSize)
+                if (env[index] >= strongThreshold) downbeats.add(index.toLong() * frameSize)
             }
 
             return StructureSignals(

@@ -496,7 +496,12 @@ development_status:
   # integration) added to epics.md; 6 new stories filed as backlog. Increment-local
   # requirement IDs are ENH FR-1..8 / ENH NFR-A..E.
   epic-6: in-progress
-  6-1-structure-detector-build-spike-raw-signal-port-extension: review
+   # Code review closed 2026-10-19 (bmad-code-review, review_mode full; baseline 590d37f, diff
+   # 590d37f..031436f): 7 patches applied + all suites re-run green; 1 decision (D1, AC-3 Fold7
+   # budget measurement) resolved by owner = accept the deferral (budget fixed from the pacing-model
+   # estimate; on-device figure tracked in deferred-work.md; Budget-measurement subtask unchecked);
+   # 8 deferrals filed. review -> done.
+  6-1-structure-detector-build-spike-raw-signal-port-extension: done
   6-2-beat-grid-derivation-beatgridding: backlog
   6-3-outro-anatomy-classification-mix-out-point: backlog
   6-4-phrase-analysis-labelled-arrangement-map: backlog

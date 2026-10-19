@@ -1,6 +1,7 @@
 package com.ocbpautomixer.audio.detect
 
 import com.ocbpautomixer.core.analysis.StructureSignals
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertSame
@@ -72,6 +73,54 @@ class StructureDetectorTest {
             "every beat position must land on the analysis-frame grid",
         )
         assertTrue(signals.downbeatCandidates.size <= signals.beatPositions.size, "downbeat candidates are a subset of beats")
+        // Accuracy, not just by-construction truths: every injected click must be recovered, and no
+        // extra onset may be invented. Positions are quantised to the 10 ms frame containing the
+        // click, so two frames (960 samples) is a safe tolerance for the Hann-window smear.
+        val clicks = (1..9).map { (it * (sampleRate / 2) + 100).toLong() }
+        clicks.forEach { click ->
+            assertTrue(
+                signals.beatPositions.any { abs(it - click) <= 2L * frameSize },
+                "a detected beat must land within two frames of each click at $click (beats=${signals.beatPositions})",
+            )
+        }
+        assertEquals(9, signals.beatPositions.size, "exactly one onset per click - none missed, none invented: ${signals.beatPositions}")
+    }
+
+    @Test
+    fun `an off-grid intro does not anchor an onset at the file start`() {
+        // AC-1 (ENH FR-2 groundwork, Story 6-1): the detector must latch onto the steady rhythm, not
+        // treat an opening that is not on the beat grid as bar one. The first 2 s here are a
+        // no-onset opening; the steady click train only starts after it, deliberately off any 0.5 s
+        // file-relative grid (offset 0.13 s), so a "bar 1 == file position zero" assumption would be
+        // visibly wrong.
+        val total = sampleRate * 5
+        val samples = FloatArray(total)
+        val introEnd = sampleRate * 2
+        val offset = (sampleRate * 0.13).toInt()
+        val clicks = ArrayList<Long>()
+        var click = introEnd + offset
+        while (click < total) {
+            for (i in 0 until 300) {
+                val idx = click + i
+                if (idx < total) samples[idx] = 1f
+            }
+            clicks.add(click.toLong())
+            click += sampleRate / 2
+        }
+
+        val signals = feed(samples, chunkSize = 4096)
+
+        assertTrue(signals.beatPositions.isNotEmpty(), "the steady train must be found")
+        assertTrue(
+            signals.beatPositions.none { it < (introEnd - frameSize).toLong() },
+            "the off-grid intro must not produce an onset: ${signals.beatPositions}",
+        )
+        clicks.forEach { c ->
+            assertTrue(
+                signals.beatPositions.any { abs(it - c) <= 2L * frameSize },
+                "a beat must land within two frames of the off-grid click at $c (beats=${signals.beatPositions})",
+            )
+        }
     }
 
     @Test
