@@ -14,6 +14,7 @@ import com.ocbpautomixer.core.metadata.TrackTags
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -74,6 +75,34 @@ class TrackAnalysisResolverTest {
         // waveform-less row would escalate forever under the AC-4 backfill gate).
         override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray =
             floatArrayOf(0.25f, 0.5f, 1f, 0.5f)
+    }
+
+    /**
+     * Story 6-1 (AD-26): a detection port that ALSO exposes a structure capture, like the real
+     * `KotlinDetectionPort`. Records the total frames it was fed so a test can prove the WHOLE
+     * stream — not just the 60 s sampling window — reached the accumulator.
+     */
+    private class StructureCapableDetectionPort(private val bpm: Float, private val key: String?) : DetectionPort {
+        var acceptedFrames = 0L
+            private set
+        override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float = bpm
+        override fun detectKey(samples: FloatArray, sampleRate: Int): String? = key
+        override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
+            BeatGrid(startFrame = startFrame, intervalFrames = 1000L)
+        override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray =
+            floatArrayOf(0.25f, 0.5f, 1f, 0.5f)
+        override fun openStructureCapture(sampleRate: Int): StructureCapture = object : StructureCapture {
+            override fun accept(chunk: FloatArray, frames: Int) {
+                acceptedFrames += frames
+            }
+            override fun finish(): StructureSignals = StructureSignals(
+                sampleRate = sampleRate,
+                envelopeRateHz = 100,
+                energyEnvelope = listOf(1f),
+                beatPositions = listOf(0L),
+                downbeatCandidates = listOf(0L),
+            )
+        }
     }
 
 private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
@@ -432,6 +461,64 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         assertEquals(1, tagWriter.writes.size, "the tag must receive the write-back")
         assertEquals(128f, tagWriter.writes.first().second)
         assertEquals("8A", tagWriter.writes.first().third)
+    }
+
+    @Test
+    fun `Story 6_1 - detectAndPersist stamps the structure fingerprint and feeds the whole stream to the capture (AD-26)`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        val detectionPort = StructureCapableDetectionPort(128f, "8A")
+        // 75 s of audio @ 48 kHz — past the 60 s sampling window, so the drain loop runs and the
+        // capture must be fed there too (not only during the windowed phase).
+        val longTrackFrames = 3_600_000
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(totalFrames = longTrackFrames),
+            analyzer = Analyzer(detectionPort),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+            chunkPacingMs = 0L,
+        )
+
+        val resolution = resolver.detectAndPersist(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Detected)
+        assertEquals(
+            StructureSignals.FINGERPRINT,
+            analysisRepository.loadAnalysis(trackId)?.structureFingerprint,
+            "a structure-capable port records its derivation fingerprint on the persisted row",
+        )
+        assertEquals(
+            StructureSignals.FINGERPRINT,
+            resolution.result.structureFingerprint,
+            "the returned resolution carries the same stamp as the persisted row",
+        )
+        assertEquals(
+            longTrackFrames.toLong(),
+            detectionPort.acceptedFrames,
+            "the capture must see the WHOLE stream - the 60 s window plus the drain pass",
+        )
+    }
+
+    @Test
+    fun `Story 6_1 - a port with no structure capture leaves the fingerprint null - the persisted row is unchanged`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(totalFrames = 48_000 * 3),
+            analyzer = Analyzer(FakeDetectionPort(128f, "8A")),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+
+        val resolution = resolver.detectAndPersist(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Detected)
+        assertNull(analysisRepository.loadAnalysis(trackId)?.structureFingerprint, "a non-structure port must never stamp a fingerprint")
+        assertNull(resolution.result.structureFingerprint)
     }
 
     @Test
@@ -1131,6 +1218,10 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
             analysis_version = AnalysisResult.CURRENT_VERSION.toLong(),
             raw_bpm = 128.0,
             decoded_total_frames = null,
+            beat_grid_doc = null,
+            outro_anatomy_doc = null,
+            phrase_map_doc = null,
+            structure_fingerprint = null,
             waveform_overview = byteArrayOf(3, 0, 0, 0, 0x40, 0x00),
         )
         val resolver = TrackAnalysisResolver(

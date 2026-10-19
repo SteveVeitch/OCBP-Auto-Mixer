@@ -1,0 +1,8 @@
+-- Story 6-1 (AD-26): additive, presence-gated derived-document columns for the structure lane,
+-- one nullable BLOB per derived output (beat grid / outro anatomy / phrase map), plus a derivation
+-- fingerprint (TEXT) that distinguishes staleness from absence. NULL = absent; existing rows keep
+-- today's behavior (present-absence) until a structure pass backfills them. No CURRENT_VERSION bump.
+ALTER TABLE analysis ADD COLUMN beat_grid_doc BLOB;
+ALTER TABLE analysis ADD COLUMN outro_anatomy_doc BLOB;
+ALTER TABLE analysis ADD COLUMN phrase_map_doc BLOB;
+ALTER TABLE analysis ADD COLUMN structure_fingerprint TEXT;

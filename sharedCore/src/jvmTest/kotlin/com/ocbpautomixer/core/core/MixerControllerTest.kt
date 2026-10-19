@@ -6,6 +6,8 @@ import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.Analyzer
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.DetectionPort
+import com.ocbpautomixer.core.analysis.StructureCapture
+import com.ocbpautomixer.core.analysis.StructureSignals
 import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
 import com.ocbpautomixer.core.audio.AudioEnginePort
 import com.ocbpautomixer.core.audio.CrossfaderCurve
@@ -47,6 +49,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
@@ -218,6 +221,50 @@ private class FakeDetectionPort(
     // stay in the cache lane (a waveform-less row would re-escalate under the AC-4 backfill gate).
     override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray =
         floatArrayOf(0.25f, 0.5f, 1f, 0.5f)
+}
+
+/**
+ * Story 6-1: a [DetectionPort] that also exposes a whole-track structure capture — the behaviour the
+ * real `KotlinDetectionPort` now provides via `openStructureCapture` (default port implementations
+ * return null, so only a port like this produces a structure pass). Records the thread the capture
+ * was opened on so the Story 6-1 controller test can prove the capture executes on the analysis
+ * lane, off the tap thread, and feed the decoder's stream through `accept`.
+ */
+private class StructureRecordingDetectionPort(
+    private val bpm: Float,
+    private val key: String?,
+) : DetectionPort {
+    @Volatile
+    var captureOpenThread: String? = null
+        private set
+
+    @Volatile
+    var captureAcceptedFrames: Long = 0L
+        private set
+
+    override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float = bpm
+    override fun detectKey(samples: FloatArray, sampleRate: Int): String? = key
+    override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
+        BeatGrid(startFrame = startFrame, intervalFrames = 1000L)
+    override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray =
+        floatArrayOf(0.25f, 0.5f, 1f, 0.5f)
+
+    override fun openStructureCapture(sampleRate: Int): StructureCapture {
+        captureOpenThread = Thread.currentThread().name
+        return object : StructureCapture {
+            override fun accept(chunk: FloatArray, frames: Int) {
+                captureAcceptedFrames += frames
+            }
+
+            override fun finish(): StructureSignals = StructureSignals(
+                sampleRate = sampleRate,
+                envelopeRateHz = 100,
+                energyEnvelope = listOf(0.1f, 0.5f, 1f, 0.2f),
+                beatPositions = listOf(0L, 24_000L, 48_000L),
+                downbeatCandidates = listOf(0L),
+            )
+        }
+    }
 }
 
 private fun inMemoryDatabase(): AppDatabase {
@@ -1969,6 +2016,57 @@ class MixerControllerTest {
             transitionPatternSelector = transitionPatternSelector,
         )
         return MixCycleFixture(controller, audioEnginePort, database, analysisRepository, deck1, deck2)
+    }
+
+    @Test
+    fun `Story 6_1 - a tap load never blocks on the structure capture, which runs on the analysis lane`() {
+        // No tag hit and no cache row -> resolve() takes the NeedsDetection path, so the structure-
+        // capable detection lane runs (the real KotlinDetectionPort's new openStructureCapture).
+        // A small totalFrames keeps the paced detectAndPersist pass fast (seconds, not the ~35-40s
+        // a full 60s window costs) while still feeding many chunks through the capture.
+        val detectionPort = StructureRecordingDetectionPort(128f, "8A")
+        val fx = newMixCycleController(
+            tapTagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            totalFrames = 48_000 * 4,
+            detectionPort = detectionPort,
+        )
+        val trackId = insertTrack(fx.database, "file:///s6.wav")
+        val tapThread = Thread.currentThread().name
+
+        fx.controller.onTrackTap(DeckId.DECK_1, trackId, "S", source("s"))
+
+        // The tap returned while detection (and its whole-track structure capture) is still running
+        // off-thread: the paced pass takes seconds, so the deck cannot yet hold a resolved BPM. A
+        // load path that awaited the capture would have blocked here for the whole pass.
+        assertNull(
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm,
+            "the tap must return before detection/structure capture completes (non-blocking load)",
+        )
+
+        waitUntil(timeoutMs = 15_000) {
+            fx.analysisRepository.loadAnalysis(trackId)?.structureFingerprint != null
+        }
+
+        // The capture ran on the analysis lane (a different thread than the tap) and consumed the
+        // decoded stream; the fingerprint was stamped on persist (AD-26/AD-27).
+        assertNotNull(detectionPort.captureOpenThread, "the structure capture must have been opened")
+        assertNotEquals(
+            tapThread,
+            detectionPort.captureOpenThread,
+            "the capture must run off the tap/load thread (on the analysis lane)",
+        )
+        assertTrue(detectionPort.captureAcceptedFrames > 0L, "the capture must have consumed decoded frames")
+        assertEquals(
+            StructureSignals.FINGERPRINT,
+            fx.analysisRepository.loadAnalysis(trackId)?.structureFingerprint,
+            "the structure-pass fingerprint must be stamped on persist",
+        )
+
+        // File convention (see the onSeekRequested tests): never leave the fixture's decode-ahead
+        // threads parked past this test's own scope — the ANALYSIS_DISPATCHER-contention regression
+        // class this suite has hit before.
+        fx.deck1.stop()
+        fx.deck2.stop()
     }
 
     @Test

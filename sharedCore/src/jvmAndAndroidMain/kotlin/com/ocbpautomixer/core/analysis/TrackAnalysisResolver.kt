@@ -69,8 +69,19 @@ class TrackAnalysisResolver(
      * Diagnosis fix 2026-09-15: [sampleForAnalysis]'s return shape — the monos-downmixed analysis
      * samples plus the count of every frame the same decode session genuinely delivered to
      * end-of-stream (the track's VERIFIED decoded length, [AnalysisResult.decodedTotalFrames]).
+     *
+     * Story 6-1 (AD-26): [structureSignals] is the whole-track raw-signal capture gathered by the
+     * SAME paced side decode (the 60 s window is only what reaches the BPM/key/grid DSP; the
+     * structure accumulator is fed every chunk to end-of-stream). Null when the port produces no
+     * structure capture (the default `openStructureCapture`), non-null — possibly
+     * [StructureSignals.EMPTY] for a degenerate stream — when it does.
      */
-    private data class AnalysisDecode(val samples: FloatArray, val sampleRate: Int, val decodedTotalFrames: Long)
+    private data class AnalysisDecode(
+        val samples: FloatArray,
+        val sampleRate: Int,
+        val decodedTotalFrames: Long,
+        val structureSignals: StructureSignals?,
+    )
 
     sealed interface Resolution {
         /** A result is already known — from the sidecar (fastest) or the tag (fast, AC-1). No detection ran. */
@@ -286,8 +297,12 @@ class TrackAnalysisResolver(
      */
     fun detectAndPersist(trackId: Long, source: AudioSource): Resolution {
         return try {
-            val (samples, sampleRate, decodedTotalFrames) = sampleForAnalysis(source) ?: return Resolution.Failed
+            val decoded = sampleForAnalysis(source) ?: return Resolution.Failed
+            val samples = decoded.samples
             if (samples.isEmpty()) return Resolution.Failed
+            val sampleRate = decoded.sampleRate
+            val decodedTotalFrames = decoded.decodedTotalFrames
+            val structureSignals = decoded.structureSignals
             // Story 2.23 (AC-3/AC-4/AC-5): search genuinely within the selected band AND correct
             // the detector's raw output into it, both before anything is persisted, so the sidecar
             // and the tag receive the corrected value/regenerated grid — never the raw detector
@@ -300,7 +315,7 @@ class TrackAnalysisResolver(
             // correction actually changed the number — an already-in-range detection keeps the
             // Analyzer's result verbatim (Subtask 4.4's "never the raw detector output" intent, while
             // the pre-existing MixerControllerTest fake-grid expectations stay byte-identical per AC-9).
-            val result = if (bpm != null && bpm.isPlausibleBpm()) {
+            val detectedResult = if (bpm != null && bpm.isPlausibleBpm()) {
                 val correctedBpm = bpm.correctedIntoRange(range)
                 if (correctedBpm != bpm) {
                     raw.copy(
@@ -327,6 +342,17 @@ class TrackAnalysisResolver(
                 }
             } else {
                 raw.copy(decodedTotalFrames = decodedTotalFrames)
+            }
+            // Story 6-1 (AD-26): stamp the derivation fingerprint when the whole-track structure
+            // capture ran (a structure-capable port — the real `KotlinDetectionPort`). The
+            // derived-doc contents stay absent in this story (derivation is Stories 6.2-6.4); the
+            // fingerprint alone records "captured", so a later load can tell a not-yet-derived row
+            // from a never-captured one. A port with no capture leaves the fingerprint null and the
+            // persisted row byte-identical to before this story.
+            val result = if (structureSignals != null) {
+                detectedResult.copy(structureFingerprint = StructureSignals.FINGERPRINT)
+            } else {
+                detectedResult
             }
             // Diagnosis fix 2026-09-16 (session-2): the sidecar save used to be silently swallowed
             // and every detection pass STILL returned Detected — the scan's analyzedCount and the
@@ -438,6 +464,13 @@ class TrackAnalysisResolver(
         try {
             val targetFrames = OUTPUT_SAMPLE_RATE * TARGET_SECONDS
             val chunk = FloatArray(CHUNK_FRAMES * CHANNELS)
+            // Story 6-1 (AD-26/AD-13 amendment): open the structure raw-signal accumulator for the
+            // whole-track pass. This is the SAME paced side decode (fresh independent decoder, the
+            // same chunkPacingMs yield) — no second decoder, no playback-ring access. Null when the
+            // port produces no structure capture (default implementations/test fakes); the pass is
+            // then byte-identical to before, so only a structure-capable port (KotlinDetectionPort)
+            // changes any output.
+            val structureCapture = analyzer.openStructureCapture(OUTPUT_SAMPLE_RATE)
             // Review, code review 2026-08-15: was a boxed `ArrayList<Float>` (480,000 individually
             // boxed Float objects at the full 10s window) — a preallocated primitive array with a
             // tracked write index avoids that GC-pressure cost entirely; the exact upper bound is
@@ -462,6 +495,9 @@ class TrackAnalysisResolver(
                 if (framesDecoded <= 0) break // end of stream — analyze whatever was collected
                 decodedTotalFrames += framesDecoded
                 val mono = stereoToMono(chunk, framesDecoded)
+                // Story 6-1: the structure accumulator sees every decoded chunk from file start
+                // (the whole track), independent of the 60 s window the DSP window is capped at.
+                structureCapture?.accept(mono, mono.size)
                 val toCopy = minOf(mono.size, targetFrames - framesCollected)
                 mono.copyInto(monoFrames, destinationOffset = framesCollected, endIndex = toCopy)
                 framesCollected += toCopy
@@ -482,9 +518,21 @@ class TrackAnalysisResolver(
                 }
                 if (framesDecoded <= 0) break
                 decodedTotalFrames += framesDecoded
+                // Story 6-1: the drain loop feeds the structure accumulator too, so the capture
+                // spans the whole track (not just the 60 s window). The 60 s window is only the part
+                // that reaches the BPM/key/grid DSP; the structure envelope retains the whole canvas.
+                if (structureCapture != null) {
+                    val mono = stereoToMono(chunk, framesDecoded)
+                    structureCapture.accept(mono, mono.size)
+                }
                 Thread.sleep(chunkPacingMs)
             }
-            return AnalysisDecode(monoFrames.copyOf(framesCollected), OUTPUT_SAMPLE_RATE, decodedTotalFrames)
+            return AnalysisDecode(
+                samples = monoFrames.copyOf(framesCollected),
+                sampleRate = OUTPUT_SAMPLE_RATE,
+                decodedTotalFrames = decodedTotalFrames,
+                structureSignals = structureCapture?.finish(),
+            )
         } finally {
             decoder.close()
         }

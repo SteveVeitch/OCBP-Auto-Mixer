@@ -53,4 +53,21 @@ interface DetectionPort {
      * merge-preserve semantics in [com.ocbpautomixer.core.metadata.AnalysisRepository].
      */
     fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray? = null
+
+    /**
+     * Story 6-1 (AD-26/AD-27) — the structure lane's raw-signal entry point: opens a streaming
+     * whole-track capture ([StructureCapture]) that emits [StructureSignals] (beat positions,
+     * Downbeat/anchor candidates, a coarse energy/novelty envelope) as decoded chunks are fed in.
+     *
+     * DEFAULT = `null` ("this implementor produces no structure signals"), matching the opt-in
+     * pattern of [detectBpmWithGridPhase]/[computeWaveformOverview] so every pre-existing
+     * implementation and test fake compiles unchanged and produces no capture — the whole-track
+     * capture then simply never runs for that port (only `KotlinDetectionPort` overrides this).
+     *
+     * Returns `null` when unsupported. No platform types appear in the signature (AD-18). The
+     * capture is bounded and fail-closed: a degenerate stream yields
+     * [StructureSignals.EMPTY] from [StructureCapture.finish], never a throw (see
+     * [StructureCapture]'s contract).
+     */
+    fun openStructureCapture(sampleRate: Int): StructureCapture? = null
 }

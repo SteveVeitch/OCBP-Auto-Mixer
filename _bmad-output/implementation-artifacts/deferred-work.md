@@ -1,5 +1,9 @@
 # Deferred Work
 
+## Deferred from: Story 6-1 (structure detector build spike + raw-signal port extension, 2026-10-19)
+
+- **AC-3's Fold7 whole-track wall-clock budget is unmeasured — device-gated.** Story 6-1's AC-3 requires measuring the whole-track structure-capture pass's per-track wall-clock **on the physical Fold7**, fixing the increment's ENH NFR-C budget (replacing the increment PRD's `[ASSUMPTION: a few seconds/track on the Fold7]`). No Fold7/emulator with an audio path was available this session, so the story records a **pacing model** instead: the structure capture rides the existing `sampleForAnalysis` paced side decode (`TrackAnalysisResolver.kt` — 4 096-frame chunks, `Thread.sleep(chunkPacingMs = 50)` per chunk), which **already drains the whole stream** to count `decodedTotalFrames` — so the MVP analysis pass already pays whole-track wall-clock, pacing-dominated (~105 s for a 3-min track, ~211 s for a 6-min track at 48 kHz). The capture adds only per-chunk DSP (one 512-pt FFT + spectral flux per ~10 ms frame), negligible vs. the sleep, so the increment adds ~nothing over MVP; the PRD's "a few seconds/track" is materially optimistic vs. the model. Needs an on-device Fold7 pass (`connectedDebugAndroidTest` or the manual `adb`/`uiautomator` audio-story technique used by 2-17/4-4) to record the real figure, then back-fill the story's Dev Agent Record + the increment PRD assumption. Not a code blocker — Story 6-1's code/tests are complete and green; the story sits at `review` with this flagged. (`sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/analysis/TrackAnalysisResolver.kt`; 6-1-structure-detector-build-spike-raw-signal-port-extension.md — Completion Notes, AC-3)
+
 ## Deferred from: analysis-window design review (2026-10-01) — the 60s head-only analysis window
 
 Owner decision 2026-10-01: **test as-is**. `TARGET_SECONDS = 60` stays; none of the below is

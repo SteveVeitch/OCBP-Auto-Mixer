@@ -198,6 +198,53 @@ class MigrationTest {
     }
 
     /**
+     * Story 6-1 (AD-26, `migrations/6.sqm`): proves the v6→v7 migration adds the four additive,
+     * presence-gated structure columns to `analysis` (`beat_grid_doc`, `outro_anatomy_doc`,
+     * `phrase_map_doc` BLOB; `structure_fingerprint` TEXT) as nullable, with existing rows surviving
+     * — the exact "existing pre-Story-6.1 DB" scenario whose derived structure simply reads absent
+     * (never analysis-pending).
+     */
+    @Test
+    fun `v6 schema migrates to v7 adding the structure columns and preserving existing analysis rows`() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, Properties())
+        // Build a v6 database by hand — post-diagnosis-fix schema, no structure columns yet.
+        driver.execute(
+            null,
+            "CREATE TABLE tracks (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, uri TEXT NOT NULL UNIQUE, file_name TEXT NOT NULL, title TEXT NOT NULL, missing INTEGER NOT NULL DEFAULT 0)",
+            0,
+        )
+        driver.execute(
+            null,
+            """CREATE TABLE analysis (
+                track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id),
+                bpm REAL, musical_key TEXT, beat_grid_start_frame INTEGER,
+                beat_grid_interval_frames INTEGER, waveform_overview BLOB, analysis_version INTEGER NOT NULL,
+                raw_bpm REAL, decoded_total_frames INTEGER
+            )""",
+            0,
+        )
+        driver.execute(null, "INSERT INTO tracks(uri, file_name, title) VALUES ('/music/a.mp3', 'a.mp3', 'A')", 0)
+        driver.execute(
+            null,
+            "INSERT INTO analysis(track_id, bpm, musical_key, analysis_version) VALUES (1, 156.0, '8A', 3)",
+            0,
+        )
+
+        AppDatabase.Schema.migrate(driver, oldVersion = 6, newVersion = 7)
+
+        assertEquals(true, hasColumn(driver, "analysis", "beat_grid_doc"))
+        assertEquals(true, hasColumn(driver, "analysis", "outro_anatomy_doc"))
+        assertEquals(true, hasColumn(driver, "analysis", "phrase_map_doc"))
+        assertEquals(true, hasColumn(driver, "analysis", "structure_fingerprint"))
+        assertEquals(156.0, scalarDouble(driver, "SELECT bpm FROM analysis WHERE track_id = 1"), "existing bpm row must survive")
+        assertEquals(
+            null,
+            scalarNullableString(driver, "SELECT structure_fingerprint FROM analysis WHERE track_id = 1"),
+            "structure_fingerprint defaults to NULL for a pre-existing row",
+        )
+    }
+
+    /**
      * Story 2-16: proves the full migration chain from v1 → current version in a single call.
      * This is the exact codepath `DesktopDatabaseDriverFactory.migrateToCurrentSchema` takes
      * for legacy databases — it detects v1, then calls `Schema.migrate(driver, 1, currentVersion)`.
@@ -231,6 +278,11 @@ class MigrationTest {
         assertEquals(true, hasColumn(driver, "analysis", "raw_bpm"))
         // Diagnosis fix 2026-09-15: decoded_total_frames is present at the current version too.
         assertEquals(true, hasColumn(driver, "analysis", "decoded_total_frames"))
+        // Story 6-1 (AD-26): the additive structure columns are present at the current version too.
+        assertEquals(true, hasColumn(driver, "analysis", "beat_grid_doc"))
+        assertEquals(true, hasColumn(driver, "analysis", "outro_anatomy_doc"))
+        assertEquals(true, hasColumn(driver, "analysis", "phrase_map_doc"))
+        assertEquals(true, hasColumn(driver, "analysis", "structure_fingerprint"))
         // Original row survived with correct default.
         assertEquals(1L, scalarLong(driver, "SELECT COUNT(*) FROM tracks"))
         assertEquals(0L, scalarLong(driver, "SELECT missing FROM tracks WHERE uri = '/music/a.mp3'"))
@@ -314,6 +366,17 @@ class MigrationTest {
         mapper = { cursor ->
             cursor.next()
             QueryResult.Value<Long?>(cursor.getLong(0))
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    private fun scalarNullableString(driver: JdbcSqliteDriver, sql: String): String? = driver.executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            cursor.next()
+            QueryResult.Value<String?>(cursor.getString(0))
         },
         parameters = 0,
         binders = null,

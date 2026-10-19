@@ -36,4 +36,13 @@ class Analyzer(private val detectionPort: DetectionPort) {
             waveformOverview = waveformOverview,
         )
     }
+
+    /**
+     * Story 6-1 (AD-26): forwards to the single injected [DetectionPort] — [Analyzer] is the
+     * lane's one entry point (Epic 3's consumers and [com.ocbpautomixer.core.analysis.TrackAnalysisResolver]
+     * hold the `Analyzer`, never the port directly), so the whole-track structure capture opens
+     * through here too, keeping one lane, not a second ad-hoc detection path (Story 2.2's AC-4
+     * contract). Returns `null` when the port produces no structure signals.
+     */
+    fun openStructureCapture(sampleRate: Int): StructureCapture? = detectionPort.openStructureCapture(sampleRate)
 }

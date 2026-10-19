@@ -94,13 +94,23 @@ class DesktopDatabaseDriverFactory(
      * - v3: `analysis` + `phrase_points` tables added (2.sqm)
      * - v4: `no_repeat_pool` + `pool_state` + `mix_plans` tables added (3.sqm)
      * - v5: `analysis.raw_bpm` column added (4.sqm, Story 2.23 code review)
+     * - v6: `analysis.decoded_total_frames` column added (5.sqm, diagnosis fix 2026-09-15)
+     * - v7: `analysis.beat_grid_doc`/`outro_anatomy_doc`/`phrase_map_doc`/`structure_fingerprint`
+     *       columns added (6.sqm, Story 6-1)
+     *
+     * The `decoded_total_frames` probe is REQUIRED, not merely for accurate versioning: without it a
+     * legacy DB that already carries the v6 column would be detected at v5 and `Schema.migrate(5, 7)`
+     * would re-apply `5.sqm`'s `ALTER TABLE ... ADD COLUMN decoded_total_frames`, failing with
+     * "duplicate column name" (the exact class of gap the Story 2.2 review flagged as CRITICAL).
      */
     private fun detectLegacyVersion(driver: SqlDriver): Int {
         if (!hasColumn(driver, "tracks", "missing")) return 1
         if (!tableExists(driver, "analysis")) return 2
         if (!tableExists(driver, "no_repeat_pool")) return 3
         if (!hasColumn(driver, "analysis", "raw_bpm")) return 4
-        return 5
+        if (!hasColumn(driver, "analysis", "decoded_total_frames")) return 5
+        if (!hasColumn(driver, "analysis", "beat_grid_doc")) return 6
+        return 7
     }
 
     private fun getUserVersion(driver: SqlDriver): Long = driver.executeQuery(

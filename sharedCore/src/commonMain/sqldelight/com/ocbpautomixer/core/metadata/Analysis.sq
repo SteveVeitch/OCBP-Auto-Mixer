@@ -28,11 +28,22 @@ CREATE TABLE analysis (
   -- the decoder-reported totalFrames exactly as before (a track that resists verification plans and
   -- plays on the old behavior — degraded, never broken). Written once per real detection pass and
   -- merged (not nulled) by later tag/sidecar fast-path saves — see AnalysisRepository.saveAnalysis.
-  decoded_total_frames INTEGER
+  decoded_total_frames INTEGER,
+  -- Story 6-1 (AD-26): additive, presence-gated derived-document columns for the structure lane,
+  -- one nullable BLOB per derived output (the waveform_overview precedent). NULL = absent (never
+  -- derived, or a legacy row). Written/merged by AnalysisRepository.saveAnalysis once sharedCore's
+  -- derivation logic (Stories 6.2-6.4) fills them. No CURRENT_VERSION bump: these are additive
+  -- documents, not a detector raw-signal-semantics change.
+  beat_grid_doc BLOB,
+  outro_anatomy_doc BLOB,
+  phrase_map_doc BLOB,
+  -- Story 6-1 (AD-26): the derivation fingerprint (StructureSignals.FINGERPRINT) - present +
+  -- absent-doc = captured-but-not-yet-derived (or stale); absent = never captured. NULL = absent.
+  structure_fingerprint TEXT
 );
 
 insertOrReplace:
-INSERT OR REPLACE INTO analysis(track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version, raw_bpm, decoded_total_frames)
+INSERT OR REPLACE INTO analysis(track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version, raw_bpm, decoded_total_frames, beat_grid_doc, outro_anatomy_doc, phrase_map_doc, structure_fingerprint)
 VALUES (
   :track_id,
   :bpm,
@@ -42,10 +53,14 @@ VALUES (
   :waveform_overview,
   :analysis_version,
   :raw_bpm,
-  :decoded_total_frames
+  :decoded_total_frames,
+  :beat_grid_doc,
+  :outro_anatomy_doc,
+  :phrase_map_doc,
+  :structure_fingerprint
 );
 
 selectByTrackId:
-SELECT track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version, raw_bpm, decoded_total_frames
+SELECT track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version, raw_bpm, decoded_total_frames, beat_grid_doc, outro_anatomy_doc, phrase_map_doc, structure_fingerprint
 FROM analysis
 WHERE track_id = ?;

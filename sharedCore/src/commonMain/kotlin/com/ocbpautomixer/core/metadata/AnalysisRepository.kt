@@ -4,6 +4,10 @@ import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 
+/** Story 6-1 (AD-26): an upper bound on a plausible derivation fingerprint, so a hostile/corrupt
+ * `structure_fingerprint` column value is normalized to `null` instead of being trusted. */
+private const val MAX_STRUCTURE_FINGERPRINT_LENGTH = 128
+
 /**
  * Plain-SQL sidecar repository for [AnalysisResult] (AD-9/AD-11). Pure Kotlin,
  * zero platform code - mirrors [LibraryRepository]'s shape. Lives in `metadata/`
@@ -37,6 +41,14 @@ class AnalysisRepository(private val database: AppDatabase) {
             // merge-preserve columns are identical in shape: a null-carrying save doesn't clobber
             // ground truth, a value-carrying one overwrites it.
             waveform_overview = result.waveformOverview?.let { encodeWaveformOverview(it) } ?: existing?.waveform_overview,
+            // Story 6-1: the structure derived docs + fingerprint reuse the same merge-preserve shape
+            // as decoded_total_frames/waveform_overview — a null-carrying fast-path save (tag edit,
+            // instant re-load) never blanks a stored derived doc or the fingerprint; a value-carrying
+            // save (a structure pass) overwrites them.
+            beat_grid_doc = result.beatGridDoc?.let { encodeDoc(it) } ?: existing?.beat_grid_doc,
+            outro_anatomy_doc = result.outroAnatomyDoc?.let { encodeDoc(it) } ?: existing?.outro_anatomy_doc,
+            phrase_map_doc = result.phraseMapDoc?.let { encodeDoc(it) } ?: existing?.phrase_map_doc,
+            structure_fingerprint = normalizeFingerprint(result.structureFingerprint) ?: existing?.structure_fingerprint,
         )
     }
 
@@ -55,6 +67,13 @@ class AnalysisRepository(private val database: AppDatabase) {
             rawBpm = row.raw_bpm?.toFloat(),
             decodedTotalFrames = row.decoded_total_frames,
             waveformOverview = decodeWaveformOverview(row.waveform_overview),
+            // Story 6-1: the structure derived docs + fingerprint read back as their structural
+            // shape, fail-closed (a hostile/oversized fingerprint reads as absent — see
+            // normalizeFingerprint; the docs are opaque passthrough bytes).
+            beatGridDoc = decodeDoc(row.beat_grid_doc),
+            outroAnatomyDoc = decodeDoc(row.outro_anatomy_doc),
+            phraseMapDoc = decodeDoc(row.phrase_map_doc),
+            structureFingerprint = normalizeFingerprint(row.structure_fingerprint),
         )
     }
 
@@ -87,6 +106,33 @@ class AnalysisRepository(private val database: AppDatabase) {
         if (count < 0 || bytes.size.toLong() != 4L + count * 4L) return null
         return List(count) { index -> Float.fromBits(readIntLE(bytes, 4 + index * 4)) }
     }
+
+    /**
+     * Story 6-1: a derived structure document as raw bytes. The doc's internal layout is the
+     * derivation logic's concern (Stories 6.2–6.4) — the repository only stores/returns the opaque
+     * bytes, so it never needs to know the doc schema. `List<Byte>` is the round-trip shape (mirrors
+     * [decodeWaveformOverview]'s structural-equality rationale); content is bound as-is.
+     */
+    private fun encodeDoc(doc: List<Byte>): ByteArray = doc.toByteArray()
+
+    /**
+     * Inverse of [encodeDoc]. Byte-array → `List<Byte>` is total (no length header needed, unlike
+     * the waveform codec whose element size is fixed): any stored blob decodes to exactly its own
+     * bytes, and `null` stays `null`. Never throws.
+     */
+    private fun decodeDoc(bytes: ByteArray?): List<Byte>? = bytes?.toList()
+
+    /**
+     * Story 6-1 (AD-26): the derivation fingerprint is validated for plausibility before it is
+     * trusted — non-null, non-blank, and within [MAX_STRUCTURE_FINGERPRINT_LENGTH]. A hostile or
+     * corrupt value (empty, whitespace, or an unbounded string) is normalized to `null` (treated as
+     * "never captured") rather than cemented; combined with the merge-preserve bind, a null result
+     * keeps any previously stored fingerprint. The
+     * [com.ocbpautomixer.core.analysis.StructureSignals.FINGERPRINT] constant is always short, so a
+     * real value is never rejected.
+     */
+    private fun normalizeFingerprint(value: String?): String? =
+        value?.takeIf { it.isNotBlank() && it.length <= MAX_STRUCTURE_FINGERPRINT_LENGTH }
 
     private fun writeIntLE(bytes: ByteArray, offset: Int, value: Int) {
         bytes[offset] = value.toByte()
