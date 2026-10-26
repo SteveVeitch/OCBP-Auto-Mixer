@@ -353,6 +353,13 @@ class DesktopAudioEngine(
     // frame clock is the render authority. Defaulted so production callers are unaffected.
     private val nanoTime: () -> Long = System::nanoTime,
 ) : AudioEnginePort {
+    /** Diagnostic-only: set while stopped, read after stop. Null on normal clients. */
+    var diagnosticCapture: com.ocbpautomixer.audio.diagnostics.BoundedPcmCapture? = null
+        set(value) { assertDiagnosticQuiescent(); field = value }
+    @Volatile private var diagnosticWriter: Thread? = null
+    fun assertDiagnosticQuiescent() {
+        check(!running.get() && diagnosticWriter?.isAlive != true) { "Desktop writer not callback-quiescent; capture unavailable" }
+    }
     private val snapshotHolder = SnapshotHolder()
     private val frameCounter = AtomicLong(0)
     private val underrunCounter = AtomicLong(0)
@@ -425,6 +432,7 @@ class DesktopAudioEngine(
             val thread = Thread(::renderLoop, "ocbp-desktop-audio-writer")
             thread.isDaemon = true
             writerThread = thread
+            diagnosticWriter = thread
             thread.start()
 
             // AC-4 "is logged": a dedicated control-side thread, never the audio-writer thread
@@ -793,6 +801,7 @@ class DesktopAudioEngine(
             // priming never claims audio that was not really there. Story 5.13: on the jog path the
             // advance is the fractional-rate TAPE consumed (audibleAdvance), keeping this counter the
             // true post-stretch tape position (AD-25/AC-4).
+            diagnosticCapture?.consumed(deckId.ordinal, frameCounter.get(), chunkStartAudible, outFrames)
             val audibleNow = source.audibleFramesConsumed.addAndGet(audibleAdvance)
             // Story 3.2 (AD-20/AD-14): evaluate THIS deck's committed schedule segment right where
             // its audible position advanced - allocation-free, no boxing, index math over the
@@ -1410,6 +1419,7 @@ class DesktopAudioEngine(
             // an accepted, disclosed one-chunk-window tear, the same class already accepted for
             // Story 2.13's counters and Story 3.2's schedule index (not over-synchronized).
             applyMasterVolume(stereo, CHUNK_FRAMES, snapshotHolder.current().masterVolume)
+            diagnosticCapture?.append(stereo, CHUNK_FRAMES, frameCounter.get(), hasData)
 
             chunkBytes.clear()
             for (i in 0 until CHUNK_FRAMES * CHANNELS) {

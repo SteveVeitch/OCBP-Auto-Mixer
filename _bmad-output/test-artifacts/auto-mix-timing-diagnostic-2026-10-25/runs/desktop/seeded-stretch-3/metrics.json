@@ -1,0 +1,108 @@
+{
+  "failure": null,
+  "incomingBpm": 170,
+  "detected": false,
+  "measuredStructure": false,
+  "target": 530771,
+  "preRoll": 10744,
+  "releaseOutgoingBefore": 530400,
+  "releaseOutgoingAfter": 530400,
+  "releaseMasterBefore": 530880,
+  "releaseMasterAfter": 530880,
+  "underruns": 0,
+  "analysis": [
+    {
+      "bpm": 176.0,
+      "anchor": 7123,
+      "interval": 16364,
+      "gridSource": "BPM_FALLBACK"
+    },
+    {
+      "bpm": 170.0,
+      "anchor": 11123,
+      "interval": 16941,
+      "gridSource": "BPM_FALLBACK"
+    }
+  ],
+  "capture": {
+    "frames": 1794720,
+    "overflow": 0,
+    "start": 0,
+    "first": [
+      960,
+      1579200
+    ],
+    "positions": [
+      0,
+      0
+    ]
+  },
+  "releaseErrorBracketMs": [
+    216.10416666666666,
+    216.10416666666666
+  ],
+  "independentMusicalReference": false,
+  "pcmValid": false,
+  "harnessIntegrity": true,
+  "classification": "playback-failure-delayed-consumption",
+  "invalidReason": "Healthy bounded final-output recording; incoming consumption delayed; full 16-bar incoming alignment unavailable",
+  "markerCount": 9,
+  "markerFrames": [
+    1655503.1818181819,
+    1671800.1818181819,
+    1688199.1818181819,
+    1704595.1818181819,
+    1720888.1818181819,
+    1737287.1818181819,
+    1753685.1818181819,
+    1769977.1818181819,
+    1782396.1818181819
+  ],
+  "markerPower": [
+    0.2364444732472223,
+    0.07753235389840976,
+    0.07753389551458459,
+    0.07725327061303817,
+    0.23744114509296757,
+    0.07753762410693751,
+    0.07745731030066283,
+    0.07753082607808245,
+    9.591371343861937e-10
+  ],
+  "scoredBeatIndices": [
+    4,
+    68
+  ],
+  "beatErrorsMs": [
+    22048.284090909092,
+    22046.895833333332,
+    22047.63257575758,
+    22048.30681818182,
+    22046.835227272724,
+    22047.57196969697,
+    22048.287878787884,
+    22046.795454545456,
+    21964.61553030303
+  ],
+  "firstBeatErrorMs": 22048.284090909092,
+  "drift16BarsMs": null,
+  "maxAbsoluteBeatErrorMs": 22048.30681818182,
+  "method": "band-isolated known 3kHz burst peak minus 240 source frames; search by consumption provenance; no error fitting",
+  "measurementUncertaintyMs": 2.0,
+  "meetsInvestigationTarget": false,
+  "firstConsumptionDelayFromReleaseMs": 21840.0,
+  "detectorErrors": [
+    {
+      "bpmError": 0.0,
+      "anchorErrorMs": 0.0,
+      "intervalErrorFrames": 0.3636363636360329,
+      "reference": "generated absolute rational beat truth, not production detector"
+    },
+    {
+      "bpmError": 0.0,
+      "anchorErrorMs": 0.0,
+      "intervalErrorFrames": -0.17647058823422412,
+      "reference": "generated absolute rational beat truth, not production detector"
+    }
+  ]
+}

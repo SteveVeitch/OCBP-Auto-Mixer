@@ -1,0 +1,9 @@
+{
+          "failure": null,
+          "incomingBpm": 176, "detected": false, "measuredStructure": false,
+          "target": 11782320, "preRoll": 5279,
+          "releaseOutgoingBefore": 11788369, "releaseOutgoingAfter": 11788369,
+          "releaseMasterBefore": 254592, "releaseMasterAfter": 254592,
+          "underruns": 5,
+          "analysis": [{"bpm":176.04535,"anchor":3840,"interval":16359,"gridSource":"LOW_CONFIDENCE"}, {"bpm":176.02028,"anchor":5280,"interval":16362,"gridSource":"LOW_CONFIDENCE"}]
+        }

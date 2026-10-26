@@ -1,0 +1,5 @@
+frames=1785600
+overflow=0
+start=0
+first=[2880, 523200]
+positions=[0, 0]

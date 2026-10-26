@@ -1,0 +1,7 @@
+{
+                        "source":"MEASURED","confidence":0.96875,
+                        "anchor":11040,"interval":16320,
+                        "rawBeatCount":96,"downbeatCandidateCount":89,
+                        "schedulerGrid":"MVP detector BPM/phase comparison; structure derivation recorded separately",
+                        "rejectionReason":"none"
+                    }

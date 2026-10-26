@@ -85,6 +85,16 @@ public:
     oboe::Result start();
     void stop();
 
+    // Diagnostic-only lifecycle: configure while stopped; read ONLY after stop joins callback.
+    void configureDiagnosticCapture(int32_t frames);
+    bool diagnosticQuiescent() const { return !mStream && mDiagnosticCallbacks.load(std::memory_order_acquire) == 0; }
+    const std::vector<float>& diagnosticPcm() const { return mDiagnosticPcm; }
+    int32_t diagnosticFrames() const { return mDiagnosticFrames; }
+    int64_t diagnosticOverflow() const { return mDiagnosticOverflow; }
+    int64_t diagnosticStart() const { return mDiagnosticStart; }
+    int64_t diagnosticFirst(int32_t deck) const { return mDiagnosticFirst[deck]; }
+    int64_t diagnosticPosition(int32_t deck) const { return mDiagnosticPosition[deck]; }
+
     // Control-thread setter - safe to call concurrently with onAudioReady
     // running on the real-time thread (relaxed atomic stores/loads only).
     // amplitude is clamped to [0, 1] so a bad control-thread value can never
@@ -198,6 +208,13 @@ public:
     void onErrorAfterClose(oboe::AudioStream *stream, oboe::Result error) override;
 
 private:
+    std::vector<float> mDiagnosticPcm; // empty/default-disabled; allocation is control-side only
+    std::atomic<int32_t> mDiagnosticCallbacks{0};
+    int32_t mDiagnosticFrames = 0;
+    int64_t mDiagnosticOverflow = 0;
+    int64_t mDiagnosticStart = -1;
+    std::array<int64_t, 2> mDiagnosticFirst{{-1, -1}};
+    std::array<int64_t, 2> mDiagnosticPosition{{-1, -1}};
     /** Story 2.10: bounds-guards the deck index from the JNI/Kotlin layer (a stray value must clamp, never index out of bounds). */
     int32_t clampedDeckIndex(int32_t deckIndex) const;
 

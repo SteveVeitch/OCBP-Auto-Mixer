@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <android/log.h>
+#include <mutex>
 
 #include "OboeEngine.h"
 
@@ -7,6 +8,16 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 namespace {
+ocbp::OboeEngine *engineInstance();
+std::mutex diagnosticLifecycle;
+bool nativeRunning = false;
+bool requireQuiescent(JNIEnv* env) {
+    if (nativeRunning || !engineInstance()->diagnosticQuiescent()) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Shared native engine is not callback-quiescent");
+        return false;
+    }
+    return true;
+}
 
 // Single-engine singleton: this project has exactly one output sink (deck routing happens
 // INSIDE the engine via the deckIndex parameter - see OboeEngine::kMaxDecks). A handle-based
@@ -21,14 +32,50 @@ ocbp::OboeEngine *engineInstance() {
 
 extern "C" {
 
+JNIEXPORT void JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeConfigureDiagnosticCapture(JNIEnv *env, jobject, jint frames) {
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
+    if (!requireQuiescent(env)) return;
+    engineInstance()->configureDiagnosticCapture(frames);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeReadDiagnosticPcm(JNIEnv *env, jobject) {
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
+    if (!requireQuiescent(env)) return nullptr;
+    auto *engine = engineInstance();
+    const jsize count = engine->diagnosticFrames() * 2;
+    jfloatArray result = env->NewFloatArray(count);
+    if (result != nullptr && count > 0) env->SetFloatArrayRegion(result, 0, count, engine->diagnosticPcm().data());
+    return result;
+}
+
+JNIEXPORT jlongArray JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeReadDiagnosticTelemetry(JNIEnv *env, jobject) {
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
+    if (!requireQuiescent(env)) return nullptr;
+    auto *engine = engineInstance();
+    const jlong values[] = {engine->diagnosticStart(), engine->diagnosticOverflow(),
+        engine->diagnosticFirst(0), engine->diagnosticFirst(1),
+        engine->diagnosticPosition(0), engine->diagnosticPosition(1)};
+    jlongArray result = env->NewLongArray(6);
+    if (result != nullptr) env->SetLongArrayRegion(result, 0, 6, values);
+    return result;
+}
+
 JNIEXPORT jint JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeStart(JNIEnv *, jobject) {
-    return static_cast<jint>(engineInstance()->start());
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
+    const auto result = engineInstance()->start();
+    nativeRunning = result == oboe::Result::OK;
+    return static_cast<jint>(result);
 }
 
 JNIEXPORT void JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeStop(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
     engineInstance()->stop();
+    nativeRunning = false;
 }
 
 JNIEXPORT void JNICALL

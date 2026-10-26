@@ -718,6 +718,11 @@ int32_t OboeEngine::framesPerBurst() const {
 bool OboeEngine::isUsingLowLatencyPath() const { return mUsingLowLatency.load(std::memory_order_relaxed); }
 
 oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, void *audioData, int32_t numFrames) {
+    struct CallbackObservation {
+        std::atomic<int32_t>& count;
+        explicit CallbackObservation(std::atomic<int32_t>& value) : count(value) { count.fetch_add(1, std::memory_order_acq_rel); }
+        ~CallbackObservation() { count.fetch_sub(1, std::memory_order_release); }
+    } observation(mDiagnosticCallbacks);
     auto *out = static_cast<float *>(audioData);
     const int channels = stream->getChannelCount();
     const int32_t framesThisCallback = numFrames <= kMaxFramesPerCallback ? numFrames : kMaxFramesPerCallback;
@@ -895,6 +900,10 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
             // priming never claims audio that was not really there. Story 5.13: on the jog path the
             // advance is the fractional-rate TAPE consumed (tapeAdvance), keeping this counter the
             // true post-stretch tape position (AD-25/AC-4).
+            if (!mDiagnosticPcm.empty() && outFrames > 0 && mDiagnosticFirst[deck] < 0) {
+                mDiagnosticFirst[deck] = mFrameCount.load(std::memory_order_relaxed);
+                mDiagnosticPosition[deck] = chunkStartAudible;
+            }
             const int64_t audibleNow =
                 mAudibleFramesConsumed[static_cast<size_t>(deck)].fetch_add(tapeAdvance, std::memory_order_relaxed) + tapeAdvance;
             // Story 3.2 (AD-20/AD-14): evaluate THIS deck's committed schedule segment right where
@@ -973,6 +982,19 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
         stereo[i] = stereo[i] > 1.0f ? 1.0f : (stereo[i] < -1.0f ? -1.0f : stereo[i]);
     }
     writeToSink(out, stereo, framesThisCallback, channels, hasData);
+    if (!mDiagnosticPcm.empty()) {
+        if (mDiagnosticStart < 0) mDiagnosticStart = mFrameCount.load(std::memory_order_relaxed);
+        const int32_t capacity = static_cast<int32_t>(mDiagnosticPcm.size() / 2);
+        const int32_t accepted = std::min(numFrames, capacity - mDiagnosticFrames);
+        for (int32_t i = 0; i < accepted; ++i) {
+            for (int32_t c = 0; c < 2; ++c) {
+                mDiagnosticPcm[(mDiagnosticFrames + i) * 2 + c] =
+                    (i < framesThisCallback && hasData) ? stereo[i * 2 + c] : 0.0f;
+            }
+        }
+        mDiagnosticFrames += accepted;
+        mDiagnosticOverflow += numFrames - accepted;
+    }
     if (framesThisCallback < numFrames) {
         // Defensive tail-fill if Oboe ever requests more than our fixed
         // scratch buffer holds (not expected at any real framesPerBurst).
@@ -983,6 +1005,17 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
     mFrameCount.fetch_add(numFrames, std::memory_order_relaxed);
 
     return oboe::DataCallbackResult::Continue;
+}
+
+void OboeEngine::configureDiagnosticCapture(int32_t frames) {
+    // Caller enforces stopped engine. Hard bound protects accidental control-side huge allocation.
+    frames = std::max(0, std::min(frames, 48000 * 600));
+    mDiagnosticPcm.assign(static_cast<size_t>(frames) * 2, 0.0f);
+    mDiagnosticFrames = 0;
+    mDiagnosticOverflow = 0;
+    mDiagnosticStart = -1;
+    mDiagnosticFirst.fill(-1);
+    mDiagnosticPosition.fill(-1);
 }
 
 void OboeEngine::onErrorAfterClose(oboe::AudioStream *stream, oboe::Result error) {

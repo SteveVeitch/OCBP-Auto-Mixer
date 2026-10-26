@@ -1,0 +1,50 @@
+{
+  "method": "independent per-channel raw RMS threshold onsets, 1ms bins, no FFT/grid/predicted marker windows",
+  "uncertaintyMs": 2,
+  "control": {
+    "sourceBpm": 170,
+    "targetBpm": 176,
+    "tempo": 1.0352942,
+    "releaseMaster": 9024,
+    "sentFrames": 1391999,
+    "underruns": 0,
+    "controller": false,
+    "channels": "identical independent stereo; no envelope"
+  },
+  "channels": [
+    {
+      "markers": 73,
+      "medianSpacingFrames": 16944.0,
+      "measuredBpm": 169.97167138810198,
+      "firstOnsets": [
+        24240,
+        41040,
+        57936,
+        74880,
+        91872,
+        108720,
+        125712,
+        142704
+      ],
+      "drift16BarsMs": 771.8181818181814
+    },
+    {
+      "markers": 73,
+      "medianSpacingFrames": 16944.0,
+      "measuredBpm": 169.97167138810198,
+      "firstOnsets": [
+        24240,
+        41040,
+        57936,
+        74880,
+        91872,
+        108720,
+        125712,
+        142704
+      ],
+      "drift16BarsMs": 771.8181818181814
+    }
+  ],
+  "stereoMaxDifference": 0.0,
+  "valid": true
+}

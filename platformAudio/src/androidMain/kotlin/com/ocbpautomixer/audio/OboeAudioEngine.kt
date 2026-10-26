@@ -25,6 +25,18 @@ private const val UNDERRUN_WATCH_INTERVAL_MS = 250L
  * control thread.
  */
 class OboeAudioEngine : AudioEnginePort {
+    /** Diagnostic-only, allocation and readback strictly off callback, while stopped. */
+    fun configureDiagnosticCapture(capacityFrames: Int) {
+        check(!running.get())
+        require(capacityFrames in 0..48_000 * 600)
+        nativeConfigureDiagnosticCapture(capacityFrames)
+    }
+    fun readDiagnosticPcm(): FloatArray { check(!running.get()); return nativeReadDiagnosticPcm() }
+    /** start master, overflow, first master deck 1/2, first tape position deck 1/2. */
+    fun readDiagnosticTelemetry(): LongArray { check(!running.get()); return nativeReadDiagnosticTelemetry() }
+    private external fun nativeConfigureDiagnosticCapture(frames: Int)
+    private external fun nativeReadDiagnosticPcm(): FloatArray
+    private external fun nativeReadDiagnosticTelemetry(): LongArray
     private val snapshotHolder = SnapshotHolder()
     // Re-entry guard mirroring DesktopAudioEngine's pattern - the native side
     // (OboeEngine::start()) also now stops/closes an already-open stream

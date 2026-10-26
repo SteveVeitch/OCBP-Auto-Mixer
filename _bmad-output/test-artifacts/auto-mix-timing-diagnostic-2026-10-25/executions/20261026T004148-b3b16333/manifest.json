@@ -1,0 +1,45 @@
+{
+  "runId": "20261026T004148-b3b16333",
+  "serial": "RFCY71NTX8Y",
+  "expected": {
+    "desktop": [
+      "seeded-unity-1",
+      "seeded-unity-2",
+      "seeded-unity-3",
+      "seeded-stretch-1",
+      "seeded-stretch-2",
+      "seeded-stretch-3",
+      "detected-unity-1",
+      "detected-unity-2",
+      "detected-unity-3",
+      "measured-structure-1",
+      "measured-structure-2",
+      "measured-structure-3",
+      "stretch-control",
+      "real-76-220",
+      "real-220-30"
+    ],
+    "android": [
+      "seeded-unity-1",
+      "seeded-unity-2",
+      "seeded-unity-3",
+      "seeded-stretch-1",
+      "seeded-stretch-2",
+      "seeded-stretch-3",
+      "detected-unity-1",
+      "detected-unity-2",
+      "detected-unity-3",
+      "measured-structure-1",
+      "measured-structure-2",
+      "measured-structure-3",
+      "stretch-control",
+      "budget",
+      "real-76-228",
+      "real-228-30"
+    ]
+  },
+  "partial": false,
+  "desktopExit": null,
+  "androidExit": null,
+  "timedOut": false
+}
