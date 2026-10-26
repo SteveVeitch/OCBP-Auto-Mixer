@@ -1,5 +1,7 @@
 package com.ocbpautomixer.core.core
 
+import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
+import com.ocbpautomixer.core.analysis.PhraseMapDoc
 import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
 import com.ocbpautomixer.core.audio.AudioEnginePort
 import com.ocbpautomixer.core.audio.CrossfaderCurve
@@ -13,6 +15,7 @@ import com.ocbpautomixer.core.audio.JogBendMath
 import com.ocbpautomixer.core.audio.MixSchedule
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.schedule.BarPhaseMath
+import com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlanner
 import com.ocbpautomixer.core.core.schedule.DeckEqAutomation
 import com.ocbpautomixer.core.core.schedule.TransitionPattern
 import com.ocbpautomixer.core.core.schedule.TransitionPatternRegistry
@@ -205,6 +208,7 @@ class MixerController(
      * [restoreSession] is a no-op (nothing was loaded through a store).
      */
     private val sessionStore: SessionStore? = null,
+    private val sessionId: String = Uuid.random().toString(),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val store = MixerStore()
@@ -215,7 +219,6 @@ class MixerController(
      * for every `requestMixCycle` the UI triggers. Random per app launch by design: a killed/
      * restarted app starts a fresh session (Story 4.1 owns restore semantics).
      */
-    private val sessionId: String = Uuid.random().toString()
 
     /**
      * Story 4.1 review P2: idempotency guard for [restoreSession] — restore runs exactly once per
@@ -1084,6 +1087,7 @@ class MixerController(
                         // engine-start, or nothing (other deck PAUSED); disengaged means the tap
                         // never engages anything.
                         handleManualLoadWhileEngaged(deckId)
+                        if (resolution.outroRefreshNeeded || resolution.phraseRefreshNeeded) refreshStructureInBackground(trackId, source)
                     }
 
                     is TrackAnalysisResolver.Resolution.NeedsDetection -> {
@@ -1125,6 +1129,21 @@ class MixerController(
                     -> Unit
                 }
             }
+        }
+    }
+
+    private val structureRefreshJobs = ConcurrentHashMap<Long, Job>()
+
+    /** Optional enrichment is a sibling job: playback/arming never awaits the side capture. */
+    private fun refreshStructureInBackground(trackId: Long, source: AudioSource) {
+        synchronized(structureRefreshJobs) {
+            if (structureRefreshJobs[trackId]?.isActive == true) return
+            val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                withContext(ANALYSIS_DISPATCHER) { trackAnalysisResolver.refreshStructureIfNeeded(trackId, source) }
+            }
+            structureRefreshJobs[trackId] = job
+            job.invokeOnCompletion { structureRefreshJobs.remove(trackId, job) }
+            job.start()
         }
     }
 
@@ -1723,6 +1742,9 @@ class MixerController(
                                 verifiedCount++
                             }
                         }
+                        if (resolution.outroRefreshNeeded || resolution.phraseRefreshNeeded) {
+                            withContext(ANALYSIS_DISPATCHER) { trackAnalysisResolver.refreshStructureIfNeeded(track.id, source) }
+                        }
                     }
                     // Detected (already persisted by this scan) or Failed (this scan checked it,
                     // detection could not complete) — nothing further to escalate.
@@ -2217,6 +2239,7 @@ class MixerController(
             when (outcome) {
                 is MixCycleOutcome.Committed -> {
                     mixCycleFailedAttempts = 0
+                    refreshStructureInBackground(outcome.track.id, audioSourceFor(outcome.track.uri))
                     // User requirement 2026-10-11: a committed pick is irrefutably a started set —
                     // the both-stopped-and-engaged wait state is over the moment a cycle commits.
                     autoDjSetHasStarted = true
@@ -2363,7 +2386,7 @@ class MixerController(
         // the shifted fade-in (GainRamp holds startGain 0 below its startFrame). Degenerate/absent
         // grids and fail-closed cases give preRoll = 0 -> legacy byte-identical.
         val incomingCommittedTempo = store.state.value.decks[freedDeckId]?.tempo?.takeIf { it > 0f } ?: 1f
-        val preRollFrames = analysis?.beatGrid
+        var preRollFrames = analysis?.beatGrid
             ?.let { BarPhaseMath.nextBarBoundaries(it, incomingCommittedTempo, fromFrameInclusive = 0L, count = 1).firstOrNull() }
             ?: 0L
 
@@ -2372,7 +2395,8 @@ class MixerController(
         try {
             // The PLAYING deck's grid comes from the same single repository lane the schedule
             // publisher uses - never its own sidecar path (AD-9/Story 2.2's contract).
-            val playingGrid = runCatching { analysisRepository.loadAnalysis(outcome.plan.playingTrackId) }.getOrNull()?.beatGrid
+            val playingAnalysis = runCatching { analysisRepository.loadAnalysis(outcome.plan.playingTrackId) }.getOrNull()
+            val playingGrid = playingAnalysis?.beatGrid
             if (playingGrid == null) {
                 // Story 3.5 review patch 2026-08-27 (decision 1): the auto-DJ loop lives on
                 // through a degrade — play the candidate now, swap the roles, and re-arm the next
@@ -2418,14 +2442,19 @@ class MixerController(
                 0L
             }
             val pattern = transitionPatternSelector()
-            val transitionPlan = TransitionPlanner.planTransition(
+            var structureDecision = StructureAwareTransitionPlanner.decide(
                 playingGrid = playingGrid,
                 playingTempo = tempo,
                 playingAudibleNow = audibleNow,
                 playingRemainingAudibleFrames = remainingAudibleFrames,
                 mixWindowBars = store.state.value.mixWindowBars,
                 pattern = pattern,
+                structureSignals = StructureAwareTransitionPlanner.StructureSignals(
+                    phraseMap = PhraseMapDoc.decode(playingAnalysis?.phraseMapDoc, playingGrid),
+                    outroAnatomy = OutroAnatomyDoc.decode(playingAnalysis?.outroAnatomyDoc),
+                ),
             )
+            var transitionPlan = structureDecision?.plan
             if (transitionPlan == null) {
                 logObs("MIX CYCLE: no viable transition plan for pattern=${pattern.id} (${pattern.displayName}) — degrading to immediate play")
                 lastArmedCommit = null
@@ -2434,7 +2463,30 @@ class MixerController(
             }
             // Mix-patterns: the committed plan's ordered phases (the classic single-phase plan is
             // a one-element list — this block then degenerates to exactly the historical flow).
+            // Multi-phase control publication cannot deliver windows shorter than its polling
+            // cadence. Nor can a held incoming deck make up pre-roll that is already unavailable.
+            // Revalidate immediately before committing: use a single render-evaluated fade for
+            // these cases and abandon phase alignment in favor of an audible emergency handoff.
+            var immediateIncomingStarted = false
+            val freshNow = audioEnginePort.audiblePositionFrames(playingDeckId)
+            val shortWindow = transitionPlan.phases.last().outgoing.endFrame - transitionPlan.startBoundaryFrame <
+                transitionPollIntervalMs * 48L * 2L
+            val unavailablePreRoll = preRollFrames > (transitionPlan.startBoundaryFrame - freshNow).coerceAtLeast(0L)
+            if (structureDecision.record.mode == "prompt" || shortWindow || unavailablePreRoll) {
+                val start = maxOf(freshNow, transitionPlan.startBoundaryFrame)
+                val end = maxOf(transitionPlan.phases.last().outgoing.endFrame,
+                    start + StructureAwareTransitionPlanner.PROMPT_ENVELOPE_FLOOR_FRAMES)
+                transitionPlan = TransitionPlan(start, com.ocbpautomixer.core.core.schedule.ClassicCrossfadePattern.buildPhases(start, end - start))
+                preRollFrames = 0L
+                structureDecision = structureDecision.copy(plan = transitionPlan, record = structureDecision.record.copy(
+                    startAudibleFrame = start, endAudibleFrame = end,
+                    mode = if (start != structureDecision.record.startAudibleFrame) "prompt" else structureDecision.record.mode,
+                    patternId = "classic-crossfade", incomingPreRollFrames = 0L))
+            }
             val phases = transitionPlan.phases
+            val scheduledPlan = outcome.plan.copy(structureSchedule = structureDecision.record.copy(incomingPreRollFrames = preRollFrames))
+            mixCycleEngine?.recordScheduledPlan(scheduledPlan)
+            lastArmedCommit = outcome.copy(plan = scheduledPlan)
             logArmedTransition(pattern, transitionPlan, preRollFrames, playingDeckId, freedDeckId, outcome)
             armed = true
             coroutineContext.ensureActive() // cooperative checkpoints: an interrupted arm never half-commits ramps
@@ -2442,6 +2494,13 @@ class MixerController(
             // [automationEnvelopes] atomically with the render publish (same critical section) —
             // a concurrent gain-resume hand-back can no longer observe a torn publish-without-record
             // and overwrite a freshly armed ramp with its own.
+            if (preRollFrames == 0L && transitionPlan.startBoundaryFrame <= audioEnginePort.audiblePositionFrames(playingDeckId)) {
+                // Incoming is armed silent before release; outgoing can only fade after release.
+                publishEnvelopeChangeAndRecord(freedDeckId, phases.first().incoming)
+                startHeldDeck(freedDeckId)
+                immediateIncomingStarted = true
+                armedTransitionBoundaryCrossed = true
+            }
             publishEnvelopeChangeAndRecord(playingDeckId, phases.first().outgoing)
             coroutineContext.ensureActive()
             // Story 3.10 F3: shift the incoming fade-in by the pre-roll so it spans
@@ -2482,7 +2541,7 @@ class MixerController(
             // requestMixCycle call (only ever a racing loop-continuation; user paths already
             // interrupted before reaching requestMixCycle) must no-op rather than supersede it.
             armedTransitionBoundaryCrossed = true
-            startHeldDeck(freedDeckId)
+            if (!immediateIncomingStarted) startHeldDeck(freedDeckId)
 
             // MIX-PATTERN PHASE LOOP: phase 1's envelopes are already armed above; each later
             // phase's ramps are published as the loop reaches it. Ramps HOLD their start value

@@ -16,6 +16,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.launch
 
 /**
  * Story 2.4: verifies [TrackAnalysisResolver]'s policy (AC-1/AC-2/AC-4/AC-5) with fakes — no real
@@ -82,7 +83,9 @@ class TrackAnalysisResolverTest {
      * `KotlinDetectionPort`. Records the total frames it was fed so a test can prove the WHOLE
      * stream — not just the 60 s sampling window — reached the accumulator.
      */
-    private class StructureCapableDetectionPort(private val bpm: Float, private val key: String?) : DetectionPort {
+    private class StructureCapableDetectionPort(
+        private val bpm: Float, private val key: String?, private val captured: StructureSignals? = null,
+    ) : DetectionPort {
         var acceptedFrames = 0L
             private set
         override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float = bpm
@@ -95,7 +98,7 @@ class TrackAnalysisResolverTest {
             override fun accept(chunk: FloatArray, frames: Int) {
                 acceptedFrames += frames
             }
-            override fun finish(): StructureSignals = StructureSignals(
+            override fun finish(): StructureSignals = captured ?: StructureSignals(
                 sampleRate = sampleRate,
                 envelopeRateHz = 100,
                 energyEnvelope = listOf(1f),
@@ -116,6 +119,7 @@ class TrackAnalysisResolverTest {
         private val key: String?,
         private val beatPositions: List<Long>,
         private val downbeatCandidates: List<Long>,
+        private val energyEnvelope: List<Float> = List(beatPositions.size) { 1f },
     ) : DetectionPort {
         override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float = bpm
         override fun detectKey(samples: FloatArray, sampleRate: Int): String? = key
@@ -128,7 +132,7 @@ class TrackAnalysisResolverTest {
             override fun finish(): StructureSignals = StructureSignals(
                 sampleRate = sampleRate,
                 envelopeRateHz = 100,
-                energyEnvelope = List(beatPositions.size) { 1f },
+                energyEnvelope = energyEnvelope,
                 beatPositions = beatPositions,
                 downbeatCandidates = downbeatCandidates,
             )
@@ -627,6 +631,208 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
     }
 
     @Test
+    fun `review P1 P4 - incompatible measured anchors degrade and EMPTY recapture invalidates confidence`() = kotlinx.coroutines.runBlocking {
+        val database = inMemoryDatabase()
+        val id = insertTrack(database, source.uri)
+        val repository = AnalysisRepository(database)
+        val grid = BeatGrid(0L, 24_000L)
+        val prior = AnalysisResult(AnalysisResult.CURRENT_VERSION, 120f, "8A", grid,
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 1_968_000L,
+            beatGridDoc = fallbackDoc(0L, 24_000L), structureFingerprint = StructureSignals.FINGERPRINT)
+        repository.saveAnalysis(id, prior)
+        val beats = (0 until 80).map { 48_000L + it * 24_000L }
+        val port = SteadyStructureDetectionPort(120f, "8A", beats, listOf(48_000L),
+            List(4100) { if (it % 50 == 0) { if (it < 2400) 1f else 0.1f } else 0f })
+        val resolver = TrackAnalysisResolver(FakeDecodePort(41 * 48_000), Analyzer(port), repository,
+            FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L)
+        assertTrue(resolver.refreshStructureIfNeeded(id, source))
+        val saved = repository.loadAnalysis(id)!!
+        assertEquals(grid, saved.beatGrid, "optional refresh cannot move the live grid")
+        assertEquals(0f, PhraseMapDoc.decode(saved.phraseMapDoc)!!.confidence)
+
+        val confident = PhraseMapDoc(listOf(
+            PhraseMapDoc.PhraseBoundary(0L, 4, PhraseMapDoc.PhraseLabel.INTRO),
+            PhraseMapDoc.PhraseBoundary(384_000L, 4, PhraseMapDoc.PhraseLabel.OUTRO)), 0.8f,
+            gridStartFrame = 0L, gridIntervalFrames = 24_000L)
+        val wrongGrid = confident.copy(gridStartFrame = 48_000L,
+            boundaries = confident.boundaries.map { it.copy(startFrame = it.startFrame + 48_000L) })
+        repository.updatePhraseMap(id, PhraseMapDoc.encode(wrongGrid))
+        assertTrue((resolver.resolve(id, source) as TrackAnalysisResolver.Resolution.Instant).phraseRefreshNeeded,
+            "well-formed documents on a different grid must request repair")
+        repository.saveAnalysis(id, prior.copy(phraseMapDoc = PhraseMapDoc.encode(confident),
+            outroAnatomyDoc = listOf(1, 2)))
+        val empty = TrackAnalysisResolver(FakeDecodePort(), Analyzer(StructureCapableDetectionPort(120f, "8A", StructureSignals.EMPTY)),
+            repository, FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L)
+        assertTrue(empty.refreshStructureIfNeeded(id, source))
+        val marker = PhraseMapDoc.decode(repository.loadAnalysis(id)?.phraseMapDoc)!!
+        assertEquals(0f, marker.confidence)
+        assertTrue(marker.boundaries.isEmpty())
+        assertTrue(!empty.refreshStructureIfNeeded(id, source), "completed EMPTY markers must converge")
+    }
+
+    @Test
+    fun `review P2 - optional decode releases the single analysis worker for required detection`() = kotlinx.coroutines.runBlocking {
+        val database = inMemoryDatabase()
+        val optionalId = insertTrack(database, source.uri)
+        val requiredSource = AudioSource.FilePath("file:///required.mp3", "/required.mp3")
+        val requiredId = insertTrack(database, requiredSource.uri)
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(optionalId, AnalysisResult(AnalysisResult.CURRENT_VERSION, 120f, "8A", BeatGrid.fromBpm(120f, 48_000),
+            waveformOverview = listOf(0.5f), beatGridDoc = fallbackDoc(), structureFingerprint = StructureSignals.FINGERPRINT))
+        val captureStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val optionalDecode = object : DecodePort {
+            override fun canDecode(source: AudioSource) = true
+            override fun openDecoder(source: AudioSource): TrackDecoder {
+                captureStarted.complete(Unit)
+                return FakeTrackDecoder(48_000 * 60)
+            }
+        }
+        val optional = TrackAnalysisResolver(optionalDecode, Analyzer(StructureCapableDetectionPort(120f, "8A")),
+            repository, FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 50L)
+        val required = TrackAnalysisResolver(FakeDecodePort(4800), Analyzer(FakeDetectionPort(128f, "8A")),
+            repository, FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L)
+        val job = launch(com.ocbpautomixer.core.core.ANALYSIS_DISPATCHER) { optional.refreshStructureIfNeeded(optionalId, source) }
+        try {
+            kotlinx.coroutines.withTimeout(2000L) {
+                captureStarted.await()
+                val detected = kotlinx.coroutines.withContext(com.ocbpautomixer.core.core.ANALYSIS_DISPATCHER) {
+                    required.detectAndPersist(requiredId, requiredSource)
+                }
+                assertTrue(detected is TrackAnalysisResolver.Resolution.Detected)
+                assertTrue(job.isActive, "required detection completes before the optional whole-track pass")
+            }
+        } finally {
+            job.cancel()
+            job.join()
+        }
+    }
+
+    @Test
+    fun `Story 6_4 - background phrase refresh upgrades cached rows and invalidates stale confident maps`() = kotlinx.coroutines.runBlocking {
+        val database = inMemoryDatabase()
+        val id = insertTrack(database, source.uri)
+        val repository = AnalysisRepository(database)
+        val interval = 24_000L
+        val beats = (0 until 320).map { it * interval }
+        val envelope = List(16000) { cell -> if (cell % 50 == 0) listOf(0.1f, 0.5f, 0.2f, 1f, 0.1f)[cell / 3200] else 0f }
+        val prior = AnalysisResult(AnalysisResult.CURRENT_VERSION, 120f, "8A", BeatGrid.fromBpm(120f, 48_000),
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 7_680_000L,
+            beatGridDoc = fallbackDoc(0L, interval), structureFingerprint = StructureSignals.FINGERPRINT,
+            outroAnatomyDoc = OutroAnatomyDoc.encode(OutroAnatomyDoc(OutroAnatomyDoc.OutroClassification.UNEVEN, 7_000_000L, 0.5f)))
+        repository.saveAnalysis(id, prior)
+        val writer = FakeTagWriter()
+        val port = SteadyStructureDetectionPort(999f, "1A", beats, listOf(0L), envelope)
+        val decode = FakeDecodePort(160 * 48_000)
+        val resolver = TrackAnalysisResolver(decode, Analyzer(port), repository, FakeTagExtractor(TagReadResult.Ok(null)), writer, chunkPacingMs = 0L)
+        val instant = resolver.resolve(id, source) as TrackAnalysisResolver.Resolution.Instant
+        assertTrue(instant.phraseRefreshNeeded)
+        assertTrue(resolver.refreshStructureIfNeeded(id, source))
+        val saved = repository.loadAnalysis(id)!!
+        val phrase = PhraseMapDoc.decode(saved.phraseMapDoc)!!
+        assertTrue(phrase.confidence >= PhraseDerivation.MIN_CONFIDENCE)
+        assertEquals(PhraseMapDoc.PhraseLabel.OUTRO, phrase.boundaries.last().label)
+        assertEquals(prior.copy(phraseMapDoc = saved.phraseMapDoc, outroAnatomyDoc = saved.outroAnatomyDoc), saved)
+        val exit = OutroAnatomyDoc.decode(saved.outroAnatomyDoc)!!
+        assertTrue(phrase.boundaries.any { it.startFrame == exit.mixOutPointFrame })
+        assertTrue(!resolver.refreshStructureIfNeeded(id, source))
+        assertEquals(1, decode.openCount)
+        assertTrue(writer.writes.isEmpty())
+        assertTrue(writer.clears.isEmpty())
+
+        for (bad in listOf(listOf<Byte>(1, 2), PhraseMapDoc.encode(phrase.copy(derivationFingerprint = "phrase/old")))) {
+            repository.updatePhraseMap(id, bad)
+            assertTrue((resolver.resolve(id, source) as TrackAnalysisResolver.Resolution.Instant).phraseRefreshNeeded)
+            assertTrue(resolver.refreshStructureIfNeeded(id, source))
+            assertEquals(phrase, PhraseMapDoc.decode(repository.loadAnalysis(id)?.phraseMapDoc))
+        }
+
+        // A completed low-confidence capture must overwrite, not merge-preserve, the old map.
+        val weak = TrackAnalysisResolver(FakeDecodePort(48_000), Analyzer(StructureCapableDetectionPort(120f, "8A")),
+            repository, FakeTagExtractor(TagReadResult.Ok(null)), writer, chunkPacingMs = 0L)
+        assertTrue(weak.detectAndPersist(id, source) is TrackAnalysisResolver.Resolution.Detected)
+        val marker = PhraseMapDoc.decode(repository.loadAnalysis(id)?.phraseMapDoc)!!
+        assertTrue(marker.boundaries.isEmpty() && marker.confidence == 0f)
+        assertTrue(!(weak.resolve(id, source) as TrackAnalysisResolver.Resolution.Instant).phraseRefreshNeeded)
+    }
+
+    @Test
+    fun `P1 P4 - cached outro absence corruption and staleness refresh without altering MVP or tags`() {
+        for (oldDoc in listOf<List<Byte>?>(null, listOf(1, 2), OutroAnatomyDoc.encode(
+            OutroAnatomyDoc(OutroAnatomyDoc.OutroClassification.UNEVEN, 1L, 0.9f, "outro/old"),
+        ))) {
+            val database = inMemoryDatabase()
+            val trackId = insertTrack(database, source.uri)
+            val repository = AnalysisRepository(database)
+            val prior = AnalysisResult(
+                AnalysisResult.CURRENT_VERSION, 120f, "8A", BeatGrid.fromBpm(120f, 48_000),
+                waveformOverview = listOf(0.2f), rawBpm = 120f, decodedTotalFrames = 1_920_000L,
+                structureFingerprint = StructureSignals.FINGERPRINT, beatGridDoc = fallbackDoc(0L, 24_000L),
+                outroAnatomyDoc = oldDoc,
+            )
+            repository.saveAnalysis(trackId, prior)
+            val beats = (0 until 80).map { it * 24_000L }
+            val port = SteadyStructureDetectionPort(999f, "1A", beats, beats.filterIndexed { i, _ -> i % 4 == 0 },
+                List(4000) { if (it % 50 == 0) { if (it < 2400) 1f else 0.1f } else 0f })
+            val writer = FakeTagWriter()
+            val extractor = FakeTagExtractor(TagReadResult.Ok(null))
+            val decode = FakeDecodePort(40 * 48_000)
+            val resolver = TrackAnalysisResolver(decode, Analyzer(port), repository, extractor, writer, chunkPacingMs = 0L)
+            val instant = resolver.resolve(trackId, source)
+            assertTrue(instant is TrackAnalysisResolver.Resolution.Instant)
+            assertEquals(120f, instant.result.bpm)
+            assertEquals(0, decode.openCount, "resolve must return cached MVP data without capture")
+            assertTrue(instant.outroRefreshNeeded)
+            assertTrue(resolver.refreshOutroIfNeeded(trackId, source))
+            val saved = repository.loadAnalysis(trackId)!!
+            val doc = OutroAnatomyDoc.decode(saved.outroAnatomyDoc)!!
+            assertEquals(24L * 48_000L, doc.mixOutPointFrame)
+            assertEquals(prior.copy(outroAnatomyDoc = saved.outroAnatomyDoc), saved)
+            assertTrue(writer.writes.isEmpty())
+            assertTrue(writer.clears.isEmpty())
+            assertEquals(0, extractor.callCount)
+            assertTrue(!(resolver.resolve(trackId, source) as TrackAnalysisResolver.Resolution.Instant).outroRefreshNeeded)
+            assertTrue(!resolver.refreshOutroIfNeeded(trackId, source))
+            assertEquals(1, decode.openCount, "fresh doc must not decode again")
+        }
+    }
+
+    @Test
+    fun `Story 6_3 - outro derivation persists source frames and leaves tags and analysis version unchanged`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val repository = AnalysisRepository(database)
+        val writer = FakeTagWriter()
+        val beats = (0 until 80).map { it * 24_000L }
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(totalFrames = 40 * 48_000),
+            analyzer = Analyzer(SteadyStructureDetectionPort(
+                120f, "8A", beats, beats.filterIndexed { i, _ -> i % 4 == 0 },
+                List(4000) { if (it < 2400) 1f else 0.1f },
+            )),
+            analysisRepository = repository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = writer,
+            chunkPacingMs = 0L,
+        )
+        val resolution = resolver.detectAndPersist(trackId, source)
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Detected)
+        val saved = repository.loadAnalysis(trackId)!!
+        val outro = OutroAnatomyDoc.decode(saved.outroAnatomyDoc)!!
+        assertEquals(OutroAnatomyDoc.OutroClassification.DJ_FRIENDLY, outro.classification)
+        assertEquals(24L * 48_000L, outro.mixOutPointFrame)
+        assertEquals(OutroAnatomyDoc.FINGERPRINT, outro.derivationFingerprint)
+        assertEquals(AnalysisResult.CURRENT_VERSION, saved.analysisVersion)
+        assertEquals(120f, saved.bpm)
+        assertEquals("8A", saved.musicalKey)
+        assertEquals(1, writer.writes.size)
+        assertEquals(source, writer.writes.single().first)
+        assertEquals(120f, writer.writes.single().second)
+        assertEquals("8A", writer.writes.single().third)
+        assertTrue(writer.clears.isEmpty())
+        assertTrue(resolver.resolve(trackId, source) is TrackAnalysisResolver.Resolution.Instant)
+    }
+
+    @Test
     fun `Story 6_1 - detectAndPersist stamps the structure fingerprint and feeds the whole stream to the capture (AD-26)`() {
         val database = inMemoryDatabase()
         val trackId = insertTrack(database, source.uri)
@@ -647,6 +853,8 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val resolution = resolver.detectAndPersist(trackId, source)
 
         assertTrue(resolution is TrackAnalysisResolver.Resolution.Detected)
+        val outro = OutroAnatomyDoc.decode(analysisRepository.loadAnalysis(trackId)?.outroAnatomyDoc)!!
+        assertTrue(outro.confidence < OutroDerivation.MIN_CONFIDENCE)
         assertEquals(
             StructureSignals.FINGERPRINT,
             analysisRepository.loadAnalysis(trackId)?.structureFingerprint,

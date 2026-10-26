@@ -60,6 +60,18 @@ VALUES (
   :structure_fingerprint
 );
 
+updateOutroAnatomy:
+UPDATE analysis SET outro_anatomy_doc = :outro_anatomy_doc
+WHERE track_id = :track_id AND analysis_version = :analysis_version;
+
+updatePhraseMap:
+UPDATE analysis SET phrase_map_doc = :phrase_map_doc
+WHERE track_id = :track_id AND analysis_version = :analysis_version;
+
+updateStructureDocuments:
+UPDATE analysis SET phrase_map_doc = :phrase_map_doc, outro_anatomy_doc = :outro_anatomy_doc
+WHERE track_id = :track_id AND analysis_version = :analysis_version;
+
 selectByTrackId:
 SELECT track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version, raw_bpm, decoded_total_frames, beat_grid_doc, outro_anatomy_doc, phrase_map_doc, structure_fingerprint
 FROM analysis

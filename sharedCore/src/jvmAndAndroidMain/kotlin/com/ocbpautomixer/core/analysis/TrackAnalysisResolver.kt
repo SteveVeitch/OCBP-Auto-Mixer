@@ -8,6 +8,7 @@ import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.TagExtractor
 import com.ocbpautomixer.core.metadata.TagReadResult
 import com.ocbpautomixer.core.metadata.TagWriter
+import kotlinx.coroutines.ensureActive
 
 /**
  * Orchestrates the full "read tag, or detect, then write back" load-time policy (Story 2.4,
@@ -85,7 +86,13 @@ class TrackAnalysisResolver(
 
     sealed interface Resolution {
         /** A result is already known — from the sidecar (fastest) or the tag (fast, AC-1). No detection ran. */
-        data class Instant(val result: AnalysisResult) : Resolution
+        data class Instant(val result: AnalysisResult) : Resolution {
+            // Advisory only: never extends AD-8's MVP commit predicate.
+            val outroRefreshNeeded: Boolean get() = result.waveformOverview != null &&
+                OutroAnatomyDoc.decode(result.outroAnatomyDoc) == null
+            val phraseRefreshNeeded: Boolean get() = result.waveformOverview != null &&
+                PhraseMapDoc.decode(result.phraseMapDoc, result.beatGrid) == null
+        }
 
         /** Neither the sidecar nor the tag has a usable result — call [detectAndPersist] in the background (AC-2). */
         data object NeedsDetection : Resolution
@@ -428,22 +435,31 @@ class TrackAnalysisResolver(
                 // Code review 2026-10-19: pass the detected BPM as the agreement reference, so a
                 // measured interval that locks onto a subdivision/half-time pulse is flagged
                 // low-confidence (never committed as MEASURED).
-                val doc = BeatGridDerivation.derive(structureSignals, detectedResult.bpm)
+                val beatGridDoc = BeatGridDerivation.derive(structureSignals, detectedResult.bpm)
+                val phraseDoc = PhraseDerivation.derive(structureSignals, beatGridDoc) ?: PhraseMapDoc(emptyList(), 0f)
+                val outroDoc = OutroDerivation.derive(
+                    structureSignals, beatGridDoc,
+                    phraseDoc.takeIf { it.confidence >= OutroDerivation.MIN_CONFIDENCE }
+                        ?.boundaries?.map { it.startFrame }.orEmpty(),
+                )
                 detectedResult.copy(
                     structureFingerprint = StructureSignals.FINGERPRINT,
-                    beatGridDoc = BeatGridDoc.encode(doc),
+                    beatGridDoc = BeatGridDoc.encode(beatGridDoc),
+                    outroAnatomyDoc = outroDoc?.let { OutroAnatomyDoc.encode(it) },
+                    phraseMapDoc = PhraseMapDoc.encode(phraseDoc),
                     // A confident MEASURED grid BECOMES the row's committed grid, so it reaches
                     // DeckState.beatGrid through the unchanged lane (AC-6). A low-confidence
                     // derivation KEEPS the MVP BPM-downsampled fallback grid and only records the
                     // marker — an explicit fallback, never absent, never a stall (AC-3/AC-5).
-                    beatGrid = if (doc.source == BeatGridDoc.GridSource.MEASURED && doc.intervalFrames > 0L) {
-                        BeatGrid(startFrame = doc.startFrame, intervalFrames = doc.intervalFrames)
+                    beatGrid = if (beatGridDoc.source == BeatGridDoc.GridSource.MEASURED && beatGridDoc.intervalFrames > 0L) {
+                        BeatGrid(startFrame = beatGridDoc.startFrame, intervalFrames = beatGridDoc.intervalFrames)
                     } else {
                         detectedResult.beatGrid
                     },
                 )
             } else {
-                detectedResult
+                // A completed detection with no usable capture invalidates old phrase confidence.
+                detectedResult.copy(phraseMapDoc = PhraseMapDoc.encode(PhraseMapDoc(emptyList(), 0f)))
             }
             // Diagnosis fix 2026-09-16 (session-2): the sidecar save used to be silently swallowed
             // and every detection pass STILL returned Detected — the scan's analyzedCount and the
@@ -469,6 +485,75 @@ class TrackAnalysisResolver(
             // given the sample buffer this method allocates) must fail closed exactly like any
             // other Throwable, matching this project's consistent discipline since Story 1.5.
             Resolution.Failed
+        }
+    }
+
+    /**
+     * AD-26 additive refresh, called on ANALYSIS_DISPATCHER after cached MVP data has been
+     * returned. Reuses the paced side capture without running BPM/key detection or touching tags.
+     * A column-only update preserves concurrent range/grid/phrase changes. Failure leaves the
+     * cached row usable and eligible for a later retry; low-confidence output is a completed doc.
+     */
+    fun refreshOutroIfNeeded(trackId: Long, source: AudioSource): Boolean = runCatching {
+        val cached = analysisRepository.loadAnalysis(trackId) ?: return false
+        if (cached.analysisVersion != AnalysisResult.CURRENT_VERSION || cached.waveformOverview == null ||
+            OutroAnatomyDoc.decode(cached.outroAnatomyDoc) != null
+        ) return false
+        val signals = sampleForAnalysis(source, captureOnly = true)?.structureSignals ?: return false
+        if (signals == StructureSignals.EMPTY) return false
+        val grid = BeatGridDerivation.derive(signals, cached.bpm)
+        val phrases = PhraseMapDoc.decode(cached.phraseMapDoc)?.takeIf { it.confidence >= OutroDerivation.MIN_CONFIDENCE }
+        val doc = OutroDerivation.derive(signals, grid, phrases?.boundaries?.map { it.startFrame }.orEmpty())
+            ?: return false
+        analysisRepository.updateOutroAnatomy(trackId, OutroAnatomyDoc.encode(doc))
+        true
+    }.getOrDefault(false)
+
+    /** Refresh optional documents in one capture. A weak phrase map is a completed marker,
+     * not null/pending, so it replaces stale confidence and cannot start an endless retry loop. */
+    suspend fun refreshStructureIfNeeded(trackId: Long, source: AudioSource): Boolean = runCatching {
+        val cached = analysisRepository.loadAnalysis(trackId) ?: return false
+        if (cached.analysisVersion != AnalysisResult.CURRENT_VERSION || cached.waveformOverview == null) return false
+        val needsPhrase = PhraseMapDoc.decode(cached.phraseMapDoc, cached.beatGrid) == null
+        val needsOutro = OutroAnatomyDoc.decode(cached.outroAnatomyDoc) == null
+        if (!needsPhrase && !needsOutro) return false
+        val signals = captureOptionalStructure(source) ?: return false
+        val grid = BeatGridDerivation.derive(signals, cached.bpm)
+        val derived = PhraseDerivation.derive(signals, grid) ?: PhraseMapDoc(emptyList(), 0f)
+        val phrase = derived.takeIf { cached.beatGrid != null && it.isCompatibleWith(cached.beatGrid) }
+            ?: PhraseMapDoc(emptyList(), 0f)
+        // A new capture can invalidate an existing confident map even when only the outro
+        // triggered refresh; authoritative output always replaces that document.
+        val existingOutro = OutroAnatomyDoc.decode(cached.outroAnatomyDoc)
+        val refreshOutro = needsOutro || existingOutro?.classification == OutroAnatomyDoc.OutroClassification.UNEVEN
+        val outro = if (refreshOutro) {
+            OutroDerivation.derive(signals, grid,
+                phrase.takeIf { it.confidence >= PhraseDerivation.MIN_CONFIDENCE }?.boundaries?.map { it.startFrame }.orEmpty())
+                ?: OutroAnatomyDoc(OutroAnatomyDoc.OutroClassification.UNEVEN, 0L, 0f)
+        } else existingOutro
+        analysisRepository.updateStructureDocuments(trackId, PhraseMapDoc.encode(phrase), outro?.let { OutroAnatomyDoc.encode(it) })
+        true
+    }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it else false }
+
+    /** Yield the serial analysis worker between optional chunks; required analysis can run
+     * without a second concurrent decoder/DSP lane. Cancellation closes the paused capture. */
+    private suspend fun captureOptionalStructure(source: AudioSource): StructureSignals? {
+        if (!decodePort.canDecode(source)) return null
+        val capture = analyzer.openStructureCapture(OUTPUT_SAMPLE_RATE) ?: return null
+        val decoder = decodePort.openDecoder(source)
+        try {
+            val chunk = FloatArray(CHUNK_FRAMES * CHANNELS)
+            while (true) {
+                kotlin.coroutines.coroutineContext.ensureActive()
+                val frames = try { decoder.decodeNextChunk(chunk) } catch (e: Exception) { break }
+                if (frames <= 0) break
+                val mono = stereoToMono(chunk, frames)
+                capture.accept(mono, mono.size)
+                kotlinx.coroutines.delay(chunkPacingMs.coerceAtLeast(1L))
+            }
+            return capture.finish()
+        } finally {
+            decoder.close()
         }
     }
 
@@ -545,15 +630,17 @@ class TrackAnalysisResolver(
      * 3-minute track ≈ 2 extra minutes in the background, never on the playing thread — a once per
      * never-analyzed track cost, cached forever afterward).
      */
-    private fun sampleForAnalysis(source: AudioSource): AnalysisDecode? {
+    private fun sampleForAnalysis(source: AudioSource, captureOnly: Boolean = false): AnalysisDecode? {
         if (!decodePort.canDecode(source)) return null
+        val structureCapture = analyzer.openStructureCapture(OUTPUT_SAMPLE_RATE)
+        if (captureOnly && structureCapture == null) return null
         val decoder = try {
             decodePort.openDecoder(source)
         } catch (e: Exception) {
             return null
         }
         try {
-            val targetFrames = OUTPUT_SAMPLE_RATE * TARGET_SECONDS
+            val targetFrames = if (captureOnly) 0 else OUTPUT_SAMPLE_RATE * TARGET_SECONDS
             val chunk = FloatArray(CHUNK_FRAMES * CHANNELS)
             // Story 6-1 (AD-26/AD-13 amendment): open the structure raw-signal accumulator for the
             // whole-track pass. This is the SAME paced side decode (fresh independent decoder, the
@@ -561,7 +648,6 @@ class TrackAnalysisResolver(
             // port produces no structure capture (default implementations/test fakes); the pass is
             // then byte-identical to before, so only a structure-capable port (KotlinDetectionPort)
             // changes any output.
-            val structureCapture = analyzer.openStructureCapture(OUTPUT_SAMPLE_RATE)
             // Review, code review 2026-08-15: was a boxed `ArrayList<Float>` (480,000 individually
             // boxed Float objects at the full 10s window) — a preallocated primitive array with a
             // tracked write index avoids that GC-pressure cost entirely; the exact upper bound is

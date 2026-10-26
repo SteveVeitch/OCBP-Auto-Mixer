@@ -1,5 +1,33 @@
 # Deferred Work
 
+## Deferred from: code review of 7-1-structure-aware-transition-scheduling-phrase-start-mix-out-point-exit (2026-10-24)
+
+- **W1 — Tempo-history/source-origin mapping** (`BarPhaseMath.kt:32–36`, `MixerController.kt:3427–3428`). Pre-existing counters accumulate produced post-stretch tape across live tempo changes; source/current-tempo is not the historical absolute mapping. At 60 s unity then 0.95, source exit 120 s occurs at audible 123.158 s, not 126.316 s. Requires a coordinated source/audible tempo-epoch contract; new structure ceilings expose the error.
+- **W2 — Jog per-sample gain coordinate mismatch** (`DesktopAudioEngine.kt:776–796`, `OboeEngine.cpp:883–899`). Pre-existing render loop evaluates gain at unity-step sample positions despite rate-bent tape consumption. Positive jog can leak beyond a source exit within a chunk; independent deck tape clocks also affect incoming phase/gain alignment during active bend. Fix in the audio-coordinate follow-up on both targets.
+- **W3 — Optional structure completion does not notify an already-armed cycle** (`MixerController.kt:1138–1146`). Pre-existing analysis refresh only writes sidecar, so newly found phrase/earlier Mix-Out data is ignored by an armed MVP plan until another arm. Needs event-driven safe pre-boundary re-anchor policy.
+- **W4 — Existing UI marker mismatch confirmed** (`DeckColumn.kt:1037–1048`). Same visualization follow-up as Story 6.4 W4; structure-aware playback does not match the MVP start preview/EOF end marker.
+- **W5 — Session save omits active plan/history** (`MixerController.kt:712–727`). Pre-existing buildSnapshot populates only mixerState/epochProgress; SQL MixPlan enrichment survives in DB but not as a carried session plan. New nullable field round-trip is not end-to-end session preservation.
+
+## Implementation updates: Story 7.1 (2026-10-24, pending code review)
+
+- **Resolved in implementation:** Story 6.3 W2 / Story 6.4 W3 absolute-end double count; Story 6.3 W3 earliest compressed fallback; Story 6.3 W4 missing prompt exit; Story 6.4 W5 missing MixPlan schedule provenance. Planner, controller, serialization and repository regression checks pass. Historical review entries below retain the original evidence; these resolutions await Story 7.1 code review.
+- **Still open:** Story 6.4 W4 visualization markers use the MVP preview/EOF rather than structure-aware committed timing. This requires a separate visualization follow-up and is not included in Story 7.1's engine-facing task list.
+
+## Deferred from: code review of 6-4-phrase-analysis-labelled-arrangement-map (2026-10-24)
+
+- **W1 — Captured-prefix completion cannot be distinguished from whole-track completion** (`TrackAnalysisResolver.kt:664–685`). Pre-existing decoder-exception-as-EOF policy and capture-only path can permanently cache premature Outro/weak phrase outputs. Review whether optional structure capture must preserve completeness/retry provenance without regressing the shipped verified-length truncation behavior.
+- **W2 — Missing structure on re-detection can retain an old trusted outro** (`TrackAnalysisResolver.kt:459–461`, `AnalysisRepository.saveAnalysis`). Pre-existing Story 6.3 merge-preserve issue: the explicit weak phrase marker fixes phrase invalidation, but null outro still retains the old exit. Related to the existing general invalidation entry below.
+- **W3 — Absolute scheduler end double-count** (`StructureAwareTransitionPlanner.kt:96`). Duplicate confirmation of Story 6.3 W2, assigned to Story 7.1. Compare outgoing end directly against ceiling.
+- **W4 — Structure-aware playback and UI marker previews diverge** (`DeckColumn.kt:1037–1048`, `MixerController.kt:2445–2455`). Pre-existing Story 7.1 wiring. Start preview remains MVP-only and end marker remains EOF even when a phrase/Mix-Out ceiling changes the actual envelope. Align predictions/committed markers during scheduling integration.
+- **W5 — Structure scheduling decisions are not persisted in MixPlan** (`MixerController.kt:2445–2466`, `MixPlan.kt:71–100`). Pre-existing Story 7.1 missing task under AD-28: add chosen start, exit and signal provenance with serialization compatibility so decisions are inspectable/replayable.
+
+## Deferred from: code review of 6-3-outro-anatomy-classification-mix-out-point (2026-10-24)
+
+- **W1: low-confidence reanalysis retains an old confident phrase map — RESOLVED by Story 6.4 implementation, 2026-10-24 (pending code review).** Completed detections now supply an explicit confidence-zero phrase document instead of null; optional refresh uses a column-only update and similarly persists a weak-analysis marker. A regression seeds a confident map, performs weak reanalysis, and proves the stored result is untrusted and not pending. The separate generic repository merge/TOCTOU issue below remains open.
+- **W2: scheduler adds start to an already absolute end** (`StructureAwareTransitionPlanner.kt:96`). Pre-existing Story 7.1 carry-over. Grid interval 1000, tempo 1, now 5000, 8-bar window and ceiling 200000 permit 168000..200000, but the guard compares 368000 to 200000, rejects it, and mixes at 12000..28000. Compare outgoing end directly to ceiling; test outro-only scheduling.
+- **W3: compressed bar fallback is earliest/minimum-only** (`StructureAwareTransitionPlanner.kt:104–109`). Pre-existing Story 7.1 carry-over. At interval 1000, now 5000 and ceiling 36000, requested 8 bars returns 12000..28000 instead of a latest viable compressed exit. Search latest viable starts while preserving default-duration precedence.
+- **W4: passed/imminent ceiling returns null instead of prompt shortened exit** (`StructureAwareTransitionPlanner.kt:100–112`, `MixerController.kt:2437–2441`). Pre-existing Story 7.1 carry-over. With now 5000 and confident Mix-Out 4000, or runway below the four-bar floor, every candidate fails and the controller degrades to immediate play. Implement AD-28's envelope-preserving prompt exit and test past/sub-floor ceilings.
+
 ## Deferred from: code review of 6-1-structure-detector-build-spike-raw-signal-port-extension (2026-10-19)
 
 - **Structure capture is unreachable for already-analyzed / tag-fast-path rows — no backfill escalation** (`TrackAnalysisResolver.resolve()` `:137-217`). `resolve()` returns `Instant` for every `CURRENT_VERSION` + waveform-bearing row and only escalates for the Story 5-3 waveform backfill; the tag fast-path (FR-1.4 writes BPM/key to tags) means most future loads never reach `detectAndPersist`, so `structure_fingerprint` stays `null` forever and Epic 6/7 does nothing for the normal population. Story 6.2 MUST add a `structure_fingerprint == null` escalation gate (the Story 5-3 pattern) when it starts deriving. *Reason: belongs to 6.2.*

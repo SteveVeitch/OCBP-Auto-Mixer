@@ -36,6 +36,22 @@ class MixPlanRepositoryTest {
     )
 
     @Test
+    fun `schedule enrichment updates one existing plan and preserves decision order`() {
+        val repository = MixPlanRepository(inMemoryDatabase())
+        val original = plan("session", "plan", 100L)
+        repository.recordPlan(original)
+        val decision = StructureScheduleDecision(1000L, 2000L, 1000L, 2000L, 2000L,
+            true, true, "phrase", 1f)
+        repository.updateScheduledPlan(original.copy(structureSchedule = decision))
+        assertEquals(decision, repository.getLatestPlan("session")?.structureSchedule)
+        assertEquals(1, repository.getPlanHistory("session", 10).size)
+        repository.updateScheduledPlan(original.copy(structureSchedule = decision.copy(mode = "bar", patternId = "bass-swap")))
+        assertEquals("bar", repository.getLatestPlan("session")?.structureSchedule?.mode)
+        assertEquals("bass-swap", repository.getLatestPlan("session")?.structureSchedule?.patternId)
+        assertEquals(100L, repository.getLatestPlan("session")?.decisionFrame)
+    }
+
+    @Test
     fun `recordPlan then getLatestPlan round-trips a plan`() {
         val repository = MixPlanRepository(inMemoryDatabase())
         val recorded = plan("session-1", "plan-1", decisionFrame = 100L)

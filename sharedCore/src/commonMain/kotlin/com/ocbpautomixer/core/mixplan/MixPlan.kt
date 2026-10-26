@@ -97,4 +97,22 @@ data class MixPlan(
      * in `PoolStateRepository`. Defaults false so legacy plans decode unchanged.
      */
     val exhausted: Boolean = false,
+    /** Additive AD-28 record; absent on pre-structure plans and preserved by session serialization. */
+    val structureSchedule: StructureScheduleDecision? = null,
+)
+
+@Serializable
+data class StructureScheduleDecision(
+    val startAudibleFrame: Long,
+    val endAudibleFrame: Long,
+    val phraseStartSourceFrame: Long?,
+    val mixOutSourceFrame: Long?,
+    val mixOutAudibleFrame: Long?,
+    val usedPhraseMap: Boolean,
+    val usedOutro: Boolean,
+    val mode: String,
+    val committedTempo: Float,
+    val patternId: String = "classic-crossfade",
+    val requestedPatternId: String = patternId,
+    val incomingPreRollFrames: Long = 0L,
 )

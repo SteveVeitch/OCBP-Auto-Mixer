@@ -24,6 +24,29 @@ private const val MAX_STRUCTURE_DOC_BYTES = 1 shl 20
  * `Analyzer`/`DetectionPort` orchestration types it was built next to).
  */
 class AnalysisRepository(private val database: AppDatabase) {
+    /** Phrase and its dependent exit become visible in one statement. */
+    fun updateStructureDocuments(trackId: Long, phrase: List<Byte>, outro: List<Byte>?) {
+        database.analysisQueries.updateStructureDocuments(
+            phrase_map_doc = encodeDoc(phrase), outro_anatomy_doc = outro?.let { encodeDoc(it) },
+            track_id = trackId, analysis_version = AnalysisResult.CURRENT_VERSION.toLong(),
+        )
+    }
+    /** Only the phrase document changes; an explicit low-confidence marker invalidates old maps. */
+    fun updatePhraseMap(trackId: Long, document: List<Byte>) {
+        database.analysisQueries.updatePhraseMap(
+            phrase_map_doc = encodeDoc(document), track_id = trackId,
+            analysis_version = AnalysisResult.CURRENT_VERSION.toLong(),
+        )
+    }
+
+    /** Additive structure refresh never rewrites BPM/key or any other concurrently updated field. */
+    fun updateOutroAnatomy(trackId: Long, document: List<Byte>) {
+        database.analysisQueries.updateOutroAnatomy(
+            outro_anatomy_doc = encodeDoc(document), track_id = trackId,
+            analysis_version = AnalysisResult.CURRENT_VERSION.toLong(),
+        )
+    }
+
     fun saveAnalysis(trackId: Long, result: AnalysisResult) {
         // Diagnosis fix 2026-09-15: the verified decode length is MERGED, never nulled by a
         // fast-path save. A tag/sidecar instant resolution re-saves the row with

@@ -234,6 +234,7 @@ private class FakeDetectionPort(
 private class StructureRecordingDetectionPort(
     private val bpm: Float,
     private val key: String?,
+    private val finishGate: java.util.concurrent.CountDownLatch? = null,
 ) : DetectionPort {
     @Volatile
     var captureOpenThread: String? = null
@@ -257,13 +258,16 @@ private class StructureRecordingDetectionPort(
                 captureAcceptedFrames += frames
             }
 
-            override fun finish(): StructureSignals = StructureSignals(
+            override fun finish(): StructureSignals {
+                finishGate?.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                return StructureSignals(
                 sampleRate = sampleRate,
                 envelopeRateHz = 100,
                 energyEnvelope = listOf(0.1f, 0.5f, 1f, 0.2f),
                 beatPositions = listOf(0L, 24_000L, 48_000L),
                 downbeatCandidates = listOf(0L),
             )
+            }
         }
     }
 }
@@ -1935,6 +1939,7 @@ class MixerControllerTest {
     )
 
     private fun newMixCycleController(
+        sessionId: String = "controller-test",
         transitionPollIntervalMs: Long = 250L,
         transitionMaxStalledPolls: Int = 12,
         automationResumeDelayMs: Long = 3_000L,
@@ -2019,6 +2024,7 @@ class MixerControllerTest {
             autoDjPickGraceMs = autoDjPickGraceMs,
             libraryConfigStore = libraryConfigStore,
             transitionPatternSelector = transitionPatternSelector,
+            sessionId = sessionId,
         )
         return MixCycleFixture(controller, audioEnginePort, database, analysisRepository, deck1, deck2)
     }
@@ -2072,6 +2078,39 @@ class MixerControllerTest {
         // class this suite has hit before.
         fx.deck1.stop()
         fx.deck2.stop()
+    }
+
+    @Test
+    fun `Story 6_3 P1 - cached tap resolves before optional outro capture finishes`() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val port = StructureRecordingDetectionPort(999f, "1A", gate)
+        val fx = newMixCycleController(detectionPort = port, totalFrames = 48_000)
+        val id = insertTrack(fx.database, "file:///cached.wav")
+        val cached = AnalysisResult(
+            AnalysisResult.CURRENT_VERSION, 120f, "8A", BeatGrid.fromBpm(120f, 48_000),
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 48_000L,
+            structureFingerprint = StructureSignals.FINGERPRINT,
+            beatGridDoc = BeatGridDoc.encode(BeatGridDoc(0L, 24_000L, 0.9f, BeatGridDoc.GridSource.MEASURED)),
+        )
+        fx.analysisRepository.saveAnalysis(id, cached)
+        try {
+            fx.controller.onTrackTap(DeckId.DECK_1, id, "Cached", source("cached"))
+            waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm == 120f }
+            waitUntil { port.captureOpenThread != null }
+            assertNull(fx.analysisRepository.loadAnalysis(id)?.outroAnatomyDoc, "MVP state lands while capture is gated")
+            gate.countDown()
+            waitUntil { fx.analysisRepository.loadAnalysis(id)?.outroAnatomyDoc != null }
+            val updated = fx.analysisRepository.loadAnalysis(id)!!
+            assertEquals(cached.copy(outroAnatomyDoc = updated.outroAnatomyDoc, phraseMapDoc = updated.phraseMapDoc), updated)
+            val phrase = com.ocbpautomixer.core.analysis.PhraseMapDoc.decode(updated.phraseMapDoc)!!
+            assertTrue(phrase.confidence == 0f && phrase.boundaries.isEmpty())
+            assertTrue(port.captureOpenThread?.startsWith("ocbp-analysis") == true)
+            assertEquals(120f, fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm)
+        } finally {
+            gate.countDown()
+            fx.deck1.stop()
+            fx.deck2.stop()
+        }
     }
 
     @Test
@@ -2458,6 +2497,80 @@ class MixerControllerTest {
     }
 
     // --- Story 3.4 Task 6: requestMixCycle as the arming pipeline (deferred start + envelopes) ---
+
+    @Test
+    fun `Story 7_1 review - prompt bass swap commits one complete fade and drops unavailable preroll`() {
+        val fx = newMixCycleController(transitionPatternSelector = { BassSwapPattern },
+            transitionPollIntervalMs = 250L, transitionMaxStalledPolls = 200)
+        val playing = insertTrack(fx.database, "file:///prompt.wav")
+        val candidate = insertTrack(fx.database, "file:///long-intro.wav")
+        val grid = BeatGrid(0L, 24_000L)
+        saveAnalysisRow(fx, playing, 120f, "8A", grid)
+        saveAnalysisRow(fx, candidate, 120f, "8A", BeatGrid(96_000L, 24_000L))
+        fx.analysisRepository.updateOutroAnatomy(playing, com.ocbpautomixer.core.analysis.OutroAnatomyDoc.encode(
+            com.ocbpautomixer.core.analysis.OutroAnatomyDoc(
+                com.ocbpautomixer.core.analysis.OutroAnatomyDoc.OutroClassification.MUSICAL_COLD, 4000L, 0.8f)))
+        try {
+            tapAndPlay(fx.controller, DeckId.DECK_1, playing, "Prompt", source("prompt"))
+            waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm == 120f }
+            fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 5000L)
+            fx.controller.requestMixCycle(LibraryFilter(), DeckId.DECK_1, DeckId.DECK_2)
+            val plans = MixPlanRepository(fx.database)
+            waitUntil { plans.getLatestPlan("controller-test")?.structureSchedule != null }
+            val record = plans.getLatestPlan("controller-test")!!.structureSchedule!!
+            val ramps = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes
+            val outgoing = ramps.getValue(DeckId.DECK_1)
+            val incoming = ramps.getValue(DeckId.DECK_2)
+            assertEquals(0f, outgoing.gainAt(record.endAudibleFrame), "no second phase publish needed")
+            assertEquals(0L, incoming.startFrame, "unavailable two-second pre-roll cannot mute emergency handoff")
+            assertTrue(incoming.gainAt(120L) > 0f)
+            assertEquals("classic-crossfade", record.patternId)
+            assertEquals("bass-swap", record.requestedPatternId)
+            assertTrue(!fx.audioEnginePort.isPaused(DeckId.DECK_2))
+        } finally {
+            fx.controller.onStop(DeckId.DECK_1)
+            fx.deck1.stop()
+            fx.deck2.stop()
+        }
+    }
+
+    @Test
+    fun `Story 7_1 - armed envelope persists the structure decision on its existing MixPlan`() {
+        val fx = newMixCycleController(transitionPollIntervalMs = 50L, transitionMaxStalledPolls = 200)
+        val playing = insertTrack(fx.database, "file:///playing.wav")
+        val candidate = insertTrack(fx.database, "file:///candidate.wav")
+        val grid = BeatGrid(0L, 24_000L)
+        saveAnalysisRow(fx, playing, 120f, "8A", grid)
+        saveAnalysisRow(fx, candidate, 120f, "8A", grid)
+        val phrase = com.ocbpautomixer.core.analysis.PhraseMapDoc(listOf(
+            com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseBoundary(2_688_000L, 4,
+                com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseLabel.OUTRO)), 0.8f,
+            gridStartFrame = 0L, gridIntervalFrames = 24_000L)
+        val outro = com.ocbpautomixer.core.analysis.OutroAnatomyDoc(
+            com.ocbpautomixer.core.analysis.OutroAnatomyDoc.OutroClassification.DJ_FRIENDLY, 4_608_000L, 0.8f)
+        fx.analysisRepository.updateStructureDocuments(playing,
+            com.ocbpautomixer.core.analysis.PhraseMapDoc.encode(phrase),
+            com.ocbpautomixer.core.analysis.OutroAnatomyDoc.encode(outro))
+        try {
+            tapAndPlay(fx.controller, DeckId.DECK_1, playing, "Playing", source("playing"))
+            waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm == 120f }
+            fx.controller.requestMixCycle(LibraryFilter(), DeckId.DECK_1, DeckId.DECK_2)
+            val plans = com.ocbpautomixer.core.mixplan.MixPlanRepository(fx.database)
+            waitUntil { plans.getLatestPlan("controller-test")?.structureSchedule != null }
+            val record = plans.getLatestPlan("controller-test")!!.structureSchedule!!
+            assertEquals("phrase", record.mode)
+            assertEquals(2_688_000L, record.startAudibleFrame)
+            assertEquals(4_608_000L, record.mixOutSourceFrame)
+            assertTrue(record.endAudibleFrame <= 4_608_000L)
+            waitUntil { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.get(DeckId.DECK_1) != null }
+            assertEquals(record.startAudibleFrame,
+                fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1).startFrame)
+        } finally {
+            fx.controller.onStop(DeckId.DECK_1)
+            fx.deck1.stop()
+            fx.deck2.stop()
+        }
+    }
 
     private fun saveAnalysisRow(
         fx: MixCycleFixture,

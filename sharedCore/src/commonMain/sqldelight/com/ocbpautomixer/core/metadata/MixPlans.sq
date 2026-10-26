@@ -18,6 +18,9 @@ WHERE session_id = ?
 ORDER BY decision_frame DESC
 LIMIT 1;
 
+updateSchedule:
+UPDATE mix_plans SET serialized_plan = :serialized_plan WHERE plan_id = :plan_id;
+
 getPlanHistory:
 SELECT plan_id, session_id, decision_frame, serialized_plan
 FROM mix_plans

@@ -1,5 +1,5 @@
 # generated: 2026-08-13
-# last_updated: 2026-10-19
+# last_updated: 2026-10-24
 # project: OCBP Auto Mixer
 # project_key: NOKEY
 # tracking_system: file-system
@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-10-19
+last_updated: 2026-10-24
 #   5-5 D1 (decision): initial 0.90/1.10 widening still clipped the band's slow-BPM edge (lock is
 #   reference/candidate, strict band admits 1/0.9 ~= 1.1112) — RESOLVED to reciprocal bounds
 #   TEMPO_MIN = 1f/1.10f ~= 0.9091 / TEMPO_MAX = 1f/0.90f ~= 1.1112; regression tests rebuilt to pin both
@@ -515,12 +515,22 @@ development_status:
     # integration guard. :sharedCore:jvmTest + :platformAudio:desktopTest + :composeApp:desktopTest
     # green; both-target Android compiles green. Status -> review.
    6-2-beat-grid-derivation-beatgridding: done
-  6-3-outro-anatomy-classification-mix-out-point: backlog
-  6-4-phrase-analysis-labelled-arrangement-map: backlog
+  # Code review 2026-10-24: P1-P4 applied; optional outro-only backfill + local rhythm derivation +
+  # fingerprint invalidation. Desktop regressions and all Android module compiles passed.
+  6-3-outro-anatomy-classification-mix-out-point: done
+  # Implemented 2026-10-24: true bar spans, relative novelty labels, versioned phrase docs,
+  # optional cached refresh and explicit weak-analysis markers. Desktop suites + Android compiles green.
+  # Review patches P1-P5 verified 2026-10-24: grid provenance/validation, yielding optional capture,
+  # coherent dependent outro refresh and EMPTY invalidation; desktop suites + Android compiles green.
+  6-4-phrase-analysis-labelled-arrangement-map: done
   epic-6-retrospective: optional
 
-  epic-7: backlog
-  7-1-structure-aware-transition-scheduling: backlog
+  epic-7: in-progress
+  # Implemented 2026-10-24: precedence planner, prompt exit, single coordinate conversion,
+  # additive MixPlan schedule provenance; desktop suites + Android compiles green.
+  # Review 2026-10-24: six patches applied and verified; single-fade emergency delivery,
+  # viable near-phrase starts, common rounding lane and pattern replay provenance.
+  7-1-structure-aware-transition-scheduling: done
   7-2-graceful-degradation-picker-unchanged: backlog
   epic-7-retrospective: optional
 

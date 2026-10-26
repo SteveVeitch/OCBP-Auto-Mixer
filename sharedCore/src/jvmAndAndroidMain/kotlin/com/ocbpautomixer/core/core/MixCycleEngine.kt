@@ -428,6 +428,9 @@ class MixCycleEngine(
      * the bound had elapsed (code review 2026-08-21 — pure frame-clock discipline, no wall-clock
      * scheduling: the stall counter is a liveness guard, not a timing source).
      */
+    /** Controller enriches the same picker plan after schedule-time conversion (AD-6/28). */
+    fun recordScheduledPlan(plan: MixPlan) { mixPlanRepository.updateScheduledPlan(plan) }
+
     private suspend fun awaitAnalysis(trackId: Long, source: AudioSource): AnalysisResult? {
         // Fast path first: sidecar hit or plausible tag hit — resolve() never decodes.
         val fast = withContext(Dispatchers.IO) {
