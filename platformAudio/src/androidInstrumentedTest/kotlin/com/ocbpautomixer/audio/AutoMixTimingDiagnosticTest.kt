@@ -42,6 +42,28 @@ class AutoMixTimingDiagnosticTest {
             engine.configureDiagnosticCapture(0)
         }
     }
+    /** Story 5.15 control experiment: the SAME stream, feeder and capture as the stretch control but
+     *  with an identity tempo, so SoundTouch stays bypassed. Any callback overrun / xRun that still
+     *  appears here is the environment (scheduler, thermal, sink), not the stretcher's render cost. */
+    @Test fun nativeIdentityWatchdogControl() {
+        enabled()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        check(context.packageName == "com.ocbpautomixer.audio.test")
+        val engine = OboeAudioEngine()
+        engine.configureDiagnosticCapture(48_000 * 40)
+        val out = output("identity-watchdog-control")
+        try { StretchControl.run(engine, out, targetTempo = 1f) } finally {
+            engine.stop()
+            out.mkdirs()
+            java.io.DataOutputStream(File(out, "final-pcm-f32be.raw").outputStream().buffered()).use { stream ->
+                engine.readDiagnosticPcm().forEach { stream.writeFloat(it) }
+            }
+            val pcm = engine.readDiagnosticPcm()
+            val t = engine.readDiagnosticTelemetry()
+            File(out, "capture.json").writeText("""{"frames":${pcm.size / 2},"overflow":${t[1]},"start":${t[0]},"first":[${t[2]},${t[3]}],"positions":[${t[4]},${t[5]}],"quiescent":true}""")
+            engine.configureDiagnosticCapture(0)
+        }
+    }
     @Test fun realPairsPreservedAnalysis() {
         enabled()
         val context = InstrumentationRegistry.getInstrumentation().targetContext

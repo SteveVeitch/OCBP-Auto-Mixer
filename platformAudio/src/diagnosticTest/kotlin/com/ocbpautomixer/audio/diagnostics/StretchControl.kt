@@ -9,7 +9,26 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Native-engine positive control with no controller/reducer/envelope or detector involvement.
  * Feed exact source frames with ring backpressure, retaining stereo channels independently. */
 object StretchControl {
-    fun run(engine: AudioEnginePort, out: File) {
+    /** Reads an engine-specific diagnostic counter when the running target has one. Reflective on
+     *  purpose: this file is compiled for BOTH targets (desktopTest + androidInstrumentedTest), so it
+     *  cannot statically reference the Android-only OboeAudioEngine. Returns -1 when absent. */
+    private fun readOptionalCounter(engine: AudioEnginePort, name: String): Long = runCatching {
+        engine.javaClass.getMethod(name).invoke(engine) as Long
+    }.getOrDefault(-1L)
+
+    /** Same idea for the callback-timing array: [count, budgetNanos, overBudget, maxNanos, totalNanos]. */
+    private fun readCallbackStats(engine: AudioEnginePort): LongArray = runCatching {
+        engine.javaClass.getMethod("callbackStats").invoke(engine) as LongArray
+    }.getOrDefault(LongArray(0))
+
+    /** Same idea for the spike ring:
+     *  [spikeCount, fedCallbacks, overBudgetFed, overBudgetNoFeed, (index, durationNanos, fedFrames,
+     *  producedFrames) x 16]. */
+    private fun readDiagSpikes(engine: AudioEnginePort): LongArray = runCatching {
+        engine.javaClass.getMethod("diagSpikes").invoke(engine) as LongArray
+    }.getOrDefault(LongArray(0))
+
+    fun run(engine: AudioEnginePort, out: File, targetTempo: Float = 176f / 170f) {
         out.mkdirs()
         val manifest = TimingFixtures.Manifest(170, 11123, 96, 3000)
         val pcm = TimingFixtures.stereo(manifest)
@@ -22,7 +41,7 @@ object StretchControl {
         // The control deliberately lets clear/retire finish before publishing tempo, unlike
         // controller's observed racing publication. This is explicit test setup, not a fix.
         Thread.sleep(100)
-        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_2 to (176f / 170f))))
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_2 to targetTempo)))
         val producer = Thread {
             val chunk = FloatArray(4800)
             while (alive.get() && sent.get() < pcm.size / 2) {
@@ -46,7 +65,32 @@ object StretchControl {
                 Thread.sleep(10)
             }
             underruns = engine.underrunCount()
-            File(out, "control.json").writeText("""{"sourceBpm":170,"targetBpm":176,"tempo":${176f / 170f},"releaseMaster":$release,"sentFrames":${sent.get()},"underruns":$underruns,"controller":false,"channels":"identical independent stereo; no envelope"}""")
+            // Story 5.15 diagnostics: underrunCount() folds two different failures together. Split
+            // them so a crackle on the device can be attributed: engine-side starvation shows up in
+            // the captured PCM; an AAudio stream xRun never does.
+            val stubUnderruns = readOptionalCounter(engine, "stubUnderrunCount")
+            val streamXRuns = readOptionalCounter(engine, "streamXRunCount")
+            val stats = readCallbackStats(engine)
+            val callbackCount = stats.getOrNull(0) ?: -1L
+            val callbackBudgetMs = (stats.getOrNull(1) ?: -1L) / 1e6
+            val callbackOverBudget = stats.getOrNull(2) ?: -1L
+            val callbackMaxMs = (stats.getOrNull(3) ?: -1L) / 1e6
+            val callbackMeanMs = if ((stats.getOrNull(0) ?: 0L) > 0L) (stats.getOrNull(4) ?: 0L) / 1e6 / stats[0] else -1.0
+            File(out, "control.json").writeText("""{"sourceBpm":170,"targetBpm":${170f * targetTempo},"tempo":$targetTempo,"releaseMaster":$release,"sentFrames":${sent.get()},"underruns":$underruns,"stubUnderruns":$stubUnderruns,"streamXRuns":$streamXRuns,"callbackCount":$callbackCount,"callbackBudgetMs":$callbackBudgetMs,"callbackOverBudget":$callbackOverBudget,"callbackMaxMs":$callbackMaxMs,"callbackMeanMs":$callbackMeanMs,"controller":false,"channels":"identical independent stereo; no envelope"}""")
+            // Story 5.15 diagnostics: the shape of the worst callbacks, so a periodic DSP cost
+            // (spikes at a regular callback interval) is distinguishable from an OS stall
+            // (scattered indices, no correlation with how much the callback fed).
+            val spikes = readDiagSpikes(engine)
+            if (spikes.size >= 4) {
+                val slots = (spikes.size - 4) / 4
+                val rows = (0 until slots).joinToString(",") { slot ->
+                    val base = 4 + slot * 4
+                    """{"slot":$slot,"callback":${spikes[base]},"durationMs":${spikes[base + 1] / 1e6},"fed":${spikes[base + 2]},"produced":${spikes[base + 3]}}"""
+                }
+                File(out, "spikes.json").writeText(
+                    """{"spikeCount":${spikes[0]},"fedCallbacks":${spikes[1]},"overBudgetFed":${spikes[2]},"overBudgetNoFeed":${spikes[3]},"slots":[$rows]}""",
+                )
+            }
         } finally {
             alive.set(false)
             producer.join(2000)

@@ -93,11 +93,61 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetUnderrunCount(JNIEnv *, jo
     return static_cast<jlong>(engineInstance()->underrunCount());
 }
 
+// Story 5.15 (diagnostics): the split halves of nativeGetUnderrunCount - engine-side starvation
+// vs the stream's own xRun counter (see OboeEngine.h).
+JNIEXPORT jlong JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetStubUnderrunCount(JNIEnv *, jobject) {
+    return static_cast<jlong>(engineInstance()->stubUnderrunCount());
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetStreamXRunCount(JNIEnv *, jobject) {
+    return static_cast<jlong>(engineInstance()->streamXRunCount());
+}
+
+// Story 5.15 diagnostics: [count, budgetNanos, overBudget, maxNanos, totalNanos] for the real-time
+// callback, so a sink xRun can be attributed to our work vs. the OS descheduling the thread.
+JNIEXPORT jlongArray JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetCallbackStats(JNIEnv *env, jobject) {
+    const auto stats = engineInstance()->callbackStats();
+    const jlong values[] = {stats.count, stats.budgetNanos, stats.overBudget, stats.maxNanos, stats.totalNanos};
+    jlongArray result = env->NewLongArray(5);
+    if (result != nullptr) env->SetLongArrayRegion(result, 0, 5, values);
+    return result;
+}
+
+// Story 5.15 diagnostics: the last over-budget callbacks, so a spike's SHAPE is visible without
+// logging from the real-time thread. Layout:
+//   [0] spikeCount (total over-budget callbacks, may exceed the ring)
+//   [1] fedCallbacks (callbacks that pulled any raw input)
+//   [2] overBudgetFed, [3] overBudgetNoFeed
+//   [4 ..] kDiagSpikeSlots * 4 slots of {callbackIndex, durationNanos, fedFrames, producedFrames}
+JNIEXPORT jlongArray JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetDiagSpikes(JNIEnv *env, jobject) {
+    constexpr jsize kFixed = 4;
+    constexpr jsize kSlotWidth = 4;
+    constexpr jsize kSlots = ocbp::OboeEngine::kDiagSpikeSlots;
+    jlong values[kFixed + kSlots * kSlotWidth];
+    values[0] = static_cast<jlong>(engineInstance()->diagSpikeCount());
+    values[1] = static_cast<jlong>(engineInstance()->diagFedCallbacks());
+    values[2] = static_cast<jlong>(engineInstance()->diagOverBudgetFed());
+    values[3] = static_cast<jlong>(engineInstance()->diagOverBudgetNoFeed());
+    for (jsize slot = 0; slot < kSlots; ++slot) {
+        for (jsize field = 0; field < kSlotWidth; ++field) {
+            values[kFixed + slot * kSlotWidth + field] =
+                    static_cast<jlong>(engineInstance()->diagSpikeValue(slot, field));
+        }
+    }
+    constexpr jsize kTotal = kFixed + kSlots * kSlotWidth;
+    jlongArray result = env->NewLongArray(kTotal);
+    if (result != nullptr) env->SetLongArrayRegion(result, 0, kTotal, values);
+    return result;
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetAudiblePositionFrames(JNIEnv *, jobject, jint deckIndex) {
     return static_cast<jlong>(engineInstance()->audiblePositionFrames(deckIndex));
 }
-
 // Story 3.2 (AD-20): control-thread push of one deck's committed schedule segment. `targets` is
 // a plain long[] of bar-boundary frames in ascending order; an empty/null array revokes the
 // deck's schedule (size gate 0 - no targets can close). JNI_ABORT on release: we only read.

@@ -488,6 +488,23 @@ development_status:
     # on a mid-stream target change + an injectable nano-time seam so the budget is unit-testable.
     # Filed from the ARCHITECTURE-SPINE Deferred row + .memlog.md (gap) 2026-10-17. ready-for-dev.
   5-14-desktop-stretch-producer-midstream-tempo-rebase: review
+    # Device bug 2026-10-27 (branch feature/advanced-mixology), reported on the Fold7: a deck under a
+    # committed non-unity tempo played back at the SOURCE tempo (captured PCM 169.97 BPM under a
+    # 176 BPM lock, +772 ms per 16 bars) with crackle. Root cause: OboeEngine::stretchDeck received
+    # into the same one-callback buffer it fed from, so at tempo > 1 the receive legitimately came
+    # up short and onAudioReady silence-filled the gap - content stretched correctly, pacing wrong.
+    # 5-15 replaces it with a per-deck staging buffer + frame-space ledger
+    # (owed = ceil(produced*tempo) + 4800 lookahead - fed, no wall clock, AD-20) and bounds the
+    # per-callback feed burst. Crackle was the SINK missing its deadline (stubUnderruns 0,
+    # streamXRuns 217): in-callback TDStretch does 6.5-8.6 ms bulk passes every 32 callbacks, which
+    # cannot fit the 4 ms AAudio period, so the stream now requests a fixed 16 ms buffer
+    # (kOutputBufferFrames 768, AD-15). First-beep click was the partial-buffer prime - a deck that
+    # has never sounded stays muted until primed (position still advances), while an already-sounding
+    # deck repays in one bounded burst and is never muted. RT-safe callback/spike/starvation
+    # diagnostics added; the instrumented tempo test was rewritten to assert real-time pacing (the
+    # old "roughly half at tempo 2.0" assertion encoded the bug). Fold7: 175.953 BPM, 0 xRuns,
+    # 0 over-budget callbacks, clean onset; 10/10 instrumented tests; desktop suites green. review.
+  5-15-android-stretch-feed-pacing-and-callback-budget: review
 
   # Analysis Enhancements Increment (2026-10-18): structure-aware auto-mix. Source:
   # prds/prd-OCBP Auto Mixer-2026-10-18/ (prd.md + addendum.md) + ARCHITECTURE-SPINE

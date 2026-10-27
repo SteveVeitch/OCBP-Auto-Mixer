@@ -95,6 +95,35 @@ public:
     int64_t diagnosticFirst(int32_t deck) const { return mDiagnosticFirst[deck]; }
     int64_t diagnosticPosition(int32_t deck) const { return mDiagnosticPosition[deck]; }
 
+    // Story 5.15 diagnostics: how long the real-time callback actually takes, and how often it
+    // overruns the stream's own buffer period. Used ONLY to attribute sink xRuns (our work vs. the
+    // OS descheduling the thread); never consulted for musical timing (AD-20 untouched). The clock
+    // read is the vDSO monotonic clock - a relaxed atomic per callback, no allocation, no locks.
+    struct CallbackStats {
+        int64_t count = 0;         // callbacks measured
+        int64_t budgetNanos = 0;   // the stream's buffer period (0 = unknown)
+        int64_t overBudget = 0;    // callbacks that took longer than the period
+        int64_t maxNanos = 0;      // worst observed
+        int64_t totalNanos = 0;    // sum, for a mean
+    };
+    CallbackStats callbackStats() const;
+    /** Records one callback's wall duration; called at the END of onAudioReady (diagnostics only). */
+    void recordCallbackDuration(int64_t startNanos, int64_t fedFrames, int64_t producedFrames);
+    // Bounded, allocation-free ring of the LAST few over-budget callbacks, so a spike's shape is
+    // visible without logging from the real-time thread: {callbackIndex, durationNanos, fedFrames,
+    // producedFrames} per slot.
+    static constexpr int32_t kDiagSpikeSlots = 16;
+    std::array<std::array<int64_t, 4>, kDiagSpikeSlots> mDiagSpikes{};
+    std::atomic<int32_t> mDiagSpikeCount{0};
+    int32_t diagSpikeCount() const { return mDiagSpikeCount.load(std::memory_order_relaxed); }
+    int64_t diagSpikeValue(int32_t slot, int32_t field) const { return mDiagSpikes[slot][field]; }
+    std::atomic<int64_t> mDiagFedCallbacks{0};
+    std::atomic<int64_t> mDiagOverBudgetFed{0};
+    std::atomic<int64_t> mDiagOverBudgetNoFeed{0};
+    int64_t diagFedCallbacks() const { return mDiagFedCallbacks.load(std::memory_order_relaxed); }
+    int64_t diagOverBudgetFed() const { return mDiagOverBudgetFed.load(std::memory_order_relaxed); }
+    int64_t diagOverBudgetNoFeed() const { return mDiagOverBudgetNoFeed.load(std::memory_order_relaxed); }
+
     // Control-thread setter - safe to call concurrently with onAudioReady
     // running on the real-time thread (relaxed atomic stores/loads only).
     // amplitude is clamped to [0, 1] so a bad control-thread value can never
@@ -123,6 +152,14 @@ public:
 
     int64_t frameCount() const;
     int64_t underrunCount() const;
+    // Story 5.15 (diagnostics): the two halves of underrunCount() split apart, so a control-thread
+    // caller can tell THIS engine's starvation (a deck's decode-ahead ring could not supply what
+    // the committed tempo owed) from AAudio's stream-level xRuns (the sink itself missed its
+    // deadline). Both are named "underruns" but they live on opposite sides of the callback: only
+    // a stub underrun can appear in a diagnostic PCM capture, and only an xRun can crackle on a
+    // device while the captured PCM stays clean.
+    int64_t stubUnderrunCount() const;
+    int64_t streamXRunCount() const;
     // Story 2.13 (Prep D, AD-20): true render-side audible position for [deckIndex] - frames
     // actually read out of that deck's DecodeRingBuffer inside onAudioReady for real output.
     // See OboeEngine.cpp's onAudioReady for the exact advance site and DesktopAudioEngine.kt's
@@ -227,6 +264,12 @@ private:
     // source reports no/partial data; underrunCount() also folds in the
     // stream's real xRun counter so all sources are visible to callers.
     std::atomic<int64_t> mStubUnderrunCount{0};
+    // Story 5.15 diagnostics (see callbackStats above) - written by the real-time thread only.
+    std::atomic<int64_t> mDiagCallbackCount{0};
+    std::atomic<int64_t> mDiagCallbackOverBudget{0};
+    std::atomic<int64_t> mDiagCallbackMaxNanos{0};
+    std::atomic<int64_t> mDiagCallbackTotalNanos{0};
+    std::atomic<int64_t> mDiagCallbackBudgetNanos{0};
     double mPhase = 0.0;
     // Written once on the control thread before the stream starts, then read
     // every callback on the real-time thread - atomic for consistency with
@@ -273,6 +316,55 @@ private:
     // Touched by the RT thread in stretchDeck and by control-thread resets AFTER the deck's
     // using-flag cleared (same one-callback window as above).
     std::array<std::atomic<float>, kMaxDecks> mAppliedTempo{};
+
+    // --- Story 5.15 (AD-16): input pacing for the stretch engaged path ---
+    //
+    // At committed tempo T the processor turns input into output at 1/T, so a callback that must
+    // EMIT framesThisCallback output frames has to be FED ceil(framesThisCallback * T) input
+    // frames - strictly more than one callback's worth whenever T > 1. Feeding from (and receiving
+    // into) the same one-callback buffer capped the supply at one callback, so at every T > 1 the
+    // receive legitimately came up short and onAudioReady silence-filled the difference: content
+    // was stretched correctly but playback stayed paced at the SOURCE tempo (measured on the Fold7:
+    // 169.97 BPM audible under a 176 BPM lock, +772 ms per 16 bars). The supply therefore comes
+    // from a per-deck staging buffer, sized once in the constructor, indexed by a ledger that is
+    // the frame-space twin of DesktopAudioEngine's `inputOwedFrames - stretchProducerConsumedInput`
+    // pacing (no wall clock involved - AD-20):
+    //     owed = ceil(producedFrames * T) + kStretchLookaheadFrames - fedFrames
+    // `produced` and `fed` only ever grow, so the ledger is driftless and self-correcting: it
+    // repays exactly one ~100 ms FIFO lookahead (AD-16's processing latency; desktop parity with
+    // STRETCH_LOOKAHEAD_FRAMES) on engagement, then feeds at exactly the output rate - never
+    // draining the decode-ahead faster than real time, never letting the FIFO grow unbounded.
+    // RENDER-THREAD-ONLY (same ownership as the jog staging below); resetDeckStretcher clears it.
+    static constexpr int64_t kStretchLookaheadFrames = 4800; // ~100 ms at 48 kHz - desktop parity
+    // Sized for one pass per callback up to tempo 2.0 (the widest committed tempo this engine has
+    // ever been driven at: sharedCore's Command.TEMPO_MAX is 1.1112, the instrumented tempo test
+    // drives 2.0). Beyond that stretchRead simply takes more than one pass. Sized this way so a
+    // pass can always satisfy a full callback's owed input - a pass that could not would leave a
+    // permanent per-callback input deficit that slowly drains the processor's FIFO into periodic
+    // starvation (the exact failure mode this story fixes, at a reduced amplitude).
+    static constexpr int32_t kStretchStagingFrames = 4096 * 2;
+    // How much input a SINGLE callback may take beyond its steady-state need (ceil(maxFrames *
+    // tempo)). This is the RT-cost guard, not a musical constant: AAudio runs this engine at
+    // 96-frame bursts (192-frame buffer, 4 ms deadline on the Fold7) and TDStretch costs ~1.3 us per
+    // input frame, so a callback that repaid the whole ~100 ms lookahead at once took 9.7 ms and
+    // missed its deadline (measured) - a burst of silence in the output, heard as crackle. Capping
+    // the extra slice keeps a feeding callback near ~0.9 ms worst case and repays a fresh
+    // engagement's lookahead over a handful of callbacks instead (a short one-off prime, AD-16's
+    // documented ~100 ms processing latency), never as a single spike.
+    static constexpr int64_t kStretchFeedBurstFrames = 512;
+    // Story 5.15 (first-beep fix): how much extra input a callback may take while a MUTED fresh
+    // load primes its lookahead. Larger than the steady burst (the deck is silent, so the extra
+    // ~1.4 ms of TDStretch work costs nobody anything and shortens the muted span to ~10 ms) but
+    // still bounded well inside a low-latency callback period.
+    static constexpr int64_t kStretchPrimeBurstFrames = 1024;
+    std::array<std::vector<float>, kMaxDecks> mStretchInput; // sized once, in the constructor
+    std::array<int64_t, kMaxDecks> mStretchFedFrames{};
+    std::array<int64_t, kMaxDecks> mStretchProducedFrames{};
+    // Story 5.15 (first-beep fix), RT-thread-only: whether this stretch engagement may hide its
+    // prime behind silence (decided once per engagement) and whether the prime has completed.
+    std::array<int8_t, kMaxDecks> mStretchPrimeDecided{};
+    std::array<int8_t, kMaxDecks> mStretchMuteUntilPrimed{};
+    std::array<int8_t, kMaxDecks> mStretchPrimed{};
     // Envelope fixed storage + gate.
     std::array<std::atomic<int32_t>, kMaxDecks> mEnvelopeActive{};
     std::array<std::atomic<int64_t>, kMaxDecks> mEnvStartFrame{};
@@ -374,8 +466,16 @@ private:
      *  engagement. Callers clear the deck's using-flag FIRST (one-callback TOCTOU, disclosed). */
     void resetDeckStretcher(int32_t deckIndex);
     /** Story 3.4: routes one chunk through the deck's processor; returns OUTPUT frames written
-     *  to [target] (<= maxFrames). A short receive is FIFO latency, not starvation. */
-    int32_t stretchDeck(int32_t deckIndex, float *target, int32_t framesIn, int32_t maxFrames);
+     *  to [output] (<= maxFrames). [input] and [output] must NOT alias: the engaged path feeds
+     *  more than one callback's worth of input (Story 5.15). A short receive is FIFO latency, not
+     *  starvation - only the caller's raw ring read can prove starvation (see stretchRead). */
+    int32_t stretchDeck(int32_t deckIndex, const float *input, int32_t framesIn, float *output, int32_t maxFrames);
+    /** Story 5.15: one callback's (or one jog-tape block's) worth of stretched audio, fed from the
+     *  deck's decode-ahead ring at the ledger rate above. [rawFramesOut] is how many INPUT frames
+     *  were taken; [ringDryOut] is the honest starvation signal (the ring could not supply what the
+     *  committed tempo owed). [primingOut] is true while the processor cannot yet deliver a
+     *  continuous buffer (see the first-beep fix in the .cpp). Never allocates, never blocks (AD-14). */
+    int32_t stretchRead(int32_t deckIndex, float *output, int32_t maxFrames, int32_t &rawFramesOut, bool &ringDryOut, bool &primingOut);
     /** Story 3.4 / Story 3.10: desktop GainRamp.gainAt parity (hold startGain before startFrame,
      *  linear between, hold endGain past endFrame; degenerate span falls back to endGain). Static +
      *  pure so the callback does pure index math only (AD-14). */

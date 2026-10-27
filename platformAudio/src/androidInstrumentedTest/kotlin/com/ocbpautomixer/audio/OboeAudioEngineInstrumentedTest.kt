@@ -182,30 +182,34 @@ class OboeAudioEngineInstrumentedTest {
     }
 
     /**
-     * Story 3.4 (Task 5): the desktop live-SoundTouch contract, mirrored on the real Oboe/JNI
-     * path - committing a non-identity tempo via `publish` engages the native stretcher, and that
-     * deck's `audiblePositionFrames` advances by POST-STRETCH OUTPUT frames (roughly half speed
-     * at tempo 2.0), while the untouched identity deck keeps advancing at real-time rate over the
-     * SAME wall-clock window. Self-calibrating: both decks are measured together so device timing
-     * jitter cancels in the comparison; the invariant under test is "markedly slower, roughly
-     * half", never exact ratio math (content-correctness stays out of scope per the Story 2-17
-     * harness charter). The ~100ms SoundTouch FIFO prime lands inside the warm-up wait and must
-     * not register as starvation.
+     * Story 3.4 (Task 5) / Story 5.15: the desktop live-SoundTouch contract, mirrored on the real
+     * Oboe/JNI path - committing a non-identity tempo via `publish` engages the native stretcher,
+     * and that deck's `audiblePositionFrames` advances by POST-STRETCH OUTPUT frames, i.e. at the
+     * SAME real-time pace as an untouched identity deck measured over the same window. Tempo only
+     * changes how much SOURCE material that output consumes.
+     *
+     * Rewritten for Story 5.15: this test previously asserted that the stretched deck advances
+     * "markedly slower, roughly half at tempo 2.0". That is exactly the bug 5.15 fixed - the old
+     * native path fed the stretcher at most one callback of input and silence-filled the shortfall,
+     * so stretched playback ran at the SOURCE tempo and only half the buffer was real audio (the
+     * Fold7 measured 169.97 BPM under a 176 BPM lock). Half-rate advance is now a FAILURE, not the
+     * contract. Both decks are measured together so device jitter cancels; the band is deliberately
+     * loose (content correctness stays out of scope per the Story 2-17 harness charter).
      */
     @Test
-    fun aCommittedNonIdentityTempoAdvancesThatDeckMarkedlySlowerThanTheIdentityDeck() {
+    fun aCommittedNonIdentityTempoAdvancesThatDeckAtRealTimePaceLikeTheIdentityDeck() {
         engine.start()
         val underrunBaseline = engine.underrunCount()
 
-        // 5.0s buffered per deck (under the ring's 3s capacity — wait, the ring IS 3s, so we
-        // max at ~2.9s). At tempo 2.0 the stretched deck consumes input at 2x rate, so 2.9s of
-        // input sustains ~1.45s of output. The warm-up + measure window fits within that.
+        // ~2.9s buffered per deck (under the ring's 3s capacity). At tempo 1.5 the stretched deck
+        // consumes input 1.5x faster, so 2.9s of input sustains ~1.9s of output - comfortably more
+        // than the warm-up plus the 1.2s measure window below.
         pushSilenceSeconds(DeckId.DECK_1, seconds = 2.9)
         pushSilenceSeconds(DeckId.DECK_2, seconds = 2.9)
         engine.useDecodedTrackSource(DeckId.DECK_1)
         engine.useDecodedTrackSource(DeckId.DECK_2)
         engine.publish(
-            RenderSnapshot(tempos = mapOf(DeckId.DECK_2 to 2f)),
+            RenderSnapshot(tempos = mapOf(DeckId.DECK_2 to 1.5f)),
         )
 
         // Warm-up: both decks genuinely flowing (deck 2 past its priming-delayed first outputs).
@@ -222,14 +226,15 @@ class OboeAudioEngineInstrumentedTest {
 
         assertTrue("premise: the identity deck really advanced during the window ($identityAdvance)", identityAdvance > 20_000L)
         assertTrue(
-            "the stretched deck must advance markedly slower than the identity deck over the same window " +
-                "(identity=$identityAdvance, stretched=$stretchedAdvance)",
-            stretchedAdvance < (identityAdvance * 0.80).toLong(),
+            "a stretched deck must advance at REAL-TIME pace, not at the source tempo " +
+                "(identity=$identityAdvance, stretched=$stretchedAdvance) - half-rate advance is the " +
+                "Story 5.15 bug, not the contract",
+            stretchedAdvance > (identityAdvance * 0.90).toLong(),
         )
         assertTrue(
-            "at tempo 2.0 the stretched deck should land near HALF the identity advance " +
+            "and it must not advance FASTER than real time either " +
                 "(identity=$identityAdvance, stretched=$stretchedAdvance)",
-            stretchedAdvance > (identityAdvance * 0.25).toLong(),
+            stretchedAdvance < (identityAdvance * 1.10).toLong(),
         )
         assertTrue(
             "FIFO priming and stretching must never count as starvation",

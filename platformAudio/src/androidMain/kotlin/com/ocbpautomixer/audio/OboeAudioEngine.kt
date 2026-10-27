@@ -138,6 +138,23 @@ class OboeAudioEngine : AudioEnginePort {
 
     override fun underrunCount(): Long = nativeGetUnderrunCount()
 
+    /** Story 5.15 (diagnostics): engine-side starvation alone (a deck's decode-ahead ring could not
+     *  supply what the committed tempo owed). Visible in a diagnostic PCM capture. */
+    fun stubUnderrunCount(): Long = nativeGetStubUnderrunCount()
+
+    /** Story 5.15 (diagnostics): AAudio's stream-level xRun count alone (the sink missed its
+     *  deadline). Audible crackle with a clean captured PCM is this, never [stubUnderrunCount]. */
+    fun streamXRunCount(): Long = nativeGetStreamXRunCount()
+
+    /** Story 5.15 (diagnostics): [count, budgetNanos, overBudget, maxNanos, totalNanos] for the
+     *  real-time callback - attributes a sink xRun to render cost vs. thread descheduling. */
+    fun callbackStats(): LongArray = nativeGetCallbackStats()
+
+    /** Story 5.15 (diagnostics): the last over-budget callbacks' shape -
+     *  `[spikeCount, fedCallbacks, overBudgetFed, overBudgetNoFeed, (index, durationNanos,
+     *  fedFrames, producedFrames) x 16]`. Tells a periodic DSP cost apart from an OS stall. */
+    fun diagSpikes(): LongArray = nativeGetDiagSpikes()
+
     /** Story 2.13 (Prep D, AD-20): see `AudioEnginePort.audiblePositionFrames`'s KDoc for the
      *  exact semantics this native call exposes through the port. */
     override fun audiblePositionFrames(deckId: DeckId): Long = nativeGetAudiblePositionFrames(deckId.deckIndex())
@@ -192,6 +209,10 @@ class OboeAudioEngine : AudioEnginePort {
     private external fun nativeSetTestSignal(amplitude: Float, frequencyHz: Float)
     private external fun nativeGetFrameCount(): Long
     private external fun nativeGetUnderrunCount(): Long
+    private external fun nativeGetStubUnderrunCount(): Long
+    private external fun nativeGetStreamXRunCount(): Long
+    private external fun nativeGetCallbackStats(): LongArray
+    private external fun nativeGetDiagSpikes(): LongArray
     private external fun nativeGetAudiblePositionFrames(deckIndex: Int): Long
     private external fun nativeSetDeckSchedule(deckIndex: Int, baseCompletedTargets: Int, targets: LongArray)
     private external fun nativeGetCompletedScheduleTargets(deckIndex: Int): Int
