@@ -4,29 +4,45 @@ import com.ocbpautomixer.core.audio.AudioEnginePort
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.DeckId
 import java.io.File
+import java.lang.reflect.Method
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Native-engine positive control with no controller/reducer/envelope or detector involvement.
  * Feed exact source frames with ring backpressure, retaining stereo channels independently. */
 object StretchControl {
-    /** Reads an engine-specific diagnostic counter when the running target has one. Reflective on
-     *  purpose: this file is compiled for BOTH targets (desktopTest + androidInstrumentedTest), so it
-     *  cannot statically reference the Android-only OboeAudioEngine. Returns -1 when absent. */
-    private fun readOptionalCounter(engine: AudioEnginePort, name: String): Long = runCatching {
-        engine.javaClass.getMethod(name).invoke(engine) as Long
-    }.getOrDefault(-1L)
+    /** Shared across targets: desktop has no native callback diagnostics. Only that known absence
+     *  is optional; a renamed Android accessor, broken JNI binding, bad return type or invocation
+     *  failure must fail the control run instead of turning into a green run with -1 counters. */
+    private fun diagnosticMethod(engine: AudioEnginePort, name: String): Method? = try {
+        engine.javaClass.getMethod(name)
+    } catch (missing: NoSuchMethodException) {
+        if (engine.javaClass.name != "com.ocbpautomixer.audio.DesktopAudioEngine") throw missing
+        null
+    }
+
+    private fun readOptionalCounter(engine: AudioEnginePort, name: String): Long =
+        diagnosticMethod(engine, name)?.let { it.invoke(engine) as Long } ?: -1L
 
     /** Same idea for the callback-timing array: [count, budgetNanos, overBudget, maxNanos, totalNanos]. */
-    private fun readCallbackStats(engine: AudioEnginePort): LongArray = runCatching {
-        engine.javaClass.getMethod("callbackStats").invoke(engine) as LongArray
-    }.getOrDefault(LongArray(0))
+    private fun readCallbackStats(engine: AudioEnginePort): LongArray {
+        val method = diagnosticMethod(engine, "callbackStats") ?: return LongArray(0)
+        return (method.invoke(engine) as LongArray).also {
+            check(it.size == 5) { "callbackStats must return five counters, got ${it.size}" }
+        }
+    }
 
     /** Same idea for the spike ring:
      *  [spikeCount, fedCallbacks, overBudgetFed, overBudgetNoFeed, (index, durationNanos, fedFrames,
-     *  producedFrames) x 16]. */
-    private fun readDiagSpikes(engine: AudioEnginePort): LongArray = runCatching {
-        engine.javaClass.getMethod("diagSpikes").invoke(engine) as LongArray
-    }.getOrDefault(LongArray(0))
+     *  producedFrames) x min(spikeCount, 16)]. */
+    private fun readDiagSpikes(engine: AudioEnginePort): LongArray {
+        val method = diagnosticMethod(engine, "diagSpikes") ?: return LongArray(0)
+        return (method.invoke(engine) as LongArray).also {
+            check(it.size >= 4 && (it.size - 4) % 4 == 0 && it[0] >= 0L) {
+                "Malformed native spike diagnostics"
+            }
+            check((it.size - 4) / 4 >= minOf(it[0], 16L)) { "Missing native spike rows" }
+        }
+    }
 
     fun run(engine: AudioEnginePort, out: File, targetTempo: Float = 176f / 170f) {
         out.mkdirs()
@@ -82,7 +98,7 @@ object StretchControl {
             // (scattered indices, no correlation with how much the callback fed).
             val spikes = readDiagSpikes(engine)
             if (spikes.size >= 4) {
-                val slots = (spikes.size - 4) / 4
+                val slots = minOf(spikes[0], 16L, ((spikes.size - 4) / 4).toLong()).toInt()
                 val rows = (0 until slots).joinToString(",") { slot ->
                     val base = 4 + slot * 4
                     """{"slot":$slot,"callback":${spikes[base]},"durationMs":${spikes[base + 1] / 1e6},"fed":${spikes[base + 2]},"produced":${spikes[base + 3]}}"""

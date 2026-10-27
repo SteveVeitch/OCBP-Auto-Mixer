@@ -152,8 +152,13 @@ class OboeAudioEngine : AudioEnginePort {
 
     /** Story 5.15 (diagnostics): the last over-budget callbacks' shape -
      *  `[spikeCount, fedCallbacks, overBudgetFed, overBudgetNoFeed, (index, durationNanos,
-     *  fedFrames, producedFrames) x 16]`. Tells a periodic DSP cost apart from an OS stall. */
+     *  fedFrames, producedFrames) x min(spikeCount, 16)]`. Live per-field snapshots may span callbacks. */
     fun diagSpikes(): LongArray = nativeGetDiagSpikes()
+
+    /** Story 5.15 (review patch, diagnostics): one deck's stretch feed ledger as
+     *  `[fedFrames, producedFrames, lookaheadFrames]`. After priming, `(fed - lookahead) / produced`
+     *  approximates the tempo; `produced` is re-anchored on tempo changes, not a lifetime count. */
+    fun stretchLedger(deckId: DeckId): LongArray = nativeGetStretchLedger(deckId.deckIndex())
 
     /** Story 2.13 (Prep D, AD-20): see `AudioEnginePort.audiblePositionFrames`'s KDoc for the
      *  exact semantics this native call exposes through the port. */
@@ -213,6 +218,7 @@ class OboeAudioEngine : AudioEnginePort {
     private external fun nativeGetStreamXRunCount(): Long
     private external fun nativeGetCallbackStats(): LongArray
     private external fun nativeGetDiagSpikes(): LongArray
+    private external fun nativeGetStretchLedger(deckIndex: Int): LongArray
     private external fun nativeGetAudiblePositionFrames(deckIndex: Int): Long
     private external fun nativeSetDeckSchedule(deckIndex: Int, baseCompletedTargets: Int, targets: LongArray)
     private external fun nativeGetCompletedScheduleTargets(deckIndex: Int): Int

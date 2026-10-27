@@ -1,5 +1,5 @@
 # generated: 2026-08-13
-# last_updated: 2026-10-24
+# last_updated: 2026-10-27
 # project: OCBP Auto Mixer
 # project_key: NOKEY
 # tracking_system: file-system
@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-10-24
+last_updated: 2026-10-27
 #   5-5 D1 (decision): initial 0.90/1.10 widening still clipped the band's slow-BPM edge (lock is
 #   reference/candidate, strict band admits 1/0.9 ~= 1.1112) — RESOLVED to reciprocal bounds
 #   TEMPO_MIN = 1f/1.10f ~= 0.9091 / TEMPO_MAX = 1f/0.90f ~= 1.1112; regression tests rebuilt to pin both
@@ -503,8 +503,12 @@ development_status:
     # deck repays in one bounded burst and is never muted. RT-safe callback/spike/starvation
     # diagnostics added; the instrumented tempo test was rewritten to assert real-time pacing (the
     # old "roughly half at tempo 2.0" assertion encoded the bug). Fold7: 175.953 BPM, 0 xRuns,
-    # 0 over-budget callbacks, clean onset; 10/10 instrumented tests; desktop suites green. review.
-  5-15-android-stretch-feed-pacing-and-callback-budget: review
+    # 0 over-budget callbacks, clean onset; 10/10 instrumented tests; desktop suites green.
+    # Review closed 2026-10-27: all 18 patches verified, 6 deferrals retained. Actual-FIFO re-anchor
+    # + tempo-dependent input reserve fix the new 1.5 -> 0.75 -> 1.5 regression; diagnostic lifecycle,
+    # reset, spike storage and evidence hardened. 912 desktop + 10 native tests green; fresh 26 s
+    # control 175.953079 BPM, 0 xRuns / over-budget callbacks at 16 ms. AC-5 evidence limits recorded.
+  5-15-android-stretch-feed-pacing-and-callback-budget: done
 
   # Analysis Enhancements Increment (2026-10-18): structure-aware auto-mix. Source:
   # prds/prd-OCBP Auto Mixer-2026-10-18/ (prd.md + addendum.md) + ARCHITECTURE-SPINE

@@ -195,32 +195,83 @@ class OboeAudioEngineInstrumentedTest {
      * Fold7 measured 169.97 BPM under a 176 BPM lock). Half-rate advance is now a FAILURE, not the
      * contract. Both decks are measured together so device jitter cancels; the band is deliberately
      * loose (content correctness stays out of scope per the Story 2-17 harness charter).
+     *
+     * Review patch (2026-10-27) - what this test can and cannot prove. Pacing alone was satisfiable
+     * by a stretcher that did nothing at all: `audiblePositionFrames` advances ~1 output frame per
+     * frame at EVERY tempo. Two assertions were therefore added: (1) the stretch ledger's
+     * `(fed - lookahead) / produced` ratio, which reads the tempo the deck is actually CONSUMING
+     * source at (1.5, then 0.75 and back after mid-stream changes), and (2) a mid-stream tempo change must
+     * not silence the deck - before the ledger re-anchored, tempo-down made `owed` permanently
+     * negative (permanent silence, no underrun counted) and tempo-up ballooned the FIFO. A pure
+     * passthrough stretcher would still pass both; that is a content bug, which this harness has
+     * never claimed to cover.
      */
     @Test
     fun aCommittedNonIdentityTempoAdvancesThatDeckAtRealTimePaceLikeTheIdentityDeck() {
         engine.start()
-        val underrunBaseline = engine.underrunCount()
+        // Review patch: engine-side starvation only. `underrunCount()` folds in AAudio xRuns, so an OS
+        // descheduling this run would fail the test the same way the stretcher bug would.
+        val stubBaseline = engine.stubUnderrunCount()
 
-        // ~2.9s buffered per deck (under the ring's 3s capacity). At tempo 1.5 the stretched deck
-        // consumes input 1.5x faster, so 2.9s of input sustains ~1.9s of output - comfortably more
-        // than the warm-up plus the 1.2s measure window below.
+        // Keep BOTH rings topped up throughout warm-up and measurement. The ring holds only 3s
+        // of source; a one-off 2.9s push cannot cover a delayed warm-up plus the tempo-change phases.
+        val silence = FloatArray(CHUNK_FRAMES * CHANNELS)
+        fun topUpRings() {
+            for (deck in DeckId.entries) {
+                var accepted = 0
+                // Bounded even if a broken consumer keeps draining while this producer runs.
+                while (accepted < SAMPLE_RATE * 3) {
+                    val pushed = engine.pushDecodedFrames(deck, silence, CHUNK_FRAMES)
+                    if (pushed <= 0) break
+                    accepted += pushed
+                }
+            }
+        }
+        fun feedFor(durationMs: Long) {
+            val deadline = System.nanoTime() + durationMs * 1_000_000L
+            while (System.nanoTime() < deadline) {
+                topUpRings()
+                Thread.sleep(20L)
+            }
+        }
+
         pushSilenceSeconds(DeckId.DECK_1, seconds = 2.9)
         pushSilenceSeconds(DeckId.DECK_2, seconds = 2.9)
-        engine.useDecodedTrackSource(DeckId.DECK_1)
-        engine.useDecodedTrackSource(DeckId.DECK_2)
         engine.publish(
             RenderSnapshot(tempos = mapOf(DeckId.DECK_2 to 1.5f)),
         )
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        engine.useDecodedTrackSource(DeckId.DECK_2)
 
         // Warm-up: both decks genuinely flowing (deck 2 past its priming-delayed first outputs).
         waitUntil(timeoutMs = 8_000L) {
+            topUpRings()
             engine.audiblePositionFrames(DeckId.DECK_1) > 12_000L &&
-                engine.audiblePositionFrames(DeckId.DECK_2) > 6_000L
+                engine.audiblePositionFrames(DeckId.DECK_2) > 12_000L
         }
+        assertEquals("both rings stayed supplied through warm-up", stubBaseline, engine.stubUnderrunCount())
+
+        // --- Review patch: prove the committed tempo actually paces INPUT consumption ------------
+        val ledger = engine.stretchLedger(DeckId.DECK_2)
+        assertEquals("ledger shape is [fed, produced, lookahead]", 3, ledger.size)
+        val producedSoFar = ledger[1]
+        assertTrue(
+            "the stretcher must actually produce output, not just advance a counter " +
+                "(produced=$producedSoFar)",
+            producedSoFar > 10_000L,
+        )
+        val consumptionRatio = (ledger[0] - ledger[2]).toDouble() / producedSoFar.toDouble()
+        assertTrue(
+            "at tempo 1.5 the deck must drain its SOURCE ~1.5x faster than it emits " +
+                "(fed=${ledger[0]}, produced=$producedSoFar, lookahead=${ledger[2]}, " +
+                "ratio=$consumptionRatio) - the old test could not tell a working stretcher from a " +
+                "bypassed one",
+            consumptionRatio in 1.40..1.60,
+        )
 
         val identityBefore = engine.audiblePositionFrames(DeckId.DECK_1)
         val stretchedBefore = engine.audiblePositionFrames(DeckId.DECK_2)
-        Thread.sleep(1_200L)
+        feedFor(1_200L)
         val identityAdvance = engine.audiblePositionFrames(DeckId.DECK_1) - identityBefore
         val stretchedAdvance = engine.audiblePositionFrames(DeckId.DECK_2) - stretchedBefore
 
@@ -236,9 +287,45 @@ class OboeAudioEngineInstrumentedTest {
                 "(identity=$identityAdvance, stretched=$stretchedAdvance)",
             stretchedAdvance < (identityAdvance * 1.10).toLong(),
         )
+
+        // --- Review patch: a mid-stream tempo change must keep the deck advancing ----------------
+        // 1.5 -> 0.75 is the tempo-DOWN case: without a ledger re-anchor, `owed` goes permanently
+        // negative, the deck emits nothing and no underrun is counted. Keep feeding both rings so
+        // a dry ring cannot masquerade as the bug.
+        topUpRings()
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_2 to 0.75f)))
+        val afterChangeBefore = engine.audiblePositionFrames(DeckId.DECK_2)
+        feedFor(700L)
+        val afterChangeAdvance = engine.audiblePositionFrames(DeckId.DECK_2) - afterChangeBefore
+        val reanchored = engine.stretchLedger(DeckId.DECK_2)
         assertTrue(
-            "FIFO priming and stretching must never count as starvation",
-            engine.underrunCount() == underrunBaseline,
+            "a mid-stream tempo change must not silence the deck " +
+                "(advanced=$afterChangeAdvance frames in 700ms, ~33600 expected, ~0 is the ledger " +
+                "re-pricing bug; ledger=${reanchored.contentToString()})",
+            afterChangeAdvance > 20_000L,
+        )
+        val newConsumptionRatio = (reanchored[0] - reanchored[2]).toDouble() / reanchored[1].toDouble()
+        assertTrue(
+            "the ledger must re-anchor into the NEW tempo " +
+                "(ratio=$newConsumptionRatio, expected ~0.75; 1.5 means history was re-priced)",
+            newConsumptionRatio in 0.70..0.80,
+        )
+        // Upward changes must not turn historical output into a large new input debt either.
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_2 to 1.5f)))
+        val upBefore = engine.audiblePositionFrames(DeckId.DECK_2)
+        val fedBefore = reanchored[0]
+        feedFor(700L)
+        val upAdvance = engine.audiblePositionFrames(DeckId.DECK_2) - upBefore
+        val upLedger = engine.stretchLedger(DeckId.DECK_2)
+        assertTrue("tempo-up must keep producing audio ($upAdvance frames)", upAdvance > 20_000L)
+        val upConsumptionRatio = (upLedger[0] - fedBefore).toDouble() / upAdvance
+        assertTrue(
+            "tempo-up must feed only new output's input, not repay history (ratio=$upConsumptionRatio)",
+            upConsumptionRatio in 1.35..1.65,
+        )
+        assertTrue(
+            "FIFO priming and stretching must never count as engine-side starvation",
+            engine.stubUnderrunCount() == stubBaseline,
         )
     }
 

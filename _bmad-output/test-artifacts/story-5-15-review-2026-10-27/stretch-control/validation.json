@@ -1,0 +1,58 @@
+{
+  "method": "independent per-channel raw RMS threshold onsets, 1ms bins, no FFT/grid/predicted marker windows",
+  "uncertaintyMs": 2,
+  "control": {
+    "sourceBpm": 170,
+    "targetBpm": 176.00002,
+    "tempo": 1.0352942,
+    "releaseMaster": 10368,
+    "sentFrames": 1441244,
+    "underruns": 0,
+    "stubUnderruns": 0,
+    "streamXRuns": 0,
+    "callbackCount": 13111,
+    "callbackBudgetMs": 16.0,
+    "callbackOverBudget": 0,
+    "callbackMaxMs": 13.952135,
+    "callbackMeanMs": 0.3035622684768515,
+    "controller": false,
+    "channels": "identical independent stereo; no envelope"
+  },
+  "channels": [
+    {
+      "markers": 76,
+      "medianSpacingFrames": 16368.0,
+      "measuredBpm": 175.95307917888562,
+      "firstOnsets": [
+        21456,
+        37872,
+        54192,
+        70560,
+        86976,
+        103248,
+        119664,
+        136080
+      ],
+      "drift16BarsMs": -0.18181818181862278
+    },
+    {
+      "markers": 76,
+      "medianSpacingFrames": 16368.0,
+      "measuredBpm": 175.95307917888562,
+      "firstOnsets": [
+        21456,
+        37872,
+        54192,
+        70560,
+        86976,
+        103248,
+        119664,
+        136080
+      ],
+      "drift16BarsMs": -0.18181818181862278
+    }
+  ],
+  "stereoMaxDifference": 0.0,
+  "valid": true,
+  "harnessIntegrity": true
+}

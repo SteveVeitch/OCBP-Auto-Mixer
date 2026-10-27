@@ -146,8 +146,8 @@ OboeEngine::OboeEngine()
         mAppliedTempo[deck].store(std::numeric_limits<float>::quiet_NaN(), std::memory_order_relaxed);
         // Story 5.15: the engaged path's staging buffer is sized HERE, once, on whatever thread
         // first touches the JNI singleton - the real-time thread only ever writes into it (AD-14).
-        // Sized for ONE pass per callback at any tempo this engine is driven at (kStretchStagingFrames
-        // explains why a one-callback-sized buffer is not enough at tempo > 1).
+        // kStretchStagingFrames covers ordinary ratios in one pass; stretchRead can reuse it for
+        // multiple bounded passes when a larger native ratio or a live prime needs more input.
         mStretchInput[deck].assign(static_cast<size_t>(kStretchStagingFrames) * kChannels, 0.0f);
     }
 }
@@ -223,27 +223,44 @@ oboe::Result OboeEngine::start() {
     if (mStream) {
         const int32_t burst = mStream->getFramesPerBurst();
         const int32_t capacity = mStream->getBufferCapacityInFrames();
-        int32_t target = kOutputBufferFrames;
-        if (burst > 0) target = std::max(target, burst * 2); // always at least a couple of bursts
+        const int32_t preferred = std::max(kOutputBufferFrames, burst > 0 ? burst * 2 : 0);
+        int32_t target = preferred;
         if (capacity > 0) target = std::min(target, capacity);
-        oboe::ResultWithValue<int32_t> setResult = mStream->setBufferSizeInFrames(target);
+        const oboe::ResultWithValue<int32_t> setResult = mStream->setBufferSizeInFrames(target);
+        if (!setResult) {
+            // Review patch (Story 5.15): this used to be logged and then ignored. Oboe returns
+            // ErrorUnimplemented for buffer sizing on the OpenSL ES backend (API 23-26, AD-24's
+            // fallback), so those devices silently keep the stream's default period - while still
+            // running the 16 ms-tuned burst constants and the lookahead prime. Say so loudly, and
+            // report the period we actually got so the budget below is never a fiction.
+            LOGW("Output buffer request UNSUPPORTED (%s): target %d frames not applied; the default "
+                 "period stands and the ~6.5-8.6 ms TDStretch bulk pass may overrun it",
+                 oboe::convertToText(setResult.error()), target);
+        } else if (setResult.value() < preferred) {
+            LOGW("Output buffer request shortfall: target %d frames, actual %d - bulk DSP passes may "
+                 "overrun the calibrated deadline", preferred, setResult.value());
+        }
         LOGI("Output buffer request: target %d frames (%.2f ms) of capacity %d, burst %d -> actual %d frames (%.2f ms)",
              target, static_cast<double>(target) * 1000.0 / 48000.0, capacity, burst,
              setResult ? setResult.value() : -1,
              setResult ? static_cast<double>(setResult.value()) * 1000.0 / 48000.0 : -1.0);
     }
 
-    result = mStream->requestStart();
-    if (result != oboe::Result::OK) {
-        LOGE("Failed to start stream: %s", oboe::convertToText(result));
-    }
     // Story 5.15 diagnostics: the callback's deadline is the stream's own buffer period. Read it
     // once, here, on the control thread (never in the callback - AD-14).
+    //
+    // Review patch: reset the counters and publish the budget BEFORE requestStart(). They used to be
+    // reset after it, so every callback dispatched during start/prime - the most expensive ones this
+    // engine ever runs - was counted and then erased, and anything that overran before the budget was
+    // stored compared against 0 and was skipped entirely. The measurement window now starts before
+    // the first callback can run.
     mDiagCallbackCount.store(0, std::memory_order_relaxed);
     mDiagCallbackOverBudget.store(0, std::memory_order_relaxed);
     mDiagCallbackMaxNanos.store(0, std::memory_order_relaxed);
     mDiagCallbackTotalNanos.store(0, std::memory_order_relaxed);
-    mDiagSpikeCount.store(0, std::memory_order_relaxed);
+    // Review patch: the spike ring is part of the reset too - only the total used to be cleared, so a
+    // fresh run reported the previous run's rows as its own and corrupted the control comparison.
+    clearDiagSpikes();
     mDiagFedCallbacks.store(0, std::memory_order_relaxed);
     mDiagOverBudgetFed.store(0, std::memory_order_relaxed);
     mDiagOverBudgetNoFeed.store(0, std::memory_order_relaxed);
@@ -258,6 +275,14 @@ oboe::Result OboeEngine::start() {
         LOGI("Callback budget: %d frames @ %d Hz = %.2f ms",
              streamBufferFrames, streamRate,
              static_cast<double>(streamBufferFrames) * 1000.0 / streamRate);
+    } else {
+        LOGW("Callback budget UNKNOWN (frames=%d rate=%d): over-budget callbacks cannot be counted "
+             "for this run", streamBufferFrames, streamRate);
+    }
+
+    result = mStream->requestStart();
+    if (result != oboe::Result::OK) {
+        LOGE("Failed to start stream: %s", oboe::convertToText(result));
     }
     return result;
 }
@@ -285,6 +310,9 @@ void OboeEngine::stop() {
         // forgets its applied tempo - a restarted engine never inherits stale stretch state
         // (desktop parity: resetStretcher on start()).
         resetDeckStretcher(deck);
+        // Review patch: a stopped engine has no "this deck has sounded" history either - the next
+        // load starts fresh, so its prime may be hidden behind silence again.
+        mStretchEverSounded[static_cast<size_t>(deck)].store(false, std::memory_order_relaxed);
         // Story 5.13 (AD-25): drop any jog staging carry on restart (desktop parity).
         resetJogState(deck);
     }
@@ -328,6 +356,11 @@ void OboeEngine::clearDecodedTrackSource(int32_t deckIndex) {
     // method), so at most one in-flight callback can still be inside stretchDeck - the accepted
     // one-callback TOCTOU documented on the schedule storage.
     resetDeckStretcher(static_cast<int32_t>(deck));
+    // Review patch (Story 5.15): this IS the "new track" boundary, so the deck has not sounded yet
+    // and its prime may be hidden behind silence. Deliberately NOT inside resetDeckStretcher, because
+    // a seek also resets the stretcher and a seek on a sounding deck must not be re-classified as a
+    // fresh load and muted again after a seek-to-zero.
+    mStretchEverSounded[deck].store(false, std::memory_order_relaxed);
     // Story 5.13 (AD-25): nor a jog staging carry from the previous track.
     resetJogState(static_cast<int32_t>(deck));
 }
@@ -392,10 +425,34 @@ void OboeEngine::setDeckSchedule(int32_t deckIndex, int32_t baseCompletedTargets
 
 void OboeEngine::setDeckTempo(int32_t deckIndex, float tempo) {
     const size_t deck = static_cast<size_t>(clampedDeckIndex(deckIndex));
-    // Zero/negative (revoked) or ~unity closes the stretch gate entirely - identity playback,
-    // processor untouched. Same epsilon contract as DesktopAudioEngine's IDENTITY_TEMPO_EPSILON.
-    const bool engaged = tempo > 0.0f && std::fabs(tempo - 1.0f) >= kIdentityTempoEpsilon;
-    mDeckTempo[deck].store(engaged ? tempo : 0.0f, std::memory_order_relaxed);
+    // Review patch (Story 5.15): the engage gate used to be `tempo > 0`, which accepted +inf and any
+    // wild finite value. Both are reachable from a control-side bug and both are fatal downstream:
+    // `ceil(produced * tempo)` is an undefined int64 conversion, `feedCap` goes negative, and
+    // `SoundTouch::setTempo` divides by the tempo. Non-finite revokes (identity playback); a finite
+    // value outside the accepted range is clamped and logged here, on the control thread (never the
+    // real-time thread - AD-14). sharedCore's own clamp is 0.909..1.1112, so this never fires in
+    // normal operation.
+    float committed = tempo;
+    if (!std::isfinite(committed)) {
+        LOGE("setDeckTempo: non-finite tempo %f on deck %d - revoking to identity", tempo, deckIndex);
+        committed = 0.0f;
+    } else if (committed > 0.0f) {
+        const float clamped = std::clamp(committed, kMinCommittedTempo, kMaxCommittedTempo);
+        if (clamped != committed) {
+            LOGE("setDeckTempo: tempo %f on deck %d is outside [%f, %f] - clamped",
+                 committed, deckIndex, kMinCommittedTempo, kMaxCommittedTempo);
+            committed = clamped;
+        }
+        // Zero/negative (revoked) or ~unity closes the stretch gate entirely - identity playback,
+        // processor untouched. Same epsilon contract as DesktopAudioEngine's IDENTITY_TEMPO_EPSILON.
+    }
+    const bool engaged = committed > 0.0f && std::fabs(committed - 1.0f) >= kIdentityTempoEpsilon;
+    // Payload BEFORE the gate. The two atomics are still read separately, so on the way DOWN to
+    // unity a reader can observe active=1 with tempo=0; `stretchRead` fails safe to an identity read
+    // in exactly that window (review patch), which is what makes the pair safe in both directions:
+    // enabled-with-stale-payload is impossible here, and enabled-with-zero-tempo can no longer
+    // produce a silent callback.
+    mDeckTempo[deck].store(engaged ? committed : 0.0f, std::memory_order_relaxed);
     mStretchActive[deck].store(engaged ? 1 : 0, std::memory_order_release);
 }
 
@@ -502,6 +559,12 @@ void OboeEngine::resetDeckStretcher(int32_t deckIndex) {
     // stall its first callbacks. Zeroing both repays exactly one lookahead on re-engagement.
     mStretchFedFrames[deck] = 0;
     mStretchProducedFrames[deck] = 0;
+    // Review patch: the ledger's tempo anchor restarts with it (0 = "no ledger yet"), so the next
+    // stretchRead prices from scratch instead of re-anchoring against a dead track's history.
+    mStretchLedgerTempo[deck] = 0.0f;
+    mDiagStretchFedFrames[deck].store(0, std::memory_order_relaxed);
+    mDiagStretchProducedFrames[deck].store(0, std::memory_order_relaxed);
+    mDiagStretchLookaheadFrames[deck].store(kStretchLookaheadFrames, std::memory_order_relaxed);
     // Story 5.15 (first-beep fix): a reset stretcher must re-decide how to hide its prime, and is
     // un-primed again - the next audible frame comes after a fresh (possibly muted) prime.
     mStretchPrimeDecided[deck] = 0;
@@ -512,11 +575,8 @@ void OboeEngine::resetDeckStretcher(int32_t deckIndex) {
 int32_t OboeEngine::stretchDeck(int32_t deckIndex, const float *input, int32_t framesIn, float *output, int32_t maxFrames) {
     const size_t deck = static_cast<size_t>(clampedDeckIndex(deckIndex));
     soundtouch::SoundTouch &st = mSoundTouch[deck];
-    const float tempo = mDeckTempo[deck].load(std::memory_order_relaxed);
-    if (mAppliedTempo[deck].load(std::memory_order_relaxed) != tempo) {
-        st.setTempo(tempo);
-        mAppliedTempo[deck].store(tempo, std::memory_order_relaxed);
-    }
+    // stretchRead already applied its validated tempo. Never re-read the control atomic during
+    // feed/drain: that could price input at one tempo and process or discard it at another.
     if (framesIn > 0) {
         // CORRECTED STEREO ARITHMETIC (SoundTouchJni.cpp:73-84, verbatim): numSamples means
         // FRAMES (interleaved stereo pairs) for putSamples/receiveSamples - never multiply by
@@ -539,7 +599,39 @@ int32_t OboeEngine::stretchRead(int32_t deckIndex, float *output, int32_t maxFra
     ringDryOut = false;
     primingOut = false;
     const float tempo = mDeckTempo[deck].load(std::memory_order_relaxed);
-    if (maxFrames <= 0 || !(tempo > 0.0f)) return 0;
+    if (maxFrames <= 0) return 0;
+    if (!std::isfinite(tempo) || tempo <= 0.0f) {
+        // Review patch (Story 5.15): mStretchActive and mDeckTempo are published as two separate
+        // atomics, so the caller's gate can read "engaged" while the tempo read here is already 0
+        // (returning to unity). The old behaviour was `return 0` - a full silent callback with
+        // ringDry false, i.e. an unaccounted callback-sized dropout. Fail safe to the identity read:
+        // no ledger, no FIFO, and the buffer is genuinely filled from the decode ring.
+        const int32_t framesRead = mDecodeRingBuffers[deck].tryRead(output, maxFrames);
+        rawFramesOut = framesRead;
+        ringDryOut = framesRead < maxFrames;
+        return framesRead;
+    }
+    soundtouch::SoundTouch &st = mSoundTouch[deck];
+    if (mAppliedTempo[deck].load(std::memory_order_relaxed) != tempo) {
+        st.setTempo(tempo);
+        mAppliedTempo[deck].store(tempo, std::memory_order_relaxed);
+    }
+    // TDStretch changes its sequence/seek window with tempo. At 0.75, even its input batch alone
+    // exceeds the nominal 4800-frame reserve; capping credit there deadlocks feed against receive.
+    // This is a pure DSP query (no platform call), in SOURCE frames, with the nominal 100 ms floor.
+    const int64_t lookahead = std::max<int64_t>(kStretchLookaheadFrames, st.getSetting(SETTING_INITIAL_LATENCY));
+    // Re-anchor using the actual FIFO contents. A nominal-reserve re-anchor also stalls after a
+    // tempo-down: pending OUTPUT made at the old tempo represents less input at the new tempo.
+    // Price only that queued output plus unprocessed input, not the played history. Rounding is
+    // bounded to one input frame; no FIFO flush, invented output or audible-position reset.
+    if (mStretchLedgerTempo[deck] > 0.0f && mStretchLedgerTempo[deck] != tempo) {
+        const double buffered = static_cast<double>(st.numUnprocessedSamples()) +
+                static_cast<double>(st.numSamples()) * static_cast<double>(tempo);
+        mStretchProducedFrames[deck] =
+                static_cast<int64_t>(std::llround((static_cast<double>(mStretchFedFrames[deck]) - buffered) /
+                                                static_cast<double>(tempo)));
+    }
+    mStretchLedgerTempo[deck] = tempo;
     float *staging = mStretchInput[deck].data();
     const int32_t stagingFrames = static_cast<int32_t>(mStretchInput[deck].size() / kChannels);
     if (staging == nullptr || stagingFrames <= 0) return 0;
@@ -550,43 +642,40 @@ int32_t OboeEngine::stretchRead(int32_t deckIndex, float *output, int32_t maxFra
     // it takes to fill the ~100 ms lookahead each produce a partial buffer and the remainder is
     // silence, i.e. the first beep's attack is chopped into a click (measured on the Fold7: audible
     // on the first beep, clean for the whole rest of the set). A deck that is ALREADY sounding (a
-    // live tempo change from unity) must never be muted - a 16 ms dropout mid-mix is worse than the
+    // live tempo change from unity) must never be muted - a dropout mid-mix is worse than the
     // prime - so it repays the lookahead in one bounded burst instead and the next callback is steady.
     if (mStretchPrimeDecided[deck] == 0) {
         mStretchPrimeDecided[deck] = 1;
-        mStretchMuteUntilPrimed[deck] =
-                mAudibleFramesConsumed[deck].load(std::memory_order_relaxed) == 0 ? 1 : 0;
+        // Review patch (Story 5.15): gate on "has this deck EVER sounded since it was loaded", not on
+        // mAudibleFramesConsumed - a seek rewrites that counter (to 0 for a seek-to-zero), which
+        // re-classified a sounding deck as a fresh load and muted it again. The ever-sounded
+        // flag is cleared only at a genuine new-track boundary (clearDecodedTrackSource/stop).
+        mStretchMuteUntilPrimed[deck] = mStretchEverSounded[deck].load(std::memory_order_relaxed) ? 0 : 1;
     }
 
-    // Story 5.15 (RT-cost fix): the feed is paced EVERY callback, BEFORE the receive, and is capped
-    // to roughly one callback's steady-state need. Feeding only when the receive came up short is
-    // what made this callback spike to 9.7 ms (measured on the Fold7: identity max 0.17 ms, stretched
-    // max 9.68 ms, 379 of 13,102 callbacks over the 4 ms budget, 511 AAudio xRuns -> audible
-    // crackle): the backlog would drain to zero, then the whole ~100 ms lookahead (up to 4979 input
-    // frames, ~6.5 ms of TDStretch work) was repaid in a single callback. Pacing keeps the backlog
-    // parked at the lookahead, so a steady callback feeds exactly ceil(maxFrames * tempo) frames -
-    // the same amount of DSP work the pre-5.15 code did - with only a bounded extra slice while a
-    // freshly engaged deck primes or a tempo change repays.
+    // Story 5.15: pace input before receiving, with a bounded extra slice per read. The recorded
+    // pre-buffer Fold7 control measured max 8.599 ms, 352/13,102 callbacks over its 4 ms budget,
+    // and 217 xRuns. Spreading the prime bounds feed work; SoundTouch's 6.5-8.6 ms bulk passes
+    // remain, so the fixed sink buffer separately raises the measured budget to 16 ms.
     const int64_t steadyNeed = static_cast<int64_t>(std::ceil(
             static_cast<double>(maxFrames) * static_cast<double>(tempo)));
     int64_t produced = 0;
     int64_t fed = 0;
     bool ringShort = false;
     // Story 5.15 (first-beep fix): "priming" = the FIFO has not yet reached its steady-state
-    // lookahead depth. How much extra input ONE callback may take depends on whether that prime is
-    // audible: a muted fresh load can spread it over several callbacks at the ordinary burst cap
-    // (no spike at all), while an already-sounding deck must repay it immediately in one bounded
-    // burst - its callback is never muted, and leaving the FIFO short would chop the next buffers.
-    const bool priming = mStretchFedFrames[deck] < kStretchLookaheadFrames;
+    // lookahead depth. How much extra input ONE read may take depends on whether that prime is
+    // audible: a muted fresh load spreads it across reads, while an already-sounding deck repays
+    // it in one bounded burst - its callback is never deliberately prime-muted.
+    const bool priming = mStretchFedFrames[deck] < lookahead;
     int64_t extraSlice = kStretchFeedBurstFrames;
     if (priming) {
-        extraSlice = mStretchMuteUntilPrimed[deck] != 0 ? kStretchPrimeBurstFrames : kStretchLookaheadFrames;
+        extraSlice = mStretchMuteUntilPrimed[deck] != 0 ? kStretchPrimeBurstFrames : lookahead;
     }
-    const int64_t feedCap = std::min<int64_t>(steadyNeed + extraSlice, stagingFrames);
+    const int64_t feedCap = steadyNeed + extraSlice;
     while (fed < feedCap) {
         const int64_t earned = static_cast<int64_t>(std::ceil(
                 static_cast<double>(mStretchProducedFrames[deck] + produced) * static_cast<double>(tempo))) +
-                kStretchLookaheadFrames;
+                lookahead;
         const int64_t owed = earned - mStretchFedFrames[deck];
         if (owed <= 0) break; // backlog already at the lookahead: nothing to top up
         const int32_t want = static_cast<int32_t>(std::min<int64_t>({owed, stagingFrames, feedCap - fed}));
@@ -622,10 +711,16 @@ int32_t OboeEngine::stretchRead(int32_t deckIndex, float *output, int32_t maxFra
     // Story 5.15 (first-beep fix): latch "primed" on the first callback that has BOTH the lookahead
     // in place and a complete buffer out of the processor. Before that the deck is not yet able to
     // deliver continuous audio, so a muted fresh load stays muted (see the caller).
-    if (mStretchFedFrames[deck] >= kStretchLookaheadFrames && produced >= maxFrames) {
+    if (mStretchFedFrames[deck] >= lookahead && produced >= maxFrames) {
         mStretchPrimed[deck] = 1;
     }
     primingOut = mStretchPrimed[deck] == 0;
+    // Review patch (Story 5.15): publish the read-side mirror of the ledger - relaxed atomic
+    // stores per stretched callback, so stretchLedger()/JNI can prove from a test that the committed
+    // tempo really paced INPUT consumption. Diagnostics only; never read by the render logic.
+    mDiagStretchFedFrames[deck].store(mStretchFedFrames[deck], std::memory_order_relaxed);
+    mDiagStretchProducedFrames[deck].store(mStretchProducedFrames[deck], std::memory_order_relaxed);
+    mDiagStretchLookaheadFrames[deck].store(lookahead, std::memory_order_relaxed);
     return produced;
 }
 
@@ -958,7 +1053,8 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
         bool anySounding = false;
         bool anyPartialRead = false;
         std::fill(stereo, stereo + static_cast<size_t>(framesThisCallback) * kChannels, 0.0f);
-        for (int32_t deck = 0; deck < kMaxDecks; ++deck) {            if (!mUsingDecodedTrackSource[static_cast<size_t>(deck)].load(std::memory_order_relaxed)) {
+        for (int32_t deck = 0; deck < kMaxDecks; ++deck) {
+            if (!mUsingDecodedTrackSource[static_cast<size_t>(deck)].load(std::memory_order_relaxed)) {
                 continue; // deck not loaded at all - contributes nothing
             }
             if (mDecodedSourcePaused[static_cast<size_t>(deck)].load(std::memory_order_relaxed)) {
@@ -1009,13 +1105,11 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
                 tapeAdvance = outFrames;
                 deckPartialRead = ringDry;
                 if (stretchPriming && mStretchMuteUntilPrimed[static_cast<size_t>(deck)] != 0) {
-                    // Story 5.15 (first-beep fix): this deck has never sounded since its stretcher was
-                    // reset and the processor cannot yet deliver a continuous buffer, so everything it
-                    // produced so far is the tail of a partial buffer. Sounding that tail (followed by
-                    // silence) chops the first attack into a click - the reported "crackle on the first
-                    // beep, clean for the rest". Stay silent, but advance the audible position by what
-                    // was actually consumed, so the deck starts at a clean onset with its beat-grid
-                    // alignment intact (the muted span is ~10 ms of the track's own head, not a shift).
+                    // This deck has not sounded since load. Hide partial prime output until the
+                    // FIFO supplies a complete buffer; preserve the consumed-tape position.
+                    // The discarded head is variable, not a measured ~10 ms or ~45-50 ms constant.
+                    // The clean first-beep capture starts after priming and does not isolate this
+                    // mute's effect (AC-5 evidence limit; head-trim parity is deferred 5.15-W2).
                     std::fill(target, target + static_cast<size_t>(framesThisCallback) * kChannels, 0.0f);
                     outFrames = 0;
                     // tapeAdvance deliberately keeps the produced frame count: the audible position
@@ -1027,6 +1121,15 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
                 // Identity path: bit-exact pre-Story-3.4 behaviour (no processor involvement).
                 tapeAdvance = outFrames;
                 deckPartialRead = framesRead < framesThisCallback;
+            }
+            // Review patch (Story 5.15): this deck has now genuinely sounded, so no later
+            // re-engagement of its stretcher (after a seek, or a tempo crossing through unity) may
+            // hide the prime behind silence - AC-5's "never mute an already-sounding deck".
+            if (outFrames > 0) {
+                mStretchEverSounded[static_cast<size_t>(deck)].store(true, std::memory_order_relaxed);
+                // A first stretch may be revoked before priming finishes. If unity then sounds,
+                // the later re-engagement must not retain that first read's muted-prime decision.
+                mStretchMuteUntilPrimed[static_cast<size_t>(deck)] = 0;
             }
             callbackOutFrames += outFrames; // Story 5.15 diagnostics (see above)
 
@@ -1246,13 +1349,27 @@ void OboeEngine::recordCallbackDuration(int64_t startNanos, int64_t fedFrames, i
         } else {
             mDiagOverBudgetNoFeed.fetch_add(1, std::memory_order_relaxed);
         }
-        const int32_t slot = static_cast<int32_t>(
-                mDiagSpikeCount.fetch_add(1, std::memory_order_relaxed)) % kDiagSpikeSlots;
-        mDiagSpikes[static_cast<size_t>(slot)][0] = index;
-        mDiagSpikes[static_cast<size_t>(slot)][1] = elapsed;
-        mDiagSpikes[static_cast<size_t>(slot)][2] = fedFrames;
-        mDiagSpikes[static_cast<size_t>(slot)][3] = producedFrames;
+        // Review patch: `%` on a negative int32 (the counter wraps after 2^31 spikes) yielded a
+        // NEGATIVE slot index - an out-of-bounds write to the ring from the real-time thread. Do the
+        // modulo in unsigned space.
+        const uint32_t sequence = mDiagSpikeCount.load(std::memory_order_relaxed);
+        const int32_t slot = static_cast<int32_t>(sequence % static_cast<uint32_t>(kDiagSpikeSlots));
+        mDiagSpikes[static_cast<size_t>(slot)][0].store(index, std::memory_order_relaxed);
+        mDiagSpikes[static_cast<size_t>(slot)][1].store(elapsed, std::memory_order_relaxed);
+        mDiagSpikes[static_cast<size_t>(slot)][2].store(fedFrames, std::memory_order_relaxed);
+        mDiagSpikes[static_cast<size_t>(slot)][3].store(producedFrames, std::memory_order_relaxed);
+        // Single RT writer: publish the count AFTER filling the slot, so a first-time reader
+        // cannot treat an unwritten row as valid. Unsigned wrap keeps indexing non-negative.
+        mDiagSpikeCount.store(sequence + 1u, std::memory_order_release);
     }
+}
+
+void OboeEngine::stretchLedger(int32_t deckIndex, int64_t out[3]) const {
+    const size_t deck = static_cast<size_t>(clampedDeckIndex(deckIndex));
+    if (out == nullptr) return;
+    out[0] = mDiagStretchFedFrames[deck].load(std::memory_order_relaxed);
+    out[1] = mDiagStretchProducedFrames[deck].load(std::memory_order_relaxed);
+    out[2] = std::max(kStretchLookaheadFrames, mDiagStretchLookaheadFrames[deck].load(std::memory_order_relaxed));
 }
 
 OboeEngine::CallbackStats OboeEngine::callbackStats() const {

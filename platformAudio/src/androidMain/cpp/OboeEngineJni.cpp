@@ -90,6 +90,10 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetFrameCount(JNIEnv *, jobje
 
 JNIEXPORT jlong JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetUnderrunCount(JNIEnv *, jobject) {
+    // Review patch (Story 5.15): these diagnostics read mStream, which nativeStop() closes and
+    // resets under diagnosticLifecycle. Without the same lock a diagnostic call racing teardown was a
+    // data race on the shared_ptr - a potential use-after-free inside a diagnostic getter.
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
     return static_cast<jlong>(engineInstance()->underrunCount());
 }
 
@@ -102,10 +106,11 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetStubUnderrunCount(JNIEnv *
 
 JNIEXPORT jlong JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetStreamXRunCount(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
     return static_cast<jlong>(engineInstance()->streamXRunCount());
 }
 
-// Story 5.15 diagnostics: [count, budgetNanos, overBudget, maxNanos, totalNanos] for the real-time
+// Story 5.15 (diagnostics): [count, budgetNanos, overBudget, maxNanos, totalNanos] for the real-time
 // callback, so a sink xRun can be attributed to our work vs. the OS descheduling the thread.
 JNIEXPORT jlongArray JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetCallbackStats(JNIEnv *env, jobject) {
@@ -116,29 +121,45 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetCallbackStats(JNIEnv *env,
     return result;
 }
 
+// Story 5.15 (review patch): [fedFrames, producedFrames, lookaheadFrames] for one deck's stretch feed
+// ledger. After priming, (fed - lookahead) / produced approximates the committed tempo. `produced`
+// is re-anchored on tempo changes; actual output progress is measured separately.
+JNIEXPORT jlongArray JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetStretchLedger(JNIEnv *env, jobject, jint deckIndex) {
+    int64_t values[3] = {0, 0, 0};
+    engineInstance()->stretchLedger(deckIndex, values);
+    const jlong out[3] = {values[0], values[1], values[2]};
+    jlongArray result = env->NewLongArray(3);
+    if (result == nullptr) return nullptr;
+    env->SetLongArrayRegion(result, 0, 3, out);
+    return result;
+}
+
 // Story 5.15 diagnostics: the last over-budget callbacks, so a spike's SHAPE is visible without
 // logging from the real-time thread. Layout:
 //   [0] spikeCount (total over-budget callbacks, may exceed the ring)
 //   [1] fedCallbacks (callbacks that pulled any raw input)
 //   [2] overBudgetFed, [3] overBudgetNoFeed
-//   [4 ..] kDiagSpikeSlots * 4 slots of {callbackIndex, durationNanos, fedFrames, producedFrames}
+//   [4 ..] min(spikeCount, kDiagSpikeSlots) rows of {index, durationNanos, fedFrames, producedFrames}
 JNIEXPORT jlongArray JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetDiagSpikes(JNIEnv *env, jobject) {
     constexpr jsize kFixed = 4;
     constexpr jsize kSlotWidth = 4;
     constexpr jsize kSlots = ocbp::OboeEngine::kDiagSpikeSlots;
     jlong values[kFixed + kSlots * kSlotWidth];
-    values[0] = static_cast<jlong>(engineInstance()->diagSpikeCount());
+    const uint32_t spikeCount = engineInstance()->diagSpikeCount();
+    const jsize filled = spikeCount > static_cast<uint32_t>(kSlots) ? kSlots : static_cast<jsize>(spikeCount);
+    values[0] = static_cast<jlong>(spikeCount);
     values[1] = static_cast<jlong>(engineInstance()->diagFedCallbacks());
     values[2] = static_cast<jlong>(engineInstance()->diagOverBudgetFed());
     values[3] = static_cast<jlong>(engineInstance()->diagOverBudgetNoFeed());
-    for (jsize slot = 0; slot < kSlots; ++slot) {
+    for (jsize slot = 0; slot < filled; ++slot) {
         for (jsize field = 0; field < kSlotWidth; ++field) {
             values[kFixed + slot * kSlotWidth + field] =
                     static_cast<jlong>(engineInstance()->diagSpikeValue(slot, field));
         }
     }
-    constexpr jsize kTotal = kFixed + kSlots * kSlotWidth;
+    const jsize kTotal = kFixed + filled * kSlotWidth;
     jlongArray result = env->NewLongArray(kTotal);
     if (result != nullptr) env->SetLongArrayRegion(result, 0, kTotal, values);
     return result;
@@ -243,6 +264,7 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetSampleRate(JNIEnv *, jobje
 
 JNIEXPORT jint JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetFramesPerBurst(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
     return static_cast<jint>(engineInstance()->framesPerBurst());
 }
 

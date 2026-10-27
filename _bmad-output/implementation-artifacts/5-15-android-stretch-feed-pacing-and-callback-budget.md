@@ -2,7 +2,7 @@
 key: 5-15
 title: "Android stretch path: real-time feed pacing, clean prime and a callback deadline the DSP can meet"
 epic: 5
-status: review
+status: done
 baseline_commit: 636b4c6b494030b4173029ee5821b192da9df46a
 ---
 
@@ -41,9 +41,10 @@ short at every `T > 1`, and `onAudioReady` silence-filled the difference. The co
 correctly; playback was simply paced at the source tempo.
 
 **Callback cost (defect 2).** Two contributors, in this order:
-- The old feed repaid the entire ~100 ms lookahead in the callback that first noticed the shortfall:
-  TDStretch costs ~1.3 µs per input frame, so that callback took **9.7 ms** against a **4 ms**
-  deadline (AAudio opened with `framesPerBurst=96`, `192`-frame buffer).
+- Repaying the entire ~100 ms lookahead on a short receive concentrated the input work in one
+  callback. The selected pre-buffer control recorded **8.599 ms** maximum, **352 of 13,102**
+  callbacks over its **4 ms** buffer budget, and **217 xRuns** (AAudio opened with
+  `framesPerBurst=96`, `192`-frame buffer). These are the before figures used throughout this record.
 - Even after pacing the feed every callback, TDStretch's overlap/seek work arrives in **bulk
   passes** measured at **6.5–8.6 ms, perfectly periodic every 32 callbacks** (3072 output frames
   ≈ 64 ms), at an identical steady state (`fed=99/100`, `produced=96`). That is the processor's own
@@ -72,22 +73,27 @@ the locked BPM.
 
 ### AC-2 — The feed is frame-space paced, with no wall clock
 
-**Given** committed tempo `T` and `producedFrames` already emitted,
+**Given** committed tempo `T` and the ledger's `producedFrames` coordinate,
 **When** the engaged path decides how much input to take,
-**Then** it takes `owed = ceil(producedFrames * T) + kStretchLookaheadFrames - fedFrames` input
-frames, capped at `steadyNeed + burst` per callback,
-**And** the ledger is driftless and self-correcting (it repays exactly one ~100 ms lookahead on
-engagement, then feeds exactly at the output rate — never draining the decode-ahead faster than
-real time, never letting the FIFO grow unbounded),
+**Then** it takes `owed = ceil(producedFrames * T) + lookahead - fedFrames` input
+frames, capped at `steadyNeed + burst` per `stretchRead` call (the multi-read jog callback cap is
+deferred as 5.15-W1),
+**And** `lookahead` is the larger of the nominal 4800-frame reserve and SoundTouch's reported initial
+input requirement at that tempo,
+**And** this ledger applies at a constant `T`; on a tempo change its produced coordinate re-anchors
+to `round((fedFrames - bufferedInput - bufferedOutput * T_new) / T_new)`, without changing the
+audible-position counter (the virtual ledger coordinate may be negative; audible progress is not),
+**And** after priming it feeds at `T` times the output-frame rate without re-pricing historical
+output as new input debt,
 **And** no wall clock is consulted anywhere on this path (AD-20), and `resetDeckStretcher` clears
 the ledger.
 
-### AC-3 — A feeding callback cannot exceed its deadline
+### AC-3 — Feed work is bounded
 
 **Given** a callback that must both feed and receive,
 **When** it runs at steady state,
-**Then** it takes at most `steadyNeed + kStretchFeedBurstFrames` (512) extra input frames, so its
-render cost stays well inside a low-latency callback period,
+**Then** each `stretchRead` takes at most `steadyNeed + kStretchFeedBurstFrames` (512 extra) input
+frames; SoundTouch's bulk-pass cost is separately accommodated by AC-4's fixed buffer,
 **And** at exactly `1.0` tempo the stretcher stays bypassed (the identity path remains bit-exact) —
 the prime is hidden by AC-5 instead of by engaging the processor.
 
@@ -102,19 +108,28 @@ fixed-buffer strategy),
 across a full-length run,
 **And** both sink-level counters stay at zero: `stubUnderruns = 0` and `streamXRuns = 0`.
 
+This is the verified Fold7/AAudio configuration. On API 23–26's OpenSL ES fallback, buffer sizing
+can return `ErrorUnimplemented`; the engine logs the failure and reports the actual buffer budget
+(or explicitly unknown). A capacity/negotiation shortfall is also logged. Those backends have no
+device evidence for a 16 ms period or zero xRuns here.
+
 ### AC-5 — A fresh deck's prime is inaudible; an already-sounding deck never drops out
 
 **Given** a deck being engaged into the stretcher,
-**When** it has never produced an audible frame since its stretcher was reset (`mAudibleFramesConsumed
-== 0`),
-**Then** its output stays **muted** until the processor can deliver a complete buffer, so the first
-audible sample is a clean onset (measured: the first beep's length, peak, RMS and attack match the
-desktop reference exactly),
-**And** its audible position still advances by what was produced, so the muted span is a ~10 ms trim
-of the track's own head and **not** a beat-grid shift,
+**When** it has never emitted a frame since track load (`mStretchEverSounded == false`),
+**Then** its output stays **muted** until the processor can deliver a complete buffer,
+**And** its audible position still advances by what was produced: the mute discards a variable
+amount of the track's head (the Android/desktop difference is deferred as 5.15-W2),
 **And** a deck that is **already sounding** (a live tempo change from unity, or a re-engage
-mid-set) is **never** muted — it repays the lookahead in one bounded burst instead, because a 16 ms
-dropout mid-mix is worse than the prime.
+mid-set) is **never deliberately prime-muted** — it may repay the lookahead in one bounded burst.
+The ever-sounded flag survives seeks; output at unity revokes any earlier muted-prime decision.
+
+**Evidence limit (review P18):** the recorded first beep matches the desktop reference in length,
+peak, RMS and attack, and the owner heard a clean start and full run. The fixture's first beep
+begins at source frame 11,123 (~232 ms), after priming, so this is evidence for the combined fix;
+it does **not independently demonstrate the mute's effect** or prove uninterrupted re-engagement.
+Neither the old ~10 ms head-trim claim nor the review's ~45–50 ms estimate was measured. The
+768-frame sink buffer is not the callback size, so neither duration follows from that buffer size.
 
 ### AC-6 — Starvation reporting is honest
 
@@ -144,19 +159,23 @@ New private `stretchRead(deckIndex, output, maxFrames, rawFramesOut, ringDryOut,
 from the engaged path, both jog paths, and the jog drain. It owns the whole feed/receive cycle:
 
 ```
-owed = ceil(producedFrames * T) + kStretchLookaheadFrames - fedFrames      // no wall clock
+lookahead = max(kStretchLookaheadFrames, SoundTouch initial input requirement)
+on tempo change: producedFrames = round((fedFrames - bufferedInput - bufferedOutput * T) / T)
+owed = ceil(producedFrames * T) + lookahead - fedFrames                  // no wall clock
 feed each pass:  want = min(owed, stagingFrames, feedCap - fed)
 receive into output, accumulate produced
 ```
 
-- `kStretchLookaheadFrames = 4800` (~100 ms at 48 kHz) — deliberately the desktop parity value
-  (`STRETCH_LOOKAHEAD_FRAMES`), and inside AD-16's ~100 ms budget.
-- `kStretchStagingFrames = 4096 * 2` frames, sized once in the constructor — one pass can always
-  satisfy a full callback's owed input up to tempo 2.0 (the widest committed tempo this engine has
-  been driven at). A pass that could not would leave a permanent per-callback input deficit that
-  slowly drains the FIFO into periodic starvation.
-- `produced`/`fed` only ever grow → the ledger is driftless. `resetDeckStretcher` zeroes both plus
-  the prime flags.
+- `kStretchLookaheadFrames = 4800` (~100 ms at 48 kHz) is the nominal floor, matching desktop's
+  `STRETCH_LOOKAHEAD_FRAMES`. SoundTouch's tempo-dependent input requirement may raise it; at 0.75
+  the time-stretcher alone requires 4848 frames, so a hard 4800-frame cap can deadlock feed/receive.
+- `kStretchStagingFrames = 4096 * 2` frames, sized once in the constructor. A 4096-frame read at
+  the core's ~1.1112 maximum plus the 1024-frame fresh-prime slice needs at most 5576 frames;
+  the test's 1.5 ratio needs 7168. Larger native ratios/live primes reuse staging over bounded
+  passes. The defensive native range is 0.25–4.0; non-finite values revoke to identity.
+- `fed` grows; `produced` grows between tempo changes and is re-anchored at each applied change.
+  `resetDeckStretcher` zeroes both, the tempo anchor and the prime flags. One validated tempo
+  snapshot supplies the whole read's ledger and all SoundTouch feed/drain passes.
 - `stretchDeck` became `(deckIndex, const float *input, framesIn, float *output, maxFrames)` — input
   and output must **not** alias now that a pass feeds more than one callback's worth.
 
@@ -168,17 +187,17 @@ receive into output, accumulate produced
 |---|---|
 | steady state | `kStretchFeedBurstFrames` (512) |
 | priming, deck **muted** (fresh load) | `kStretchPrimeBurstFrames` (1024) |
-| priming, deck **audible** (re-engage / tempo change) | `kStretchLookaheadFrames` (4800) |
+| priming, deck **audible** (re-engage / tempo change) | current `lookahead` (at least 4800) |
 
-The distinction is decided **once per engagement** (`mStretchPrimeDecided`), from
-`mAudibleFramesConsumed == 0` at the first stretched read. A muted prime may spread its ~1.4 ms of
-extra DSP cost across callbacks because nobody can hear it; an audible deck must not be muted, so it
-repays in one bounded burst and is steady on the next callback. `mStretchPrimed` latches on the first
-callback that has **both** the lookahead in place and a complete buffer out.
+The initial distinction is decided **once per stretcher reset** (`mStretchPrimeDecided`) from
+`mStretchEverSounded`, independently of the seek-adjusted position. Any actual output, including
+at unity before a later re-engagement, revokes the mute decision. A fresh deck spreads its prime
+over reads; a sounding deck gets the larger bounded slice. `mStretchPrimed` latches on the first
+read that has **both** the lookahead in place and a complete buffer out.
 
 The caller then stays silent while `priming && mStretchMuteUntilPrimed`, **but keeps
-`tapeAdvance` = the produced frame count**, so `audiblePositionFrames` (and therefore every
-beat-grid/scheduling read) stays truthful.
+`tapeAdvance` = the produced frame count**. This advances the tape coordinate through discarded
+prime audio; it is the explicit parity limitation recorded as 5.15-W2.
 
 ### The fix, part 3 — fixed 16 ms output buffer
 
@@ -213,7 +232,7 @@ no allocation, no locks, and never consulted for musical timing (AD-20 untouched
 | Audible BPM under a 176 BPM lock | 169.97 | **175.953** |
 | Onset spacing (frames) | — | 16272–16416 (target 16364) |
 | Callback budget | 4.0 ms | **16.0 ms** |
-| Over-budget callbacks | 352 | **0** |
+| Over-budget callbacks (configuration-specific threshold) | 352 / 13,102 against **4 ms** | **0** against **16 ms** |
 | Callback max | 8.599 ms | 8.336 ms |
 | Callback mean | 0.268 ms | 0.254 ms |
 | `stubUnderruns` | 0 | **0** |
@@ -221,11 +240,15 @@ no allocation, no locks, and never consulted for musical timing (AD-20 untouched
 | `underruns` | 217 | **0** |
 | Captured PCM | bit-clean (crackle was sink-only) | bit-clean |
 
+The over-budget counts use different thresholds because this change raises the sink-buffer budget;
+they do not demonstrate that the DSP became faster. The similar maximum durations show the bulk
+pass remains. These are the original pre-review measurements; review verification is recorded below.
+
 Content invariants on the fixed run: stereo channels **identical**, peak **0.6997**, max inter-sample
 step **0.2679** (exactly the desktop reference), 0 clipped samples, 0 flat plateaus, no gaps — the
 15858-frame silent spans are the harness's intentional inter-beep silences. First beep
-(`len=512 peak=0.6997 rms=0.3389 attack=0.0976`) is **identical** to the desktop capture, i.e. the
-attack is no longer chopped.
+(`len=512 peak=0.6997 rms=0.3389 attack=0.0976`) is **identical** to the desktop capture. This
+confirms a clean attack on that combined-fix run, subject to AC-5's mute-isolation limit.
 
 ### Deferred (filed here, not done)
 
@@ -242,13 +265,14 @@ attack is no longer chopped.
         (`kStretchLookaheadFrames = 4800`), no wall clock.
   - [x] Route the engaged path and both jog paths through it; make `stretchDeck` take a `const
         input` and a separate `output` (no aliasing).
-  - [x] Reset the ledger and prime flags in `resetDeckStretcher`.
+  - [x] Reset the ledger, tempo anchor and prime flags in `resetDeckStretcher`.
 - [x] Task 2 — Bounded feed burst (AC: #3)
-  - [x] Cap the per-callback feed at `steadyNeed + kStretchFeedBurstFrames` (512) instead of repaying
-        the whole lookahead in one callback.
+  - [x] Cap each stretched read at `steadyNeed + kStretchFeedBurstFrames` (512 extra) instead of
+        repaying the whole lookahead at once; multi-read jog callback cap is deferred as 5.15-W1.
   - [x] Keep the exact-`1.0` bypass so the identity path stays bit-exact.
 - [x] Task 3 — Prime policy (AC: #5)
-  - [x] Decide mute-vs-repay once per engagement from `mAudibleFramesConsumed == 0`.
+  - [x] Decide initial mute-vs-repay per reset from `mStretchEverSounded`; revoke the mute decision
+        when output first sounds, including at unity before a later re-engagement.
   - [x] Mute a fresh load until primed (`kStretchPrimeBurstFrames = 1024`), while still advancing
         `tapeAdvance` by produced frames.
   - [x] Never mute an already-sounding deck; let it repay the lookahead in one bounded burst.
@@ -262,8 +286,9 @@ attack is no longer chopped.
   - [x] Tighten `ringDryOut` to `ringShort && produced < maxFrames`.
 - [x] Task 6 — Tests + evidence (AC: #7)
   - [x] Rewrite the instrumented tempo test as
-        `aCommittedNonIdentityTempoAdvancesThatDeckAtRealTimePaceLikeTheIdentityDeck` (tempo 1.5,
-        stretch advance within ±10% of identity, no starvation recorded).
+        `aCommittedNonIdentityTempoAdvancesThatDeckAtRealTimePaceLikeTheIdentityDeck` (real-time
+        output, non-unity input consumption and mid-stream 1.5 → 0.75 → 1.5 changes; review
+        verification recorded in Dev Agent Record).
   - [x] Run the full `OboeAudioEngineInstrumentedTest` on the Fold7 (10 tests OK).
   - [x] Run `:sharedCore:jvmTest`, `:platformAudio:desktopTest`, `:composeApp:desktopTest` under the
         provisioned JDK 17.
@@ -271,6 +296,40 @@ attack is no longer chopped.
         max step, first-beep shape).
   - [x] Confirm by ear: "clean at the start", then "clean all the way this time" after the buffer
         fix.
+
+### Review Findings
+
+Three parallel layers (Blind Hunter, Edge Case Hunter, Acceptance Auditor) over
+`636b4c6..b91e78d` (`platformAudio` only). Triage: 0 `decision-needed`, 18 `patch`, 6 `defer`,
+5 dismissed as noise.
+
+- [x] [Review][Patch] **Ledger never re-anchors on a mid-stream tempo change** — `earned` prices the whole accumulated `mStretchProducedFrames + produced` against the *current* tempo, so a change `T0→T1` after `P` produced frames retroactively re-prices history by `P×(T1−T0)`. Tempo up balloons the FIFO (latency drift, plus a `FIFOSampleBuffer::ensureCapacity` `new[]` on the RT thread); tempo down makes `owed ≤ 0` forever → permanent silence with `ringDry` false, so nothing is counted. `setDeckTempo` only stores tempo; the counters are zeroed solely in `resetDeckStretcher`. Fix: at the applied-tempo change re-anchor in frame space (`mStretchProducedFrames = llround((fed − lookahead) / Tempo)`), the twin of desktop's `consumed_new = consumed_old − elapsedOld*SR*prevTarget`, and reset the tracker in `resetDeckStretcher`; add a device regression test that a tempo change while engaged keeps the deck advancing. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:587-591, :393-400]
+- [x] [Review][Patch] **Tempo sanity is only `> 0`** — `+inf` (and any absurd finite value) passes the engage gate and reaches `ceil(produced * tempo)` → undefined int64 conversion, a negative `feedCap`, and `inf` into `SoundTouch::setTempo`. Gate on `std::isfinite(tempo)` with the committed tempo range. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:397]
+- [x] [Review][Patch] **`mStretchActive`/`mDeckTempo` are two atomics whose disagreement is unhandled** — the write order (tempo 0 first, then active) lets a reader observe `active=1` with `tempo=0`, so `stretchRead` returns 0 for a full 16 ms callback of unaccounted silence instead of falling back to an identity `tryRead`, and `stretchDeck` can call `setTempo(0)`, which `SoundTouch.cpp:168` divides by. Read the tempo once per read and fail safe to identity when it is `<= 0`. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:393-400, :515-519, :994]
+- [x] [Review][Patch] **Diagnostic counters are reset after `requestStart()`** — callbacks dispatched during start/prime increment the counters and are then wiped, and anything that overran before the budget store compares against `budget == 0` and is skipped, so the most expensive callbacks are exactly the ones excluded from the "0 over budget" figure. Reset the counters and store `mDiagCallbackBudgetNanos` before `requestStart()`. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:236-261]
+- [x] [Review][Patch] **`mDiagSpikes` is a plain `int64_t` array written on the audio thread** — a data race with tearable 64-bit stores on 32-bit ABIs (formally UB), read from the control thread through the unbounded `diagSpikeValue(slot, field)`; every neighbouring counter in the same function is atomic, which makes this look accidental. Use per-slot atomics (or a seqlock), bounds-check the accessor, and move the diagnostic members out of the public section. [platformAudio/src/androidMain/cpp/OboeEngine.h:112-125]
+- [x] [Review][Patch] **The spike ring is never cleared on restart** — only `mDiagSpikeCount` is zeroed, so a fresh run reports the previous run's spike rows as current and corrupts the control comparison. Clear `mDiagSpikes` and emit slots only while `slot < spikeCount`. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:246]
+- [x] [Review][Patch] **`mDiagSpikeCount` can wrap negative** — `count % kDiagSpikeSlots` then yields a negative slot index and the RT thread writes out of bounds. Compute the slot via `uint32_t` modulo. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:1249-1251]
+- [x] [Review][Patch] **`setBufferSizeInFrames` result is never acted on** — Oboe returns `ErrorUnimplemented` on the OpenSL ES backend (API 23–26, the AD-24 fallback), so those devices silently keep their default period while still running the 16 ms-tuned burst constants and the 4800-frame priming burst, i.e. the headroom is missing where RT margins are worst. Branch on the negotiated result, log the shortfall, and document the API-23–26 behaviour. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:223-234]
+- [x] [Review][Patch] **The rewritten tempo test cannot tell a working stretcher from a dead one** — asserting only that the stretched deck advances within 0.90–1.10× of the identity deck passes for a bypassed/unlinked SoundTouch (position advances ~1 frame per frame either way); the deleted assertion was the only evidence that a committed tempo changed anything. Assert the proving observable instead: at tempo 1.5 the deck must drain its decode ring ~1.5× faster (fed/produced ratio). [platformAudio/src/androidInstrumentedTest/kotlin/com/ocbpautomixer/audio/OboeAudioEngineInstrumentedTest.kt:199-243]
+- [x] [Review][Patch] **The tempo test's window is over-subscribed** — warm-up plus the 1.2 s measurement can exceed the ~1.9 s of output that 2.9 s of pushed audio sustains, so a slow device drains deck 2 mid-window and fails spuriously. Push more silence and assert the ring is still fed at the measure point. [platformAudio/src/androidInstrumentedTest/kotlin/com/ocbpautomixer/audio/OboeAudioEngineInstrumentedTest.kt:207-232]
+- [x] [Review][Patch] **The tempo test folds AAudio xRuns into the starvation assertion** — `underrunCount()` includes OS-descheduling xRuns, so environment jitter fails the same way the stretcher bug would. Assert on `stubUnderrunCount()` against a baseline (xRuns are a separate signal). [platformAudio/src/androidInstrumentedTest/kotlin/com/ocbpautomixer/audio/OboeAudioEngineInstrumentedTest.kt:239-242]
+- [x] [Review][Patch] **The mute-vs-repay decision is latched once per *reset*, not once per engagement** — `mStretchPrimeDecided` snapshots `mAudibleFramesConsumed == 0` on the first stretched read and is only re-armed by `resetDeckStretcher`, so a deck that sounded at unity after an un-primed first engagement is muted again on a later re-engagement; and `seekResetDeckPosition` zeroes `mAudibleFramesConsumed`, so a seek-to-zero is misread as "fresh" (10 ms dropout) while a mid-track seek emits an un-muted prime. Track "has ever sounded since load" separately from the seek-adjusted counter. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:555-559]
+- [x] [Review][Patch] **The header's central claim about the ledger is false** — `OboeEngine.h:332-336` asserts `produced`/`fed` "only ever grow, so the ledger is driftless and self-correcting … never letting the FIFO grow unbounded", which both the tempo-change case and the priming case contradict. It is the only specification of the mechanism, so it documents a design that is not implemented. Rewrite it to state the constant-tempo precondition and the re-anchor rule. [platformAudio/src/androidMain/cpp/OboeEngine.h:332-336]
+- [x] [Review][Patch] **Stated numbers and justifications no longer match the code** — the staging buffer is justified as "sized for one pass per callback up to tempo 2.0 (the instrumented tempo test drives 2.0)" but the test drives 1.5 and the widest committed tempo is 1.1112 (real peak ~5.7 k vs 8192); the mute is documented as "~10 ms" but at a 768-frame period it is `ceil(4800/1024) ≈ 5` callbacks, ~45–50 ms; and "once per engagement" is really once per reset. [platformAudio/src/androidMain/cpp/OboeEngine.h:339-345, :354-359, :363-364; OboeEngine.cpp:1018]
+- [x] [Review][Patch] **Evidence integrity in the story record** — the "Before" figures disagree across three places (spec table 8.599 ms / 352 / 217 xRuns, diff comment 9.68 ms / 379 / 511, Context 9.7 ms) and the over-budget claim is no longer like-for-like once `mDiagCallbackBudgetNanos` follows the buffer this same change raised from ~4 ms to ~16 ms; separately the Kotlin accessors are resolved by reflection under `runCatching { … }.getOrDefault(-1L)`, so a renamed or broken binding reports `"streamXRuns":-1` in a green run. Pick one measurement per configuration, label the budget change, and make a missing binding fail loudly. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:28, :223-234, :250-261, :563-565; platformAudio/src/diagnosticTest/kotlin/com/ocbpautomixer/audio/diagnostics/StretchControl.kt:15-29]
+- [x] [Review][Patch] **Diagnostic reads race stream teardown** — `nativeGetStreamXRunCount` (and the sibling getters) touch `mStream` while the control thread can run `nativeStop`, which closes and resets it → data race on the `shared_ptr`, potentially use-after-free inside a diagnostic call. Snapshot the stream under the lifecycle lock. [platformAudio/src/androidMain/cpp/OboeEngineJni.cpp:103-117]
+- [x] [Review][Patch] **Formatting regression in the hottest function** — the loop header and its body are collapsed onto one line, breaking the file's convention mid-review-region. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:961]
+- [x] [Review][Patch] **AC-5's cited evidence cannot show the mute worked** — the mute window is ~480 produced frames (~10 ms at prime-burst sizing) but the harness's first beep starts at frame 11123 (232 ms), so the clean attack is equally explained by the corrected pacing and prime alone; nothing in the diff isolates the mute, and no test covers re-engagement on a sounding deck or silence-during-mute. Add the isolating assertion or downgrade the AC-5 claim to what is actually evidenced. [_bmad-output/implementation-artifacts/5-15-android-stretch-feed-pacing-and-callback-budget.md:105-118; commonMain/.../TimingFixtures.kt (Manifest(170, 11123, 96, 3000))]
+
+- [x] [Review][Defer] **Feed cap is per `stretchRead` call, not per callback** — `kStretchFeedBurstFrames` is documented as a per-callback ceiling, but the jog path (`refillJogTape`, the drain tail) calls `stretchRead` ~3× per callback with `maxFrames = 256`, so the real per-callback ceiling is 2–3× and nothing bounds the refill count. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:580-586, :686, :854; OboeEngine.h:346-354] — deferred, pre-existing jog-path shape
+- [x] [Review][Defer] **Prime mute trims the deck's head on Android only, and advances audible position over unheard frames** — the mute keeps `tapeAdvance = produced` while emitting zeros, which the story justifies as a trim but which `AudioEnginePort` ("real silence is not simulated track progress") reads as position advancing through discarded audio; there is no desktop counterpart because desktop stretches off-thread into a post-stretch ring. Folds into the deferred producer-thread move (post-stretch ring on Android), which removes the mute entirely. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:1011-1023; OboeEngine.h:354-359] — deferred, needs the producer-thread rework
+- [x] [Review][Defer] **`resetDeckStretcher` writes six plain RT fields from the control thread on a live deck** — reached from `seekResetDeckPosition` on a sounding deck, so the pre-existing TOCTOU now yields a torn ledger (`fed = 0` with `produced = 5 000 000`) whose effect is an instantly silenced or ballooned deck. Needs a render-thread-owned reset-pending flag. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:494-510, :287, :330, :350] — deferred, pre-existing TOCTOU class
+- [x] [Review][Defer] **A jog inside the prime window can emit the un-primed tail** — both jog paths pass "never hidden here" and `stretchRead` never consults it for the mute decision, so the first-beep click this story fixes returns whenever a jog beats the prime. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:683-688, :851-856] — deferred, narrow race
+- [x] [Review][Defer] **The "decoder falling behind" early warning was removed** — `ringDryOut = ringShort && produced < maxFrames` is the honest audible-gap count (AC-6, intentional), but the raw short-read signal now surfaces nowhere, so a starved decoder is invisible until the lookahead is fully burned. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:616-621] — deferred, observability follow-up
+- [x] [Review][Defer] **`stub` naming and the triplicated xRun query** — `mStubUnderrunCount` is an engine-side starvation count, not a stub, and the name is now propagated into two public APIs and the harness JSON; the stream xRun query body is repeated three times. [platformAudio/src/androidMain/cpp/OboeEngine.cpp:873-896] — deferred, naming/cleanup
+
+**Dismissed as noise:** always-on diagnostic cost (0.254 ms mean callback, and it is the attribution evidence); the identity control being an identity soak rather than a stripped stretch path (that is the intended contrast — the wording is fixed by the evidence-integrity patch); the 64 KB/deck staging buffer being over-sized (~5.7 k peak need — cheap and permanent, sized once in the constructor); the cloned capture-and-write pipeline in the diagnostic test (test-only, deliberately self-contained); `NewLongArray` null-on-OOM (would fail the same call in every path and the accessor already reports `-1`).
 
 ## Dev Notes
 
@@ -286,9 +345,9 @@ attack is no longer chopped.
   Only when the callback also failed to fill its output is there real starvation. The old predicate
   flagged every short receive (~400 spurious flags per run), which is why the "zero underruns"
   control could not be trusted on its own.
-- **Why muting a fresh deck is not a cheat:** the muted span is produced audio that is *consumed*
-  but not emitted — `tapeAdvance` still advances — so the deck starts ~10 ms into the track's own
-  head. That is a trim, not a grid shift, and it is why beat-grid scheduling stays correct.
+- **Prime accounting limit:** the muted span is produced audio that is consumed but not emitted;
+  `tapeAdvance` still advances. The discarded-head duration is variable and was not isolated by the
+  delayed-beep fixture. This is the documented 5.15-W2 parity deferral, not evidence of full parity.
 - **Red→green:** the device is the only place this reproduces (a 4 ms AAudio deadline and TDStretch's
   real bulk-pass timing); there is no meaningful desktop unit test for the crackle. The instrumented
   tempo test is the deterministic regression guard for the pacing half, and it was rewritten
@@ -330,10 +389,14 @@ attack is no longer chopped.
 
 ### Agent Model Used
 
-big-pickle (opencode)
+Original implementation: big-pickle (opencode).
+Review-patch continuation: GPT-6 Astra (`github-copilot/gpt-6-astra`).
 
 ### Debug Log References
 
+- Android's independent zero-underrun control measured near-native 170 BPM output despite requested
+  176 BPM lock. That baseline is preserved in the diagnostic report; it is distinct from the
+  pre-buffer crackle run with 217 sink xRuns.
 - Pre-fix control (4 ms budget): `callbackOverBudget 352`, `streamXRuns 217`, `callbackMaxMs 8.599`,
   spike slots every 32 callbacks at 6.55–6.71 ms with `fed=99/100, produced=96`.
 - Post-pacing / pre-buffer: crackle reproduced by ear with `stubUnderruns 0`, confirming a sink-only
@@ -348,8 +411,8 @@ big-pickle (opencode)
 
 ### Completion Notes List
 
-- All three defects fixed and device-verified; the story is at `review` pending code review, not
-  `done`.
+- All 18 review patches resolved and verified; story and sprint entry are `done`. Six agreed
+  deferrals remain recorded under 5.15-W1–W6; five findings were dismissed during triage.
 - The functional fix (AC-1/AC-2/AC-3) is a *pacing* fix, not a DSP change: SoundTouch's applied
   tempo was always correct — the pacing/silence-fill was wrong.
 - The crackle fix (AC-4) is an architectural accommodation, not a cure: the 6.5–8.6 ms bulk pass is
@@ -360,6 +423,48 @@ big-pickle (opencode)
 - Diagnostics (AC-6) are retained in production code by design — they are allocation-free relaxed
   atomics on the RT thread and were the only way to attribute the crackle to the sink.
 
+### Review Patch Resolution (2026-10-27)
+
+- **P1–P3:** frame-space re-anchor on each applied tempo change; finite/range guard; one captured
+  tempo throughout each read; identity read when the separate engage gate observes a revoked
+  payload. The audible-position counter is never re-priced.
+  The first implementation of the review's nominal-reserve formula failed on the Fold7: only
+  **2160 frames advanced in 700 ms** after 1.5 → 0.75. The corrected re-anchor prices actual pending
+  input plus queued output at the new tempo, and the reserve covers SoundTouch's reported input
+  requirement. This closes the observed stall while preserving the bounded per-read feed policy.
+- **P4–P8, P16:** counters/budget published before stream start; private atomic spike storage,
+  unsigned wrap-safe indexing, cleared rows on restart and only populated rows returned; buffer
+  failures/shortfalls logged against the preferred period; stream-backed JNI diagnostic reads
+  share the existing lifecycle lock.
+- **P9–P11:** regression observes actual input feeding and output progress, exercises
+  1.5 → 0.75 → 1.5 mid-stream, keeps both rings supplied throughout the windows and asserts only
+  engine-side starvation (sink xRuns remain a separate diagnostic).
+- **P12:** an atomic ever-sounded flag survives seeks and is cleared only at new-track/stop
+  boundaries; actual output at unity also revokes an earlier mute decision.
+- **P13–P15, P17–P18:** corrected ledger/staging/prime comments, restored callback formatting,
+  unified before figures and labelled the changed budget, and narrowed AC-5 to supported evidence.
+  Reflection treats missing diagnostics as optional only for the known desktop engine; missing
+  Android methods, invocation/JNI failures, wrong types and malformed arrays now fail the run.
+  The review's fixed prime-duration estimate was not retained: it equated sink buffering with
+  callback size, so the corrected contract states a variable, unmeasured discarded head.
+- **Verification complete:** `:sharedCore:jvmTest` **685/685**, `:platformAudio:desktopTest`
+  **130/130**, `:composeApp:desktopTest` **97/97** (all executed with `--rerun-tasks --no-build-cache`
+  under provisioned JDK 17). After correcting the discovered reserve/FIFO stall,
+  `:platformAudio:connectedDebugAndroidTest` **10/10** on Fold7 `RFCY71NTX8Y`; arm64-v8a and x86_64
+  native builds both passed. The initial failing tempo regression is retained as red-phase evidence,
+  not hidden by a retry or relaxed threshold.
+- **Fresh positive control:** `AutoMixTimingDiagnosticTest#nativeStretchPositiveControl` **1/1**;
+  26 master-clock seconds, run `story-5-15-review-20261027-a1`. Independent PCM validation reports
+  **175.953079 BPM**, 76 markers per channel, stereo maximum difference **0**, 16-bar drift
+  **−0.181818 ms** (estimator uncertainty ±2 ms), no clipping/capture overflow. Startup-inclusive
+  telemetry: **13,111 callbacks**, **16.0 ms** budget, **0 over budget**, max **13.952135 ms**, mean
+  **0.303562 ms**, **0 engine underruns**, **0 stream xRuns**, empty spike rows/count 0.
+- Evidence: `_bmad-output/test-artifacts/story-5-15-review-2026-10-27/README.md` and the five
+  `stretch-control/*.json` files. Full local build logs: `%LOCALAPPDATA%/Temp/opencode/`
+  `story-5-15-review-verification.log` (initial red), `story-5-15-review-native-reanchor.log` (green),
+  `story-5-15-review-control.txt` (positive control). Original owner listening verdict remains the
+  human evidence; the review continuation adds automated evidence, with AC-5's stated limitation.
+
 ### File List
 
 - `platformAudio/src/androidMain/cpp/OboeEngine.cpp` (modified)
@@ -369,6 +474,15 @@ big-pickle (opencode)
 - `platformAudio/src/androidInstrumentedTest/kotlin/com/ocbpautomixer/audio/OboeAudioEngineInstrumentedTest.kt` (modified)
 - `platformAudio/src/androidInstrumentedTest/kotlin/com/ocbpautomixer/audio/AutoMixTimingDiagnosticTest.kt` (modified)
 - `platformAudio/src/diagnosticTest/kotlin/com/ocbpautomixer/audio/diagnostics/StretchControl.kt` (modified)
+- `_bmad-output/implementation-artifacts/deferred-work.md` (review deferrals)
+- `_bmad-output/implementation-artifacts/sprint-status.yaml` (status sync)
+- `_bmad-output/test-artifacts/story-5-15-review-2026-10-27/README.md` (added)
+- `_bmad-output/test-artifacts/story-5-15-review-2026-10-27/stretch-control/identity.json` (added)
+- `_bmad-output/test-artifacts/story-5-15-review-2026-10-27/stretch-control/control.json` (added)
+- `_bmad-output/test-artifacts/story-5-15-review-2026-10-27/stretch-control/capture.json` (added)
+- `_bmad-output/test-artifacts/story-5-15-review-2026-10-27/stretch-control/spikes.json` (added)
+- `_bmad-output/test-artifacts/story-5-15-review-2026-10-27/stretch-control/validation.json` (added)
+- `_bmad-output/routines/logs/story-5-15-review-2026-10-27.md` (added)
 
 ## Change Log
 
@@ -381,3 +495,9 @@ big-pickle (opencode)
   diagnostics and rewrote the instrumented tempo test to assert real-time pacing. Fold7
   instrumented suite OK (10 tests); desktop suites green; PCM verified at 175.953 BPM with a clean
   onset. Story moved to `review`.
+- 2026-10-27: Applied all 18 approved code-review patches on top of `b91e78d`. The new tempo-down
+  regression exposed an additional FIFO/reserve mismatch; corrected it with actual-buffer
+  frame-space re-anchoring and SoundTouch's input-requirement floor. Hardened tempo publication,
+  prime history and diagnostics; corrected evidence claims. Desktop/core/UI 912/912, Fold7 native
+  10/10 and positive control 1/1 passed; fresh output 175.953079 BPM with zero xRuns/over-budget
+  callbacks. Six deferrals retained. Story and sprint tracking moved `review` → `done`.

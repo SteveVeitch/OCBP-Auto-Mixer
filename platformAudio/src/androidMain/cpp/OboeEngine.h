@@ -112,14 +112,23 @@ public:
     // Bounded, allocation-free ring of the LAST few over-budget callbacks, so a spike's shape is
     // visible without logging from the real-time thread: {callbackIndex, durationNanos, fedFrames,
     // producedFrames} per slot.
+    //
+    // Per-field atomics avoid a data race with diagnostic readers. A live snapshot can still span
+    // callbacks; exact multi-field observations require a quiescent stream.
     static constexpr int32_t kDiagSpikeSlots = 16;
-    std::array<std::array<int64_t, 4>, kDiagSpikeSlots> mDiagSpikes{};
-    std::atomic<int32_t> mDiagSpikeCount{0};
-    int32_t diagSpikeCount() const { return mDiagSpikeCount.load(std::memory_order_relaxed); }
-    int64_t diagSpikeValue(int32_t slot, int32_t field) const { return mDiagSpikes[slot][field]; }
-    std::atomic<int64_t> mDiagFedCallbacks{0};
-    std::atomic<int64_t> mDiagOverBudgetFed{0};
-    std::atomic<int64_t> mDiagOverBudgetNoFeed{0};
+    uint32_t diagSpikeCount() const { return mDiagSpikeCount.load(std::memory_order_acquire); }
+    int64_t diagSpikeValue(int32_t slot, int32_t field) const {
+        if (slot < 0 || slot >= kDiagSpikeSlots || field < 0 || field >= 4) return -1;
+        return mDiagSpikes[static_cast<size_t>(slot)][static_cast<size_t>(field)].load(
+                std::memory_order_relaxed);
+    }
+    /**
+     * Story 5.15 diagnostics: {fedFrames, producedFrames, lookaheadFrames}. After priming,
+     * (fed - lookahead) / produced approximates the input/output tempo ratio. `produced` is a
+     * ledger coordinate re-anchored on tempo changes, not a lifetime output count. Live reads are
+     * per-field snapshots; tests allow a callback's skew and measure actual position deltas too.
+     */
+    void stretchLedger(int32_t deckIndex, int64_t out[3]) const;
     int64_t diagFedCallbacks() const { return mDiagFedCallbacks.load(std::memory_order_relaxed); }
     int64_t diagOverBudgetFed() const { return mDiagOverBudgetFed.load(std::memory_order_relaxed); }
     int64_t diagOverBudgetNoFeed() const { return mDiagOverBudgetNoFeed.load(std::memory_order_relaxed); }
@@ -270,6 +279,18 @@ private:
     std::atomic<int64_t> mDiagCallbackMaxNanos{0};
     std::atomic<int64_t> mDiagCallbackTotalNanos{0};
     std::atomic<int64_t> mDiagCallbackBudgetNanos{0};
+    std::atomic<uint32_t> mDiagSpikeCount{0};
+    std::array<std::array<std::atomic<int64_t>, 4>, kDiagSpikeSlots> mDiagSpikes{};
+    std::atomic<int64_t> mDiagFedCallbacks{0};
+    std::atomic<int64_t> mDiagOverBudgetFed{0};
+    std::atomic<int64_t> mDiagOverBudgetNoFeed{0};
+    // Control-thread only, before requestStart(): no writer can retain a previous run's rows.
+    void clearDiagSpikes() {
+        mDiagSpikeCount.store(0, std::memory_order_relaxed);
+        for (auto &slot : mDiagSpikes) {
+            for (auto &field : slot) field.store(0, std::memory_order_relaxed);
+        }
+    }
     double mPhase = 0.0;
     // Written once on the control thread before the stream starts, then read
     // every callback on the real-time thread - atomic for consistency with
@@ -306,6 +327,11 @@ private:
     // the payload. The accepted one-callback TOCTOU shape documented for mScheduleTargets applies
     // identically here (a torn read self-corrects on the next callback/publish).
     static constexpr float kIdentityTempoEpsilon = 1e-3f;
+    // Defensive native range (Story 5.15). sharedCore normally supplies 0.9091..1.1112;
+    // native regression tests also exercise 0.75 and 1.5. Reject non-finite values and clamp
+    // positive finite values here before ledger arithmetic or SoundTouch's tempo division.
+    static constexpr float kMinCommittedTempo = 0.25f;
+    static constexpr float kMaxCommittedTempo = 4.0f;
     // One processor per deck, constructed at engine init (48 kHz stereo - matches the stream
     // contract; AD-16's ~100 ms processing latency is internal FIFO, never musical-timing math).
     std::array<soundtouch::SoundTouch, kMaxDecks> mSoundTouch{};
@@ -329,42 +355,62 @@ private:
     // from a per-deck staging buffer, sized once in the constructor, indexed by a ledger that is
     // the frame-space twin of DesktopAudioEngine's `inputOwedFrames - stretchProducerConsumedInput`
     // pacing (no wall clock involved - AD-20):
-    //     owed = ceil(producedFrames * T) + kStretchLookaheadFrames - fedFrames
-    // `produced` and `fed` only ever grow, so the ledger is driftless and self-correcting: it
-    // repays exactly one ~100 ms FIFO lookahead (AD-16's processing latency; desktop parity with
-    // STRETCH_LOOKAHEAD_FRAMES) on engagement, then feeds at exactly the output rate - never
-    // draining the decode-ahead faster than real time, never letting the FIFO grow unbounded.
-    // RENDER-THREAD-ONLY (same ownership as the jog staging below); resetDeckStretcher clears it.
-    static constexpr int64_t kStretchLookaheadFrames = 4800; // ~100 ms at 48 kHz - desktop parity
-    // Sized for one pass per callback up to tempo 2.0 (the widest committed tempo this engine has
-    // ever been driven at: sharedCore's Command.TEMPO_MAX is 1.1112, the instrumented tempo test
-    // drives 2.0). Beyond that stretchRead simply takes more than one pass. Sized this way so a
-    // pass can always satisfy a full callback's owed input - a pass that could not would leave a
-    // permanent per-callback input deficit that slowly drains the processor's FIFO into periodic
-    // starvation (the exact failure mode this story fixes, at a reduced amplitude).
+    //     lookahead = max(kStretchLookaheadFrames, SoundTouch initial input requirement)
+    //     owed = ceil(producedFrames * T) + lookahead - fedFrames
+    //
+    // PRECONDITION (review patch): that identity only holds for ONE constant T, because `produced`
+    // is cumulative since the last reset. Held across a tempo change it re-prices history by
+    // `produced * (T1 - T0)`: upward that is a phantom debt repaid into the FIFO (latency drift, and
+    // `FIFOSampleBuffer::ensureCapacity` allocating on the real-time thread - AD-14), downward it
+    // makes `owed` permanently negative, i.e. a silent deck with no underrun counted. `stretchRead`
+    // therefore RE-ANCHORS `produced` against the processor's actual pending frames at each change:
+    //     buffered := unprocessedInput + readyOutput * T_new
+    //     produced := round((fed - buffered) / T_new)
+    // This prices ONLY the queued output at the new tempo, never the played history. Substituting
+    // the nominal lookahead for `buffered` is insufficient: queued output was made at T_old and
+    // TDStretch's input batch requirement changes with tempo. The lookahead is at least 4800 frames
+    // and at least SoundTouch's reported initial input requirement; the same feed cap repays any
+    // shortfall. Between changes the feed follows T times the output rate. The ledger coordinate
+    // may be negative if repriced queued output exceeds lifetime input; audible position never is
+    // re-anchored. This is the frame-space counterpart to desktop's pacing epoch (Story 5.14).
+    // Render-thread accounting; resetDeckStretcher clears it (live-reset race: deferred 5.15-W3).
+    static constexpr int64_t kStretchLookaheadFrames = 4800; // ~100 ms floor; desktop nominal value
+    // At sharedCore's max tempo (~1.1112), a 4096-frame read plus the fresh-prime slice needs
+    // ceil(4096 * 1.1112) + 1024 = 5576 frames. The test's 1.5 tempo needs at most 7168 for the
+    // same case. Both fit here; larger native ratios or an audible re-engagement use multiple
+    // staging passes within the same per-read feed cap.
     static constexpr int32_t kStretchStagingFrames = 4096 * 2;
-    // How much input a SINGLE callback may take beyond its steady-state need (ceil(maxFrames *
-    // tempo)). This is the RT-cost guard, not a musical constant: AAudio runs this engine at
-    // 96-frame bursts (192-frame buffer, 4 ms deadline on the Fold7) and TDStretch costs ~1.3 us per
-    // input frame, so a callback that repaid the whole ~100 ms lookahead at once took 9.7 ms and
-    // missed its deadline (measured) - a burst of silence in the output, heard as crackle. Capping
-    // the extra slice keeps a feeding callback near ~0.9 ms worst case and repays a fresh
-    // engagement's lookahead over a handful of callbacks instead (a short one-off prime, AD-16's
-    // documented ~100 ms processing latency), never as a single spike.
+    // How much input a SINGLE stretchRead call may take beyond its steady-state need
+    // (ceil(maxFrames * tempo)). This is the RT-cost guard, not a musical constant: the stream used
+    // to run this engine at 96-frame bursts (192-frame buffer, a 4 ms deadline on the Fold7) and
+    // the pre-buffer control measured max 8.599 ms, 352/13,102 callbacks over that 4 ms budget,
+    // and 217 xRuns. This cap spreads lookahead repayment; it does not bound SoundTouch's
+    // periodic bulk-pass cost, which still needs the larger output buffer. The cap is per CALL;
+    // the jog path calls stretchRead more than once per callback, so its effective per-callback
+    // ceiling is higher (deferred, 5.15-W1).
     static constexpr int64_t kStretchFeedBurstFrames = 512;
-    // Story 5.15 (first-beep fix): how much extra input a callback may take while a MUTED fresh
-    // load primes its lookahead. Larger than the steady burst (the deck is silent, so the extra
-    // ~1.4 ms of TDStretch work costs nobody anything and shortens the muted span to ~10 ms) but
-    // still bounded well inside a low-latency callback period.
+    // Extra input per read while a fresh load primes silently. Prime duration and discarded head
+    // depend on callback size, tempo and FIFO output; the 768-frame SINK buffer is not the callback
+    // size. Neither the old ~10 ms claim nor a fixed ~45-50 ms estimate is measured evidence.
     static constexpr int64_t kStretchPrimeBurstFrames = 1024;
     std::array<std::vector<float>, kMaxDecks> mStretchInput; // sized once, in the constructor
+    // Plain render-side accounting (control-side reset caveat above); read-side atomic mirrors below.
     std::array<int64_t, kMaxDecks> mStretchFedFrames{};
     std::array<int64_t, kMaxDecks> mStretchProducedFrames{};
-    // Story 5.15 (first-beep fix), RT-thread-only: whether this stretch engagement may hide its
-    // prime behind silence (decided once per engagement) and whether the prime has completed.
+    // The tempo `mStretchProducedFrames` is currently priced in. 0 = no ledger yet (fresh reset).
+    // A mismatch with the committed tempo triggers the frame-space re-anchor described above.
+    std::array<float, kMaxDecks> mStretchLedgerTempo{};
+    // Read-side mirror of the ledger for stretchLedger()/JNI (diagnostics + tests only).
+    std::array<std::atomic<int64_t>, kMaxDecks> mDiagStretchFedFrames{};
+    std::array<std::atomic<int64_t>, kMaxDecks> mDiagStretchProducedFrames{};
+    std::array<std::atomic<int64_t>, kMaxDecks> mDiagStretchLookaheadFrames{};
+    // Prime state is reset with the stretcher. The initial mute decision is revoked as soon as
+    // the deck outputs audio (including at unity). The separate ever-sounded flag survives seeks;
+    // only clearDecodedTrackSource/stop clear it. Atomic because those boundaries are control-side.
     std::array<int8_t, kMaxDecks> mStretchPrimeDecided{};
     std::array<int8_t, kMaxDecks> mStretchMuteUntilPrimed{};
     std::array<int8_t, kMaxDecks> mStretchPrimed{};
+    std::array<std::atomic<bool>, kMaxDecks> mStretchEverSounded{};
     // Envelope fixed storage + gate.
     std::array<std::atomic<int32_t>, kMaxDecks> mEnvelopeActive{};
     std::array<std::atomic<int64_t>, kMaxDecks> mEnvStartFrame{};
@@ -468,7 +514,8 @@ private:
     /** Story 3.4: routes one chunk through the deck's processor; returns OUTPUT frames written
      *  to [output] (<= maxFrames). [input] and [output] must NOT alias: the engaged path feeds
      *  more than one callback's worth of input (Story 5.15). A short receive is FIFO latency, not
-     *  starvation - only the caller's raw ring read can prove starvation (see stretchRead). */
+     *  starvation - only the caller's raw ring read can prove starvation (see stretchRead).
+     *  stretchRead applies its single validated tempo before any feed/drain pass. */
     int32_t stretchDeck(int32_t deckIndex, const float *input, int32_t framesIn, float *output, int32_t maxFrames);
     /** Story 5.15: one callback's (or one jog-tape block's) worth of stretched audio, fed from the
      *  deck's decode-ahead ring at the ledger rate above. [rawFramesOut] is how many INPUT frames
