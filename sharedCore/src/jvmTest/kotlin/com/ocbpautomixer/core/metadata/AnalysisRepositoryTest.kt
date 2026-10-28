@@ -432,4 +432,63 @@ class AnalysisRepositoryTest {
         )
         assertNull(repository.loadAnalysis(trackId)?.structureFingerprint, "a blank fingerprint must not be persisted")
     }
+
+    private fun promotable() = AnalysisResult(
+        analysisVersion = AnalysisResult.CURRENT_VERSION, bpm = 128f, musicalKey = "8A",
+        beatGrid = BeatGrid(0L, 22_500L), rawBpm = 128f, waveformOverview = listOf(0.25f, 0.75f),
+        decodedTotalFrames = 9_600_000L, beatGridDoc = listOf(1, 2, 3),
+    )
+
+    @Test
+    fun `Story 7_3 - promotion replaces grid docs and fingerprint atomically and leaves MVP fields untouched`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://p")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, promotable())
+        val expected = repository.loadAnalysis(trackId)!!
+
+        val promoted = repository.promoteMeasuredStructureIfUnchanged(
+            trackId, expected, BeatGrid(7_200L, 22_500L),
+            gridDoc = listOf(9), phrase = listOf(8), outro = listOf(7), fingerprint = "structure/x",
+        )
+
+        assertEquals(true, promoted)
+        assertEquals(
+            expected.copy(beatGrid = BeatGrid(7_200L, 22_500L), beatGridDoc = listOf(9), phraseMapDoc = listOf(8),
+                outroAnatomyDoc = listOf(7), structureFingerprint = "structure/x"),
+            repository.loadAnalysis(trackId),
+        )
+    }
+
+    @Test
+    fun `Story 7_3 - a stale expected row discards promotion and writes nothing`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://q")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, promotable())
+        val expected = repository.loadAnalysis(trackId)!!
+        val newer = promotable().copy(bpm = 140f, rawBpm = 140f, beatGrid = BeatGrid(100L, 20_571L))
+        repository.saveAnalysis(trackId, newer)
+        val before = repository.loadAnalysis(trackId)
+
+        val promoted = repository.promoteMeasuredStructureIfUnchanged(
+            trackId, expected, BeatGrid(7_200L, 22_500L), listOf(9), listOf(8), listOf(7), "structure/x",
+        )
+
+        assertEquals(false, promoted)
+        assertEquals(before, repository.loadAnalysis(trackId))
+    }
+
+    @Test
+    fun `Story 7_3 - promotion refuses a stale-version or waveform-less expected row`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://r")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, promotable().copy(waveformOverview = null))
+        val expected = repository.loadAnalysis(trackId)!!
+
+        assertEquals(false, repository.promoteMeasuredStructureIfUnchanged(
+            trackId, expected, BeatGrid(7_200L, 22_500L), listOf(9), listOf(8), null, "structure/x"))
+        assertEquals(expected, repository.loadAnalysis(trackId))
+    }
 }

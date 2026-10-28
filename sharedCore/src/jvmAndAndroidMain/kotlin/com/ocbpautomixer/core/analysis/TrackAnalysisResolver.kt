@@ -107,6 +107,35 @@ class TrackAnalysisResolver(
         data object Failed : Resolution
     }
 
+    /** Story 7.3: activation is owned by the controller. [publishIfInactive] must run [publish] only
+     * while [trackId] is inactive, atomically with respect to that track becoming active, and
+     * return null (discard) when it is active. */
+    interface PromotionGuard {
+        fun isInactive(trackId: Long): Boolean
+        fun publishIfInactive(trackId: Long, publish: () -> Boolean): Boolean?
+
+        companion object {
+            /** No activation owner (tests, offline tools): every track is inactive. */
+            val ALWAYS_INACTIVE = object : PromotionGuard {
+                override fun isInactive(trackId: Long) = true
+                override fun publishIfInactive(trackId: Long, publish: () -> Boolean) = publish()
+            }
+        }
+    }
+
+    /** Story 7.3 outcome. [Promoted] and [LowConfidence] are completed (never re-queued); the rest
+     * may be retried a bounded number of times by the warm-up queue. */
+    sealed interface PromotionOutcome {
+        data object Promoted : PromotionOutcome
+        data object LowConfidence : PromotionOutcome
+        data object NotEligible : PromotionOutcome
+        /** The track became active, or the row changed under the capture; nothing was written. */
+        data object Discarded : PromotionOutcome
+        /** No capture available, undecodable source, or an EMPTY capture. */
+        data object Unavailable : PromotionOutcome
+        data object Failed : PromotionOutcome
+    }
+
     /**
      * Story 3.10 F2: a grid regenerated for a range-correction that CHANGED the BPM, preserving the
      * measured phase. [BeatGrid.startFrame] marks the same musical point in its own frame space;
@@ -537,6 +566,70 @@ class TrackAnalysisResolver(
         )
         published || markerRepaired
     }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it else false }
+
+    /** Story 7.3: a row still serving a fallback grid that has not completed a promotion attempt.
+     * MEASURED, or LOW_CONFIDENCE with a stamped capture fingerprint, is a completed outcome. */
+    fun isPromotionEligible(result: AnalysisResult): Boolean {
+        if (result.analysisVersion != AnalysisResult.CURRENT_VERSION || result.waveformOverview == null || result.bpm == null) return false
+        val doc = BeatGridDoc.decode(result.beatGridDoc) ?: return true
+        return when (doc.source) {
+            BeatGridDoc.GridSource.MEASURED -> false
+            BeatGridDoc.GridSource.BPM_FALLBACK -> true
+            BeatGridDoc.GridSource.LOW_CONFIDENCE -> result.structureFingerprint != StructureSignals.FINGERPRINT
+        }
+    }
+
+    /** Story 7.3 (AD-27 amendment): promote an inactive track's committed grid to a confident
+     * measured grid, with phrase map and outro derived from the same capture, in one guarded
+     * write. Never runs BPM/key detection and never touches tags. A weak capture records a
+     * LOW_CONFIDENCE marker and keeps the committed grid. */
+    suspend fun promoteIfEligible(
+        trackId: Long,
+        source: AudioSource,
+        guard: PromotionGuard = PromotionGuard.ALWAYS_INACTIVE,
+    ): PromotionOutcome = runCatching {
+        val cached = analysisRepository.loadAnalysis(trackId) ?: return PromotionOutcome.NotEligible
+        if (!isPromotionEligible(cached)) return PromotionOutcome.NotEligible
+        if (!guard.isInactive(trackId)) return PromotionOutcome.Discarded
+        val signals = captureOptionalStructure(source) ?: return PromotionOutcome.Unavailable
+        if (signals == StructureSignals.EMPTY) return PromotionOutcome.Unavailable
+        val gridDoc = BeatGridDerivation.derive(signals, cached.bpm)
+        val phrase = PhraseDerivation.derive(signals, gridDoc) ?: PhraseMapDoc(emptyList(), 0f)
+        val outro = OutroDerivation.derive(signals, gridDoc,
+            phrase.takeIf { it.confidence >= OutroDerivation.MIN_CONFIDENCE }?.boundaries?.map { it.startFrame }.orEmpty())
+            ?: OutroAnatomyDoc(OutroAnatomyDoc.OutroClassification.UNEVEN, 0L, 0f)
+        val measured = gridDoc.source == BeatGridDoc.GridSource.MEASURED && gridDoc.intervalFrames > 0L
+        val published = guard.publishIfInactive(trackId) {
+            if (measured) {
+                analysisRepository.promoteMeasuredStructureIfUnchanged(
+                    trackId, cached, BeatGrid(gridDoc.startFrame, gridDoc.intervalFrames),
+                    gridDoc = BeatGridDoc.encode(gridDoc),
+                    phrase = PhraseMapDoc.encode(phrase),
+                    outro = OutroAnatomyDoc.encode(outro),
+                    fingerprint = StructureSignals.FINGERPRINT,
+                )
+            } else {
+                // AC-4: the committed grid stays; no boundaries derived from a sub-threshold grid are
+                // persisted. A still-valid existing map/outro on the committed grid is kept.
+                val weak = BeatGridDoc(gridDoc.startFrame, gridDoc.intervalFrames, gridDoc.confidence,
+                    BeatGridDoc.GridSource.LOW_CONFIDENCE)
+                val keptPhrase = cached.phraseMapDoc?.takeIf { PhraseMapDoc.decode(it, cached.beatGrid) != null }
+                val keptOutro = cached.outroAnatomyDoc?.takeIf { OutroAnatomyDoc.decode(it) != null }
+                analysisRepository.updateOptionalStructureIfUnchanged(
+                    trackId, cached,
+                    grid = BeatGridDoc.encode(weak),
+                    phrase = keptPhrase ?: PhraseMapDoc.encode(PhraseMapDoc(emptyList(), 0f)),
+                    outro = keptOutro ?: OutroAnatomyDoc.encode(outro),
+                    fingerprint = StructureSignals.FINGERPRINT,
+                )
+            }
+        }
+        when {
+            published != true -> PromotionOutcome.Discarded
+            measured -> PromotionOutcome.Promoted
+            else -> PromotionOutcome.LowConfidence
+        }
+    }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it else PromotionOutcome.Failed }
 
     /** Yield the serial analysis worker between optional chunks; required analysis can run
      * without a second concurrent decoder/DSP lane. Cancellation closes the paused capture. */

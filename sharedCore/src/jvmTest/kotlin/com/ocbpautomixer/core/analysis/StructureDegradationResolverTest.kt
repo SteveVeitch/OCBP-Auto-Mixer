@@ -174,6 +174,109 @@ class StructureDegradationResolverTest {
         }
     }
 
+    private val offGridBase = AnalysisResult(
+        AnalysisResult.CURRENT_VERSION, 120f, "8A", BeatGrid(0L, 24_000L),
+        rawBpm = 120f, decodedTotalFrames = 1_968_000L, waveformOverview = listOf(0.2f, 0.8f),
+        beatGridDoc = BeatGridDoc.encode(BeatGridDoc(0L, 24_000L, 0f, BeatGridDoc.GridSource.BPM_FALLBACK)),
+    )
+
+    /** Off-Grid Intro: two seconds of non-beat audio, then a steady 120 BPM grid from frame 48 000. */
+    private val offGridSignals = StructureSignals(48_000, 100,
+        List(4100) { if (it % 50 == 0) { if (it < 2400) 1f else 0.1f } else 0f },
+        (0 until 80).map { 48_000L + it * 24_000L }, listOf(48_000L))
+
+    @Test
+    fun `Story 7_3 - an inactive fallback track promotes grid phrase and outro from one capture`() = runBlocking {
+        for (doc in listOf<List<Byte>?>(offGridBase.beatGridDoc, null, listOf(1, 2))) {
+            Fixture(offGridBase.copy(beatGridDoc = doc)).use { fx ->
+                fx.captureSignals = offGridSignals
+                assertEquals(TrackAnalysisResolver.PromotionOutcome.Promoted, fx.resolver.promoteIfEligible(fx.id, source))
+                val saved = assertNotNull(fx.repository.loadAnalysis(fx.id))
+                assertEquals(BeatGrid(48_000L, 24_000L), saved.beatGrid, "bar 1 is the true Downbeat, not file zero")
+                val grid = assertNotNull(BeatGridDoc.decode(saved.beatGridDoc))
+                assertEquals(BeatGridDoc.GridSource.MEASURED, grid.source)
+                assertEquals(48_000L, grid.startFrame)
+                val phrase = assertNotNull(PhraseMapDoc.decode(saved.phraseMapDoc, saved.beatGrid), "phrase map on the promoted grid")
+                assertTrue(phrase.boundaries.isNotEmpty())
+                assertTrue(phrase.boundaries.all { (it.startFrame - 48_000L) % (4 * 24_000L) == 0L }, "boundaries on bar lines")
+                assertNotNull(OutroAnatomyDoc.decode(saved.outroAnatomyDoc))
+                assertEquals(StructureSignals.FINGERPRINT, saved.structureFingerprint)
+                assertEquals(offGridBase.copy(beatGrid = saved.beatGrid, beatGridDoc = saved.beatGridDoc,
+                    phraseMapDoc = saved.phraseMapDoc, outroAnatomyDoc = saved.outroAnatomyDoc,
+                    structureFingerprint = saved.structureFingerprint), saved, "MVP fields untouched")
+                assertFalse(fx.resolver.isPromotionEligible(saved))
+                assertEquals(TrackAnalysisResolver.PromotionOutcome.NotEligible, fx.resolver.promoteIfEligible(fx.id, source))
+                assertEquals(1, fx.decoderOpens.get())
+                fx.assertNoRequiredWork()
+            }
+        }
+    }
+
+    @Test
+    fun `Story 7_3 - a weak capture keeps the committed grid and records a completed low-confidence marker`() = runBlocking {
+        Fixture(offGridBase).use { fx ->
+            fx.captureSignals = StructureSignals(48_000, 100, List(4100) { 0.1f }, listOf(48_000L, 61_000L, 99_000L), emptyList())
+            assertEquals(TrackAnalysisResolver.PromotionOutcome.LowConfidence, fx.resolver.promoteIfEligible(fx.id, source))
+            val saved = assertNotNull(fx.repository.loadAnalysis(fx.id))
+            assertEquals(offGridBase.beatGrid, saved.beatGrid)
+            assertEquals(BeatGridDoc.GridSource.LOW_CONFIDENCE, BeatGridDoc.decode(saved.beatGridDoc)?.source)
+            assertTrue(assertNotNull(PhraseMapDoc.decode(saved.phraseMapDoc)).boundaries.isEmpty(), "no boundaries from an untrusted grid")
+            assertFalse(fx.resolver.isPromotionEligible(saved), "low confidence is a completed outcome")
+            assertIs<TrackAnalysisResolver.Resolution.Instant>(fx.resolver.resolve(fx.id, source))
+            fx.assertNoRequiredWork()
+        }
+    }
+
+    @Test
+    fun `Story 7_3 - measured rows and empty or unavailable captures are never promoted`() = runBlocking {
+        val measured = offGridBase.copy(beatGridDoc = BeatGridDoc.encode(BeatGridDoc(0L, 24_000L, 0.9f, BeatGridDoc.GridSource.MEASURED)))
+        Fixture(measured).use { fx ->
+            fx.captureSignals = offGridSignals
+            assertEquals(TrackAnalysisResolver.PromotionOutcome.NotEligible, fx.resolver.promoteIfEligible(fx.id, source))
+            assertEquals(0, fx.decoderOpens.get())
+        }
+        for (signals in listOf<StructureSignals?>(null, StructureSignals.EMPTY)) {
+            Fixture(offGridBase).use { fx ->
+                fx.captureSignals = signals
+                assertEquals(TrackAnalysisResolver.PromotionOutcome.Unavailable, fx.resolver.promoteIfEligible(fx.id, source))
+                assertEquals(offGridBase, fx.repository.loadAnalysis(fx.id))
+                assertTrue(fx.resolver.isPromotionEligible(offGridBase), "unavailable is retryable, not completed")
+                fx.assertNoRequiredWork()
+            }
+        }
+    }
+
+    @Test
+    fun `Story 7_3 - an active track is never captured and activation mid-capture discards the result`() = runBlocking {
+        Fixture(offGridBase).use { fx ->
+            fx.captureSignals = offGridSignals
+            val active = object : TrackAnalysisResolver.PromotionGuard {
+                override fun isInactive(trackId: Long) = false
+                override fun publishIfInactive(trackId: Long, publish: () -> Boolean): Boolean? = null
+            }
+            assertEquals(TrackAnalysisResolver.PromotionOutcome.Discarded, fx.resolver.promoteIfEligible(fx.id, source, active))
+            assertEquals(0, fx.decoderOpens.get())
+        }
+        Fixture(offGridBase).use { fx ->
+            fx.captureSignals = offGridSignals
+            var activated = false
+            fx.onCaptureFinish = { activated = true }
+            val guard = object : TrackAnalysisResolver.PromotionGuard {
+                override fun isInactive(trackId: Long) = !activated
+                override fun publishIfInactive(trackId: Long, publish: () -> Boolean): Boolean? = if (activated) null else publish()
+            }
+            assertEquals(TrackAnalysisResolver.PromotionOutcome.Discarded, fx.resolver.promoteIfEligible(fx.id, source, guard))
+            assertEquals(offGridBase, fx.repository.loadAnalysis(fx.id), "nothing written for a track that became active")
+        }
+        Fixture(offGridBase).use { fx ->
+            fx.captureSignals = offGridSignals
+            val newer = offGridBase.copy(bpm = 124f, rawBpm = 124f)
+            fx.onCaptureFinish = { fx.repository.saveAnalysis(fx.id, newer) }
+            assertEquals(TrackAnalysisResolver.PromotionOutcome.Discarded, fx.resolver.promoteIfEligible(fx.id, source))
+            assertEquals(newer, fx.repository.loadAnalysis(fx.id), "a stale capture never overwrites newer analysis")
+        }
+    }
+
     private inner class Fixture(row: AnalysisResult, private val decodable: Boolean = true) : AutoCloseable {
         private val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         val database = AppDatabase(driver)

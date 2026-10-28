@@ -40,6 +40,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -83,6 +84,19 @@ internal val ANALYSIS_DISPATCHER: kotlinx.coroutines.CoroutineDispatcher by lazy
             priority = Thread.MIN_PRIORITY
         }
     }.asCoroutineDispatcher()
+}
+
+/** Story 7.3: required analysis queued or running on [ANALYSIS_DISPATCHER]. Library warm-up never
+ * starts a new track while this is non-zero (the dispatcher itself is FIFO with no priorities). */
+internal val REQUIRED_ANALYSIS_IN_FLIGHT = java.util.concurrent.atomic.AtomicInteger()
+
+internal suspend fun <T> trackRequiredAnalysis(block: suspend () -> T): T {
+    REQUIRED_ANALYSIS_IN_FLIGHT.incrementAndGet()
+    try {
+        return block()
+    } finally {
+        REQUIRED_ANALYSIS_IN_FLIGHT.decrementAndGet()
+    }
 }
 
 /**
@@ -209,6 +223,13 @@ class MixerController(
      */
     private val sessionStore: SessionStore? = null,
     private val sessionId: String = Uuid.random().toString(),
+    /** Story 7.3: background measured-grid warm-up of the library. Off by default so tests of
+     * earlier stories construct the controller unchanged; production wiring enables it. */
+    private val libraryWarmUpEnabled: Boolean = false,
+    /** Story 7.3: pause between warm-up tracks and while blocked (pacing, not musical timing). */
+    private val warmUpPacingMs: Long = DEFAULT_WARM_UP_PACING_MS,
+    /** Story 7.3 review: how long an idle (drained/blocked) warm-up waits before re-checking. */
+    private val warmUpIdleRecheckMs: Long = DEFAULT_WARM_UP_IDLE_RECHECK_MS,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val store = MixerStore()
@@ -801,6 +822,7 @@ class MixerController(
                 store.dispatch(Command.DeckMessage(deckId, Command.CANNOT_PLAY_MESSAGE))
                 continue
             }
+            markTrackActive(trackId)
             loadJobs[deckId]?.cancel()
             loadJobs[deckId] = scope.launch {
                 audioEnginePort.clearDecodedTrackSource(deckId)
@@ -886,6 +908,7 @@ class MixerController(
         // state (default or otherwise) — the user must never need to touch either control once
         // before it takes audible effect.
         publishMixerLevels()
+        startLibraryWarmUp()
         scope.launch {
             runCatching { audioEnginePort.start() }.onFailure { onEngineStartFailed() }
         }
@@ -1012,6 +1035,7 @@ class MixerController(
         // AD-4) — placed AFTER the can-load gate above, so a rejected tap leaves an armed window
         // untouched.
         interruptArmedTransition()
+        markTrackActive(trackId)
         loadJobs[deckId]?.cancel()
         loadJobs[deckId] = scope.launch {
             audioEnginePort.clearDecodedTrackSource(deckId)
@@ -1097,8 +1121,8 @@ class MixerController(
                         // threads (shared Dispatchers.IO did — starving them, AD-13 underruns, and
                         // off-beat mixes). ANALYSIS_DISPATCHER is a dedicated Thread.MIN_PRIORITY
                         // daemon; structured cancellation is preserved (child launch cancellation).
-                        val detected = withContext(ANALYSIS_DISPATCHER) {
-                            trackAnalysisResolver.detectAndPersist(trackId, source)
+                        val detected = trackRequiredAnalysis {
+                            withContext(ANALYSIS_DISPATCHER) { trackAnalysisResolver.detectAndPersist(trackId, source) }
                         }
                         if (detected is TrackAnalysisResolver.Resolution.Detected) {
                             store.dispatch(
@@ -1134,10 +1158,157 @@ class MixerController(
 
     private val structureRefreshJobs = ConcurrentHashMap<Long, Job>()
 
+    /** Story 7.3: per-track promotion jobs (warm-up/scan); cancelled when their track activates. */
+    private val promotionJobs = ConcurrentHashMap<Long, Job>()
+
+    /** Story 7.3 (AD-27 amendment): one lock orders "a deck is about to read this track's grid"
+     * against "promotion publishes a new grid". Every activation path calls [markTrackActive]
+     * before its first grid read; a promotion publishes only if its track's epoch is unchanged since
+     * capture began and the track is neither on a deck nor armed. */
+    private val activationLock = Any()
+    private val activationEpochs = HashMap<Long, Long>()
+    private var activationCounter = 0L
+
+    private fun markTrackActive(trackId: Long) {
+        synchronized(activationLock) { activationEpochs[trackId] = ++activationCounter }
+        promotionJobs[trackId]?.cancel()
+    }
+
+    private fun isTrackActiveLocked(trackId: Long): Boolean =
+        store.state.value.decks.values.any { it.nowPlayingTrackId == trackId } || lastArmedCommit?.track?.id == trackId ||
+            mixCycleEngine?.inFlightCandidateTrackId == trackId
+
+    internal fun promotionGuardFor(trackId: Long): TrackAnalysisResolver.PromotionGuard {
+        val epoch = synchronized(activationLock) { activationEpochs[trackId] }
+        return object : TrackAnalysisResolver.PromotionGuard {
+            override fun isInactive(trackId: Long): Boolean = synchronized(activationLock) {
+                !isTrackActiveLocked(trackId) && activationEpochs[trackId] == epoch
+            }
+            override fun publishIfInactive(trackId: Long, publish: () -> Boolean): Boolean? = synchronized(activationLock) {
+                if (isTrackActiveLocked(trackId) || activationEpochs[trackId] != epoch) null else publish()
+            }
+        }
+    }
+
+    private var warmUpJob: Job? = null
+    private val warmUpAttempts = ConcurrentHashMap<Long, Int>()
+    private val warmUpWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    private fun isTrackActive(trackId: Long): Boolean = synchronized(activationLock) { isTrackActiveLocked(trackId) }
+
+    /** Story 7.3: one promotion per track at a time, deduplicated with optional refresh jobs.
+     * Returns null when another structure job already owns the track. */
+    private suspend fun promoteTrack(trackId: Long, source: AudioSource): TrackAnalysisResolver.PromotionOutcome? {
+        val job = synchronized(structureRefreshJobs) {
+            if (structureRefreshJobs[trackId]?.isActive == true || promotionJobs[trackId]?.isActive == true) return null
+            val guard = promotionGuardFor(trackId)
+            val job = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                withContext(ANALYSIS_DISPATCHER) { trackAnalysisResolver.promoteIfEligible(trackId, source, guard) }
+            }
+            promotionJobs[trackId] = job
+            job.invokeOnCompletion { promotionJobs.remove(trackId, job) }
+            job.start()
+            job
+        }
+        return try {
+            job.await()
+        } catch (e: CancellationException) {
+            kotlin.coroutines.coroutineContext.ensureActive()
+            TrackAnalysisResolver.PromotionOutcome.Discarded
+        }
+    }
+
+    private sealed interface WarmUpPick {
+        data class Next(val trackId: Long, val source: AudioSource) : WarmUpPick
+        /** Eligible work exists but is blocked right now (active track, required work, scan). */
+        data object Blocked : WarmUpPick
+        data object Drained : WarmUpPick
+    }
+
+    /** Nearest-to-play first: the picker's ranking against the playing deck, then library order. */
+    private fun nextWarmUpPick(): WarmUpPick {
+        val library = libraryRepository ?: return WarmUpPick.Drained
+        val tracks = runCatching { library.list() }.getOrDefault(emptyList())
+        val playing = store.state.value.decks.values.firstOrNull {
+            it.transportState == DeckTransportState.PLAYING && it.nowPlayingTrackId != null
+        }
+        val engine = mixCycleEngine
+        val ranked = if (playing != null && engine != null) {
+            runCatching {
+                engine.rankForWarmUp(sessionId, lastMixCycleFilter, playing.nowPlayingTrackId!!,
+                    playing.bpm, playing.bpm?.let { it * playing.tempo })
+            }.getOrDefault(emptyList())
+        } else emptyList()
+        val rank = ranked.withIndex().associate { (i, id) -> id to i }
+        var blocked = false
+        for (track in tracks.sortedBy { rank[it.id] ?: Int.MAX_VALUE }) {
+            if ((warmUpAttempts[track.id] ?: 0) >= WARM_UP_MAX_ATTEMPTS) continue
+            val row = runCatching { analysisRepository.loadAnalysis(track.id) }.getOrNull() ?: continue
+            if (!trackAnalysisResolver.isPromotionEligible(row)) continue
+            if (isTrackActive(track.id) || structureRefreshJobs[track.id]?.isActive == true) {
+                blocked = true
+                continue
+            }
+            return WarmUpPick.Next(track.id, audioSourceFor(track.uri))
+        }
+        return if (blocked) WarmUpPick.Blocked else WarmUpPick.Drained
+    }
+
+    private fun warmUpMayStart(): Boolean =
+        REQUIRED_ANALYSIS_IN_FLIGHT.get() == 0 && libraryScanJob?.isActive != true
+
+    /** Story 7.3 (AC-6/7): background measured-grid warm-up. One track at a time on the analysis
+     * lane, yielding to required analysis and library scans, paced, and convergent: completed
+     * outcomes leave the eligible set and failures are capped per process. Idles until re-armed. */
+    private fun startLibraryWarmUp() {
+        if (!libraryWarmUpEnabled || libraryRepository == null || warmUpJob?.isActive == true) return
+        warmUpJob = scope.launch {
+            while (isActive) {
+                try {
+                    if (!warmUpMayStart()) {
+                        delay(warmUpPacingMs)
+                        continue
+                    }
+                    when (val pick = nextWarmUpPick()) {
+                        // Drained/Blocked re-check on a slow bounded cadence so newly analysed,
+                        // ingested or unloaded tracks are picked up without a scan (and a queue whose
+                        // only eligible track is on a deck does not re-scan the library every second).
+                        is WarmUpPick.Drained, is WarmUpPick.Blocked ->
+                            kotlinx.coroutines.withTimeoutOrNull(warmUpIdleRecheckMs) { warmUpWake.receive() }
+                        is WarmUpPick.Next -> {
+                            val outcome = promoteTrack(pick.trackId, pick.source)
+                            // Only genuine failures consume attempts: a dedupe skip (null) or a
+                            // Discarded result (track activated / row changed) is retried later.
+                            if (outcome == TrackAnalysisResolver.PromotionOutcome.Unavailable ||
+                                outcome == TrackAnalysisResolver.PromotionOutcome.Failed
+                            ) {
+                                warmUpAttempts.merge(pick.trackId, 1, Int::plus)
+                            }
+                            delay(warmUpPacingMs)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logObs("WARM-UP: iteration failed — ${e::class.simpleName}: ${e.message}")
+                    delay(warmUpPacingMs)
+                }
+            }
+        }
+    }
+
+    /** Re-arm an idle warm-up (library changed, e.g. after a scan); restarts it if it ever died. */
+    private fun wakeLibraryWarmUp() {
+        startLibraryWarmUp()
+        warmUpWake.trySend(Unit)
+    }
+
     /** Optional enrichment is a sibling job: playback/arming never awaits the side capture. */
     private fun refreshStructureInBackground(trackId: Long, source: AudioSource) {
         synchronized(structureRefreshJobs) {
             if (structureRefreshJobs[trackId]?.isActive == true) return
+            // Story 7.3 review: this track is active — an in-flight promotion for it is stale work.
+            promotionJobs[trackId]?.cancel()
             val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                 withContext(ANALYSIS_DISPATCHER) { trackAnalysisResolver.refreshStructureIfNeeded(trackId, source) }
             }
@@ -1742,7 +1913,17 @@ class MixerController(
                                 verifiedCount++
                             }
                         }
-                        if (resolution.structureRefreshNeeded) {
+                        val promoted = if (trackAnalysisResolver.isPromotionEligible(resolution.result) && !isTrackActive(track.id)) {
+                            // Story 7.3: one promotion lane — the scan upgrades inactive fallback
+                            // grids through the same guarded, deduplicated path as warm-up.
+                            promoteTrack(track.id, source).let {
+                                it == TrackAnalysisResolver.PromotionOutcome.Promoted ||
+                                    it == TrackAnalysisResolver.PromotionOutcome.LowConfidence
+                            }
+                        } else false
+                        // No capture (or not promotable): the 7.2 optional maintenance still repairs
+                        // grid provenance markers and outro/phrase documents.
+                        if (!promoted && resolution.structureRefreshNeeded) {
                             withContext(ANALYSIS_DISPATCHER) { trackAnalysisResolver.refreshStructureIfNeeded(track.id, source) }
                         }
                     }
@@ -1754,6 +1935,7 @@ class MixerController(
             }
             onComplete(analyzedCount, verifiedCount, total)
         }
+        libraryScanJob?.invokeOnCompletion { wakeLibraryWarmUp() }
         return true
     }
 
@@ -2239,6 +2421,7 @@ class MixerController(
             when (outcome) {
                 is MixCycleOutcome.Committed -> {
                     mixCycleFailedAttempts = 0
+                    markTrackActive(outcome.track.id)
                     refreshStructureInBackground(outcome.track.id, audioSourceFor(outcome.track.uri))
                     // User requirement 2026-10-11: a committed pick is irrefutably a started set —
                     // the both-stopped-and-engaged wait state is over the moment a cycle commits.
@@ -2340,6 +2523,7 @@ class MixerController(
         // discarding it. Cleared on interrupt/completion/degrade (its null-ness tells the
         // re-anchor guard "nothing armed").
         lastArmedCommit = outcome
+        markTrackActive(outcome.track.id)
         // Story 3.11: a fresh arm always starts pre-boundary (silent, still supersedable).
         armedTransitionBoundaryCrossed = false
         cancelEqResumeJobs(freedDeckId)
@@ -3470,6 +3654,10 @@ if (decks[freedDeckId]?.transportState != DeckTransportState.HELD ||
 
     private companion object {
         const val TRANSPORT_SYNC_INTERVAL_MS = 200L
+        const val DEFAULT_WARM_UP_PACING_MS = 1_000L
+        const val DEFAULT_WARM_UP_IDLE_RECHECK_MS = 30_000L
+        /** Story 7.3 (AC-7): per-process attempts for an outcome that did not complete. */
+        const val WARM_UP_MAX_ATTEMPTS = 2
 
         /** Story 2.19: AD-15's fixed 48 kHz output anchor — the sample rate `EqCurve.coefficientsFor`
          *  computes filter coefficients against. Both engines' own internal `SAMPLE_RATE` constants

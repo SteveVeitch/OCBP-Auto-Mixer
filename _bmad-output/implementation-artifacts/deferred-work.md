@@ -1,5 +1,19 @@
 # Deferred Work
 
+## Deferred from: code review of 7-3-measured-grid-promotion-library-warm-up (2026-10-28)
+
+- **Scan promotes inline**: `onScanLibrary` awaits a full capture per eligible track; scans get longer and warm-up's nearest-to-play order is suspended meanwhile.
+- **Lock held over DB write**: `publishIfInactive` runs the guarded transaction under `activationLock`; a UI-thread `markTrackActive` can wait one short transaction.
+- **Low-risk test/infra items**: per-process warm-up attempt cap; module-global `REQUIRED_ANALYSIS_IN_FLIGHT`; `Thread.sleep` negative checks; opt-in Fold7 cost test asserts no budget.
+- **Repository stale-row coverage**: only one combined stale variant tested (no docs-only / stale-version case).
+
+## Deferred from: Story 7.3 dev (2026-10-28)
+
+- **Story 7.1 prompt-bass-swap test race** (`MixerControllerTest.kt:2522`): the test reads
+  `lastPublishedSnapshot.envelopes` as soon as the scheduled plan is recorded, but the controller
+  records the plan (`recordScheduledPlan`, ~L2655) before publishing envelopes (~L2666/2671). Failed
+  once in the 7.3 full gate (`Key DECK_1 is missing`), passed on re-run. Fix: wait for the envelopes.
+
 ## Deferred from: code review of 7-2-graceful-degradation-picker-unchanged (2026-10-28)
 
 - **CUE press-and-hold test race** (`MixerControllerTest.kt:1390`): asserts `deck.positionFrames == 0` after waiting for PLAYING; decode-ahead can advance first (observed 12288). Failed both 7.2 full-gate runs; passes in isolation. Pre-existing, documented in Story 6.2.
@@ -17,7 +31,8 @@
   for dependent phrase/outro documents. Reload/scan does not currently guarantee that promotion.
   Separate from the existing armed-transition refresh/replan deferral; no implicit pending-grid
   schema was introduced. See `7-2-graceful-degradation-picker-unchanged.md`, Tasks 1–2 and Dev Notes.
-  **→ Scheduled 2026-10-28 as Story 7.3** (`sprint-change-proposal-2026-10-28.md`). Still open until 7.3 is done.
+  **→ Scheduled 2026-10-28 as Story 7.3** (`sprint-change-proposal-2026-10-28.md`). Implemented in
+  Story 7.3 (review); closes when 7.3 is done. **Closed 2026-10-28 — Story 7.3 done.**
 
 ## Deferred from: code review of 5-15-android-stretch-feed-pacing-and-callback-budget (2026-10-27)
 

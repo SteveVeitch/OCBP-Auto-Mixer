@@ -49,6 +49,35 @@ class AnalysisRepository(private val database: AppDatabase) {
         true
     }
 
+    /** Story 7.3 (AD-27 amendment): an inactive track's committed grid and every structure document
+     * derived from the same capture become visible together, or not at all. Same short guarded
+     * transaction as [updateOptionalStructureIfUnchanged]; BPM/key/raw BPM/waveform/length are never
+     * written, so promotion can never disturb MVP analysis or tags. */
+    fun promoteMeasuredStructureIfUnchanged(
+        trackId: Long,
+        expected: AnalysisResult,
+        grid: BeatGrid,
+        gridDoc: List<Byte>,
+        phrase: List<Byte>?,
+        outro: List<Byte>?,
+        fingerprint: String?,
+    ): Boolean = database.transactionWithResult {
+        if (expected.analysisVersion != AnalysisResult.CURRENT_VERSION || expected.waveformOverview == null ||
+            grid.startFrame < 0L || grid.intervalFrames <= 0L || loadAnalysis(trackId) != expected
+        ) return@transactionWithResult false
+        database.analysisQueries.promoteMeasuredStructure(
+            beat_grid_start_frame = grid.startFrame,
+            beat_grid_interval_frames = grid.intervalFrames,
+            beat_grid_doc = encodeDoc(gridDoc),
+            phrase_map_doc = phrase?.let { encodeDoc(it) },
+            outro_anatomy_doc = outro?.let { encodeDoc(it) },
+            structure_fingerprint = normalizeFingerprint(fingerprint),
+            track_id = trackId,
+            analysis_version = expected.analysisVersion.toLong(),
+        )
+        true
+    }
+
     /** Phrase and its dependent exit become visible in one statement. */
     fun updateStructureDocuments(trackId: Long, phrase: List<Byte>, outro: List<Byte>?) {
         database.analysisQueries.updateStructureDocuments(
