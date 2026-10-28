@@ -561,7 +561,7 @@ development_status:
   7-2-graceful-degradation-picker-unchanged: done
   # Added 2026-10-28 (sprint-change-proposal-2026-10-28.md, from 7.2 code review decision):
   # inactive-track measured-grid promotion + nearest-to-play background warm-up (AD-27 amendment).
-  7-3-measured-grid-promotion-library-warm-up: backlog
+  7-3-measured-grid-promotion-library-warm-up: ready-for-dev
   epic-7-retrospective: optional
 
 
