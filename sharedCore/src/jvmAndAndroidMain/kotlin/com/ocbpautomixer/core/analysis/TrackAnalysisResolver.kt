@@ -88,10 +88,13 @@ class TrackAnalysisResolver(
         /** A result is already known — from the sidecar (fastest) or the tag (fast, AC-1). No detection ran. */
         data class Instant(val result: AnalysisResult) : Resolution {
             // Advisory only: never extends AD-8's MVP commit predicate.
+            val gridRefreshNeeded: Boolean get() = result.waveformOverview != null &&
+                BeatGridDoc.decode(result.beatGridDoc) == null
             val outroRefreshNeeded: Boolean get() = result.waveformOverview != null &&
                 OutroAnatomyDoc.decode(result.outroAnatomyDoc) == null
             val phraseRefreshNeeded: Boolean get() = result.waveformOverview != null &&
                 PhraseMapDoc.decode(result.phraseMapDoc, result.beatGrid) == null
+            val structureRefreshNeeded: Boolean get() = gridRefreshNeeded || outroRefreshNeeded || phraseRefreshNeeded
         }
 
         /** Neither the sidecar nor the tag has a usable result — call [detectAndPersist] in the background (AC-2). */
@@ -176,37 +179,10 @@ class TrackAnalysisResolver(
             if (cached.waveformOverview == null) {
                 return Resolution.NeedsDetection
             }
-            // Story 6.2 (AC-7 / AD-26 staleness-vs-absence; the 6-1 code review's mandated
-            // escalation): a row that IS detector-complete (CURRENT_VERSION + waveform present) but
-            // was never STRUCTURE-captured (structure_fingerprint == null) must also escalate through
-            // this same NeedsDetection path, so the structure lane actually fires for the existing
-            // library. Without it, resolve() serves every waveform-bearing row Instant, and because
-            // FR-1.4's tag fast-path means most real loads never reach detectAndPersist, the
-            // fingerprint stays null forever and the whole Epic 6/7 lane does nothing for the normal
-            // population (Review deferral 2026-10-19).
-            //
-            // This is an IN-PLACE backfill, distinct from the STALE-VERSION path below: the row keeps
-            // its analysis version (no CURRENT_VERSION bump, no global re-detect wave) and the tag is
-            // NOT cleared (clearBpmTag is for the stale-detector concern only). detectAndPersist then
-            // runs a real detection pass — it captures structure, derives the grid, stamps the
-            // fingerprint/doc, and (like any detection pass) re-detects bpm/key and rewrites the tag
-            // best-effort; a re-detected-in-range BPM leaves the value unchanged.
-            //
-            // Convergence mirrors the waveform gate's semantics: a structure-capable port (the
-            // shipped KotlinDetectionPort) always writes a fingerprint on a non-EMPTY capture, so the
-            // row goes Instant the load after. A port with no capture leaves the fingerprint null and
-            // the row re-escalates, exactly like the documented waveform failed-backfill population.
-            if (cached.structureFingerprint == null || cached.beatGridDoc == null) {
-                // Code review 2026-10-19: also gate on the derived doc's absence, so a 6-1-era row
-                // (structure_fingerprint stamped, no beat_grid_doc written) actually re-enters the
-                // structure lane. And only escalate when the source can still be decoded: an
-                // undecodable pre-increment row must keep serving its cached bpm/grid (the pre-6.2
-                // behaviour) rather than lose it to a detection pass guaranteed to fail — an AD-22
-                // re-grant re-derives once access returns.
-                if (decodePort.canDecode(source)) {
-                    return Resolution.NeedsDetection
-                }
-            }
+            // Story 7.2 supersedes the mandatory structure-only escalation from Story 6.2.
+            // Missing/weak enhanced data cannot delay cached startup/arming or cause BPM/key/tag
+            // work. Instant.structureRefreshNeeded requests optional maintenance after this result
+            // is delivered; the existing waveform and stale-version required gates remain separate.
             // Story 2.23 code review (2026-09-02, AC-8 decision resolution): re-derive the
             // corrected bpm from the persisted raw (pre-correction) value against the CURRENTLY
             // selected range on every call — so a range switch in Settings genuinely applies the
@@ -509,18 +485,40 @@ class TrackAnalysisResolver(
         true
     }.getOrDefault(false)
 
-    /** Refresh optional documents in one capture. A weak phrase map is a completed marker,
-     * not null/pending, so it replaces stale confidence and cannot start an endless retry loop. */
+    /** Story 7.2: repair provenance for the retained MVP grid, then refresh optional timing docs
+     * in one capture. A valid weak document is completed, not pending; a missing capture fingerprint
+     * alone does not schedule another pass. A different measured grid is adopted only by required
+     * detection, never asynchronously over the grid a live deck is already using. */
     suspend fun refreshStructureIfNeeded(trackId: Long, source: AudioSource): Boolean = runCatching {
-        val cached = analysisRepository.loadAnalysis(trackId) ?: return false
+        var cached = analysisRepository.loadAnalysis(trackId) ?: return false
         if (cached.analysisVersion != AnalysisResult.CURRENT_VERSION || cached.waveformOverview == null) return false
+        var markerRepaired = false
+        if (BeatGridDoc.decode(cached.beatGridDoc) == null) {
+            val committed = cached.beatGrid
+            val marker = if (committed != null && committed.startFrame >= 0L && committed.intervalFrames > 0L) {
+                BeatGridDoc(committed.startFrame, committed.intervalFrames, 0f, BeatGridDoc.GridSource.BPM_FALLBACK)
+            } else {
+                BeatGridDoc(0L, 0L, 0f, BeatGridDoc.GridSource.LOW_CONFIDENCE)
+            }
+            val document = BeatGridDoc.encode(marker)
+            if (!analysisRepository.updateOptionalStructureIfUnchanged(trackId, cached, grid = document)) return false
+            // This repaired snapshot is the baseline for any later, suspendable capture publication.
+            cached = cached.copy(beatGridDoc = document)
+            markerRepaired = true
+        }
         val needsPhrase = PhraseMapDoc.decode(cached.phraseMapDoc, cached.beatGrid) == null
         val needsOutro = OutroAnatomyDoc.decode(cached.outroAnatomyDoc) == null
-        if (!needsPhrase && !needsOutro) return false
-        val signals = captureOptionalStructure(source) ?: return false
+        if (!needsPhrase && !needsOutro) return markerRepaired
+        val signals = captureOptionalStructure(source) ?: return markerRepaired
         val grid = BeatGridDerivation.derive(signals, cached.bpm)
         val derived = PhraseDerivation.derive(signals, grid) ?: PhraseMapDoc(emptyList(), 0f)
-        val phrase = derived.takeIf { cached.beatGrid != null && it.isCompatibleWith(cached.beatGrid) }
+        val committedGrid = cached.beatGrid
+        // Code review 2026-10-28: a confident map measured on a grid the row does not use is not a
+        // completed weak result — keep the existing column so the phrase stays retryable once the
+        // measured grid is promoted (Story 7.3) instead of freezing a confidence-zero map.
+        val gridMismatch = committedGrid != null && derived.boundaries.isNotEmpty() &&
+            !derived.isCompatibleWith(committedGrid)
+        val phrase = if (gridMismatch) null else derived.takeIf { committedGrid != null && it.isCompatibleWith(committedGrid) }
             ?: PhraseMapDoc(emptyList(), 0f)
         // A new capture can invalidate an existing confident map even when only the outro
         // triggered refresh; authoritative output always replaces that document.
@@ -528,11 +526,16 @@ class TrackAnalysisResolver(
         val refreshOutro = needsOutro || existingOutro?.classification == OutroAnatomyDoc.OutroClassification.UNEVEN
         val outro = if (refreshOutro) {
             OutroDerivation.derive(signals, grid,
-                phrase.takeIf { it.confidence >= PhraseDerivation.MIN_CONFIDENCE }?.boundaries?.map { it.startFrame }.orEmpty())
+                phrase?.takeIf { it.confidence >= PhraseDerivation.MIN_CONFIDENCE }?.boundaries?.map { it.startFrame }.orEmpty())
                 ?: OutroAnatomyDoc(OutroAnatomyDoc.OutroClassification.UNEVEN, 0L, 0f)
         } else existingOutro
-        analysisRepository.updateStructureDocuments(trackId, PhraseMapDoc.encode(phrase), outro?.let { OutroAnatomyDoc.encode(it) })
-        true
+        val published = analysisRepository.updateOptionalStructureIfUnchanged(
+            trackId, cached,
+            phrase = phrase?.let { PhraseMapDoc.encode(it) } ?: cached.phraseMapDoc,
+            outro = outro?.let { OutroAnatomyDoc.encode(it) },
+            fingerprint = if (signals != StructureSignals.EMPTY) StructureSignals.FINGERPRINT else cached.structureFingerprint,
+        )
+        published || markerRepaired
     }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it else false }
 
     /** Yield the serial analysis worker between optional chunks; required analysis can run

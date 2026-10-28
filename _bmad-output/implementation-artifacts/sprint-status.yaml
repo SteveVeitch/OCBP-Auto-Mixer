@@ -1,5 +1,5 @@
 # generated: 2026-08-13
-# last_updated: 2026-10-27
+# last_updated: 2026-10-28
 # project: OCBP Auto Mixer
 # project_key: NOKEY
 # tracking_system: file-system
@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-10-27
+last_updated: 2026-10-28
 #   5-5 D1 (decision): initial 0.90/1.10 widening still clipped the band's slow-BPM edge (lock is
 #   reference/candidate, strict band admits 1/0.9 ~= 1.1112) — RESOLVED to reciprocal bounds
 #   TEMPO_MIN = 1f/1.10f ~= 0.9091 / TEMPO_MAX = 1f/0.90f ~= 1.1112; regression tests rebuilt to pin both
@@ -552,7 +552,13 @@ development_status:
   # Review 2026-10-24: six patches applied and verified; single-fade emergency delivery,
   # viable near-phrase starts, common rounding lane and pattern replay provenance.
   7-1-structure-aware-transition-scheduling: done
-  7-2-graceful-degradation-picker-unchanged: backlog
+  # Prepared 2026-10-27: cached MVP data stays usable without enhanced docs; optional legacy marker
+  # repair replaces mandatory structure-only re-detection. Shared JVM/ART picker/commit/fallback
+  # regressions and guarded optional publication; existing committed grids and tag policy retained.
+  # Review 2026-10-27: all ACs met with new resolver/controller/policy tests; pre-existing CUE
+  # race (documented Story 6.2) remains non-blocking (isolated pass). Evidence in
+  # test-artifacts/story-7-2-verification-2026-10-27.md and routines/logs/story-7-2-2026-10-27.md.
+  7-2-graceful-degradation-picker-unchanged: done
   epic-7-retrospective: optional
 
 

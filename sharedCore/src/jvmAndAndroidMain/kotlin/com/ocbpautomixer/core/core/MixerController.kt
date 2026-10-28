@@ -1087,7 +1087,7 @@ class MixerController(
                         // engine-start, or nothing (other deck PAUSED); disengaged means the tap
                         // never engages anything.
                         handleManualLoadWhileEngaged(deckId)
-                        if (resolution.outroRefreshNeeded || resolution.phraseRefreshNeeded) refreshStructureInBackground(trackId, source)
+                        if (resolution.structureRefreshNeeded) refreshStructureInBackground(trackId, source)
                     }
 
                     is TrackAnalysisResolver.Resolution.NeedsDetection -> {
@@ -1742,7 +1742,7 @@ class MixerController(
                                 verifiedCount++
                             }
                         }
-                        if (resolution.outroRefreshNeeded || resolution.phraseRefreshNeeded) {
+                        if (resolution.structureRefreshNeeded) {
                             withContext(ANALYSIS_DISPATCHER) { trackAnalysisResolver.refreshStructureIfNeeded(track.id, source) }
                         }
                     }

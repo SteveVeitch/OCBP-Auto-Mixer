@@ -72,6 +72,12 @@ updateStructureDocuments:
 UPDATE analysis SET phrase_map_doc = :phrase_map_doc, outro_anatomy_doc = :outro_anatomy_doc
 WHERE track_id = :track_id AND analysis_version = :analysis_version;
 
+updateOptionalStructureDocuments:
+UPDATE analysis
+SET beat_grid_doc = :beat_grid_doc, phrase_map_doc = :phrase_map_doc,
+    outro_anatomy_doc = :outro_anatomy_doc, structure_fingerprint = :structure_fingerprint
+WHERE track_id = :track_id AND analysis_version = :analysis_version;
+
 selectByTrackId:
 SELECT track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version, raw_bpm, decoded_total_frames, beat_grid_doc, outro_anatomy_doc, phrase_map_doc, structure_fingerprint
 FROM analysis

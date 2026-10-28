@@ -203,11 +203,8 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
     private val source = AudioSource.FilePath(uri = "file:///a.mp3", path = "/a.mp3")
 
     /**
-     * Story 6.2 code review 2026-10-19: a seeded fully-analyzed CURRENT_VERSION row must now carry a
-     * derived doc, or the resolver's new doc-absence escalation gate re-enters detection — which a
-     * non-structure fake port cannot resolve (it never writes a doc), so the row would escalate on
-     * every load. [GridSource.BPM_FALLBACK] is the honest marker for a cache row whose grid is
-     * BPM-derived rather than measured.
+     * Explicit provenance for tests of already-marked cache rows. Story 7.2 separately exercises
+     * legacy rows without this marker; optional absence no longer requires BPM/key re-detection.
      */
     private fun fallbackDoc(
         startFrame: Long = 0L,
@@ -317,7 +314,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
     }
 
     @Test
-    fun `code review 2026-10-19 - a fingerprinted row with no derived doc escalates when decodable, else stays cached`() {
+    fun `Story 7_2 - a fingerprinted row with no derived doc stays cached regardless of decode support`() {
         val database = inMemoryDatabase()
         val trackId = insertTrack(database, source.uri)
         val analysisRepository = AnalysisRepository(database)
@@ -335,11 +332,8 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
             tagWriter = FakeTagWriter(),
         )
 
-        assertEquals(
-            TrackAnalysisResolver.Resolution.NeedsDetection,
-            resolver(decodable = true).resolve(trackId, source),
-            "a doc-less fingerprinted row must re-enter the structure lane",
-        )
+        assertTrue(resolver(decodable = true).resolve(trackId, source) is TrackAnalysisResolver.Resolution.Instant,
+            "a doc-less fingerprinted row uses optional maintenance, never required re-detection")
         val cached = resolver(decodable = false).resolve(trackId, source)
         assertTrue(cached is TrackAnalysisResolver.Resolution.Instant)
         assertEquals(128f, cached.result.bpm, "an undecodable row keeps serving its cached bpm, never loses it")
@@ -648,7 +642,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         assertTrue(resolver.refreshStructureIfNeeded(id, source))
         val saved = repository.loadAnalysis(id)!!
         assertEquals(grid, saved.beatGrid, "optional refresh cannot move the live grid")
-        assertEquals(0f, PhraseMapDoc.decode(saved.phraseMapDoc)!!.confidence)
+        assertNull(saved.phraseMapDoc, "an incompatible measured map stays retryable (code review 2026-10-28)")
 
         val confident = PhraseMapDoc(listOf(
             PhraseMapDoc.PhraseBoundary(0L, 4, PhraseMapDoc.PhraseLabel.INTRO),

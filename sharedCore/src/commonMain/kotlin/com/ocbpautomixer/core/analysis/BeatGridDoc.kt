@@ -45,11 +45,12 @@ data class BeatGridDoc(
      *
      * - [MEASURED] — derived from captured raw structure signals, confident enough to schedule on;
      *   the row's `beatGrid` is the measured `startFrame`/`intervalFrames`.
-     * - [BPM_FALLBACK] — the tag fast-path: no audio decode, the grid is [BeatGrid.fromBpm] (the
-     *   AD-10 degradation path). The explicit **derived-from-BPM-only marker** (AC-4).
-     * - [LOW_CONFIDENCE] — a structure capture ran but the derivation was not confident enough (or
-     *   the input was degenerate); the row keeps its MVP fallback grid and this marker records why
-     *   (AC-3/AC-5). A low-confidence signal is NOT analysis-pending (AD-27).
+     * - [BPM_FALLBACK] — the tag fast-path or retained legacy MVP grid (Story 7.2). The explicit
+     *   fallback marker is written without decoding or adopting a new structure-measured grid;
+     *   legacy anchors are preserved rather than reset to file zero.
+     * - [LOW_CONFIDENCE] — derivation was weak/degenerate, or legacy provenance repair found no
+     *   usable grid. The existing MVP grid is retained; the capture fingerprint separately records
+     *   whether non-empty signals were captured. This marker is NOT analysis-pending (AD-27).
      */
     @Serializable
     enum class GridSource { MEASURED, BPM_FALLBACK, LOW_CONFIDENCE }
@@ -74,8 +75,8 @@ data class BeatGridDoc(
 
         /**
          * Inverse of [encode]. Fail-closed: `null`/truncated/hostile bytes decode to `null` (never a
-         * throw), so a corrupt column is treated as "no doc" and the resolver's escalation gate
-         * re-derives it on the next load — the same self-healing shape as the waveform codec.
+         * throw), so a corrupt column is treated as "no doc" and optional maintenance repairs its
+         * provenance. Unlike missing MVP waveform data, it does not require BPM/key re-detection.
          */
         fun decode(bytes: List<Byte>?): BeatGridDoc? {
             if (bytes == null) return null

@@ -24,6 +24,31 @@ private const val MAX_STRUCTURE_DOC_BYTES = 1 shl 20
  * `Analyzer`/`DetectionPort` orchestration types it was built next to).
  */
 class AnalysisRepository(private val database: AppDatabase) {
+    /** Story 7.2: an optional capture may yield while required analysis or range correction writes
+     * the same versioned row. Compare and publish in one short transaction; never hold it over
+     * capture/derivation. Only optional columns can change, and stale work is discarded. */
+    fun updateOptionalStructureIfUnchanged(
+        trackId: Long,
+        expected: AnalysisResult,
+        grid: List<Byte>? = expected.beatGridDoc,
+        phrase: List<Byte>? = expected.phraseMapDoc,
+        outro: List<Byte>? = expected.outroAnatomyDoc,
+        fingerprint: String? = expected.structureFingerprint,
+    ): Boolean = database.transactionWithResult {
+        if (expected.analysisVersion != AnalysisResult.CURRENT_VERSION || expected.waveformOverview == null ||
+            loadAnalysis(trackId) != expected
+        ) return@transactionWithResult false
+        database.analysisQueries.updateOptionalStructureDocuments(
+            beat_grid_doc = grid?.let { encodeDoc(it) },
+            phrase_map_doc = phrase?.let { encodeDoc(it) },
+            outro_anatomy_doc = outro?.let { encodeDoc(it) },
+            structure_fingerprint = normalizeFingerprint(fingerprint),
+            track_id = trackId,
+            analysis_version = expected.analysisVersion.toLong(),
+        )
+        true
+    }
+
     /** Phrase and its dependent exit become visible in one statement. */
     fun updateStructureDocuments(trackId: Long, phrase: List<Byte>, outro: List<Byte>?) {
         database.analysisQueries.updateStructureDocuments(

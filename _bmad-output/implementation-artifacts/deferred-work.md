@@ -1,5 +1,23 @@
 # Deferred Work
 
+## Deferred from: code review of 7-2-graceful-degradation-picker-unchanged (2026-10-28)
+
+- **CUE press-and-hold test race** (`MixerControllerTest.kt:1390`): asserts `deck.positionFrames == 0` after waiting for PLAYING; decode-ahead can advance first (observed 12288). Failed both 7.2 full-gate runs; passes in isolation. Pre-existing, documented in Story 6.2.
+- **Corrupt MEASURED grid doc relabelled BPM_FALLBACK** by 7.2 marker repair — spec-mandated, but loses AD-27 provenance on corruption.
+- **Partial-structure ranking coverage**: `rankedPoolAndCommit` never pits an unstructured better candidate against phrase-only/outro-only structured ones.
+- **Oversized optional doc retry loop**: `encodeDoc` failure inside `updateOptionalStructureIfUnchanged` is swallowed and retried every encounter.
+
+## Deferred from: Story 7.2 optional structure maintenance (2026-10-27)
+
+- **Automatic measured-grid promotion for legacy cached tracks.** Story 7.2 replaces mandatory
+  structure-only re-detection with instant cached resolution and optional enrichment. Legacy grid
+  provenance is repaired as BPM_FALLBACK while the existing playback grid stays stable; adopting a
+  different measured grid remains part of a genuine required-analysis pass. Automatic promotion on
+  a future encounter needs an explicit inactive-track/lifecycle boundary and compatibility policy
+  for dependent phrase/outro documents. Reload/scan does not currently guarantee that promotion.
+  Separate from the existing armed-transition refresh/replan deferral; no implicit pending-grid
+  schema was introduced. See `7-2-graceful-degradation-picker-unchanged.md`, Tasks 1–2 and Dev Notes.
+
 ## Deferred from: code review of 5-15-android-stretch-feed-pacing-and-callback-budget (2026-10-27)
 
 - **5.15-W1 — Feed cap is per `stretchRead` call, not per callback** (`OboeEngine.cpp:580-586`, `:686`, `:854`; `OboeEngine.h:346-354`). `kStretchFeedBurstFrames` is documented as a per-callback ceiling, but the jog path (`refillJogTape`, the drain tail) calls `stretchRead` ~3× per callback with `maxFrames = 256`, so the real per-callback ceiling is 2–3× and nothing bounds the refill count. Pre-existing jog-path shape; fix with the jog/prime unification.
