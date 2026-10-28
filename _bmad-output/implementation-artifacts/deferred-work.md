@@ -17,6 +17,7 @@
   for dependent phrase/outro documents. Reload/scan does not currently guarantee that promotion.
   Separate from the existing armed-transition refresh/replan deferral; no implicit pending-grid
   schema was introduced. See `7-2-graceful-degradation-picker-unchanged.md`, Tasks 1–2 and Dev Notes.
+  **→ Scheduled 2026-10-28 as Story 7.3** (`sprint-change-proposal-2026-10-28.md`). Still open until 7.3 is done.
 
 ## Deferred from: code review of 5-15-android-stretch-feed-pacing-and-callback-budget (2026-10-27)
 

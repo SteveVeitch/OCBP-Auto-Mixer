@@ -559,6 +559,9 @@ development_status:
   # race (documented Story 6.2) remains non-blocking (isolated pass). Evidence in
   # test-artifacts/story-7-2-verification-2026-10-27.md and routines/logs/story-7-2-2026-10-27.md.
   7-2-graceful-degradation-picker-unchanged: done
+  # Added 2026-10-28 (sprint-change-proposal-2026-10-28.md, from 7.2 code review decision):
+  # inactive-track measured-grid promotion + nearest-to-play background warm-up (AD-27 amendment).
+  7-3-measured-grid-promotion-library-warm-up: backlog
   epic-7-retrospective: optional
 
 

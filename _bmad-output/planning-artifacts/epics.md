@@ -733,7 +733,7 @@ The analysis lane learns each track's true beat grid, ending anatomy, and phrase
 
 ### Epic 7: Structure-Aware Auto-Mix
 The engine starts transitions on phrase boundaries and completes them at the outgoing track's Mix-Out Point, degrading cleanly when the new analysis is absent.
-**FRs covered:** ENH FR-5, ENH FR-6, ENH FR-7, ENH FR-8
+**FRs covered:** ENH FR-5, ENH FR-6, ENH FR-7, ENH FR-8 (+ FR-1/2/4 for the existing library via 7.3)
 
 ---
 
@@ -848,5 +848,27 @@ So that nothing stalls, dead-airs, or shrinks my library's usable pool (ENH FR-7
 **And** the picker's scoring stays harmonic-key + BPM (MVP FR-3.3): for the same pool and playing track, the chosen next track is identical to the MVP picker's choice; the new signals affect only when/how a committed track is blended in (ENH FR-8, AD-28).
 **And** a low-confidence signal degrades to MVP behaviour and is **not** treated as analysis-pending (no AD-8 bounded wait) (AD-27).
 **And** behaviour is identical on Android and Windows (ENH NFR-B) and the BPM/key MP3 tag read/write is unchanged (ENH NFR-E).
+
+### Story 7.3: Measured-grid promotion + library warm-up
+
+As a user,
+I want my whole existing library upgraded to measured beat grids and phrase maps in the background,
+So that phrase-aligned, true-downbeat mixes work for every track — not only newly analyzed ones (ENH FR-1, FR-2, FR-4, FR-5; UJ-1, UJ-3).
+
+> **Added 2026-10-28** (`sprint-change-proposal-2026-10-28.md`, from the Story 7.2 code-review decision; AD-27 amendment).
+
+**Acceptance Criteria:**
+
+**Given** a cached track whose committed grid is a BPM-only / legacy / low-confidence fallback,
+**When** it is inactive (not on any deck, not the committed/armed next track, not referenced by an in-flight mix cycle) and a capture yields a grid with confidence ≥ `BeatGridDerivation.MIN_CONFIDENCE`,
+**Then** the committed `beatGrid`, `beat_grid_doc` (MEASURED), phrase map and outro are replaced in **one atomic, expected-row-guarded write**, all derived from the same capture (AD-27 amendment).
+**And** an Off-Grid Intro track's bar 1 resolves to the true Downbeat after promotion, and its phrase boundaries fall on bar lines of the promoted grid (ENH FR-2, FR-4).
+**And** a track that becomes active (loaded/committed/armed) while its capture is in flight discards the result — a live or about-to-load deck's grid never changes underneath it (AD-14, AD-28).
+**And** a capture below confidence keeps the existing grid, records a LOW_CONFIDENCE marker, leaves no completed phrase map built on an untrusted grid, and is not analysis-pending (AD-27, ENH FR-7).
+**And** promotion never runs BPM/key detection and never reads or writes MP3 tags (ENH NFR-E).
+**And** a background warm-up queue processes un-promoted tracks on the existing analysis lane at lowest priority, paced and pre-emptible by required analysis, ordered nearest-to-play first (picker ranking against the playing track, then library order), deduplicated with existing structure-refresh jobs; it runs during a live set without stalls, underruns or dead air (ENH NFR-A, SM-C1).
+**And** each track is attempted a bounded number of times — a completed outcome (promoted or low-confidence) is never retried endlessly, and the queue converges (SM-C1).
+**And** the picker's scoring, pool, no-repeat and the AD-8 commit gate are unchanged; promotion affects only the grid/structure a later load uses (ENH FR-8).
+**And** behaviour is identical on Android and Windows, verified by a shared desktop-JVM + Fold7 ART test suite, with per-track promotion cost measured on the Fold7 (ENH NFR-B, NFR-C).
 
 

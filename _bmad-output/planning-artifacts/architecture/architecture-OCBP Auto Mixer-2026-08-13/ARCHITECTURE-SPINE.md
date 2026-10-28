@@ -452,7 +452,17 @@ flowchart TD
   tag-fast-path row with no phrase data is still committable (so FR-7/SM-C2 hold: absence of the
   new analysis never shrinks the pool or dead-airs). The new fields are checked only by the
   scheduler's AD-28 degradation path (absent / low-confidence → current behaviour); there is no
-  fifth predicate. **Algorithm pin:** the concrete detector library that produces the raw signals
+  fifth predicate. **Measured-grid promotion (amended 2026-10-28):** a confident measured grid (≥
+  the derivation's MIN_CONFIDENCE) may replace a track's committed `beatGrid` outside required
+  detection **only while the track is inactive** — not loaded on any deck, not the engine's
+  committed/armed next track, and with no in-flight mix cycle referencing it. Promotion is one
+  atomic, expected-row-guarded sidecar write of grid + `beat_grid_doc` + phrase map + outro, all
+  derived from the **same capture** (never mixed provenance); it never touches BPM/key or tags.
+  Previously recorded MixPlans keep their historical frames (provenance, not replay targets). A
+  track that becomes active mid-capture discards the result. Background **warm-up** runs on the
+  AD-8 analysis lane at lowest priority, paced, pre-emptible by required analysis, ordered
+  nearest-to-play first (picker ranking relative to the playing track), and never blocks UI, load
+  or live mix (ENH NFR-A, SM-C1). **Algorithm pin:** the concrete detector library that produces the raw signals
   remains the AD-10 build-spike pin — this decision fixes *where* the logic lives, not *which*
   algorithm — and the spike gains a **license axis** (the project already ships LGPL SoundTouch;
   avoid a detector licence incompatible with distribution).
