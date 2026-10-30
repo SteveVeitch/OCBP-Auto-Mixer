@@ -40,6 +40,10 @@ public:
 
     int32_t tryWrite(const float *frames, int32_t count);
     int32_t tryRead(float *out, int32_t count);
+    // Story 5.13: offset variant (desktop DecodeRingBuffer.tryRead parity) - writes frames
+    // starting at [outOffsetFrames], so the jog tape staging can head a read after already-
+    // produced frames without a temporary copy.
+    int32_t tryRead(float *out, int32_t outOffsetFrames, int32_t count);
     void clear();
 
 private:
@@ -81,6 +85,54 @@ public:
     oboe::Result start();
     void stop();
 
+    // Diagnostic-only lifecycle: configure while stopped; read ONLY after stop joins callback.
+    void configureDiagnosticCapture(int32_t frames);
+    bool diagnosticQuiescent() const { return !mStream && mDiagnosticCallbacks.load(std::memory_order_acquire) == 0; }
+    const std::vector<float>& diagnosticPcm() const { return mDiagnosticPcm; }
+    int32_t diagnosticFrames() const { return mDiagnosticFrames; }
+    int64_t diagnosticOverflow() const { return mDiagnosticOverflow; }
+    int64_t diagnosticStart() const { return mDiagnosticStart; }
+    int64_t diagnosticFirst(int32_t deck) const { return mDiagnosticFirst[deck]; }
+    int64_t diagnosticPosition(int32_t deck) const { return mDiagnosticPosition[deck]; }
+
+    // Story 5.15 diagnostics: how long the real-time callback actually takes, and how often it
+    // overruns the stream's own buffer period. Used ONLY to attribute sink xRuns (our work vs. the
+    // OS descheduling the thread); never consulted for musical timing (AD-20 untouched). The clock
+    // read is the vDSO monotonic clock - a relaxed atomic per callback, no allocation, no locks.
+    struct CallbackStats {
+        int64_t count = 0;         // callbacks measured
+        int64_t budgetNanos = 0;   // the stream's buffer period (0 = unknown)
+        int64_t overBudget = 0;    // callbacks that took longer than the period
+        int64_t maxNanos = 0;      // worst observed
+        int64_t totalNanos = 0;    // sum, for a mean
+    };
+    CallbackStats callbackStats() const;
+    /** Records one callback's wall duration; called at the END of onAudioReady (diagnostics only). */
+    void recordCallbackDuration(int64_t startNanos, int64_t fedFrames, int64_t producedFrames);
+    // Bounded, allocation-free ring of the LAST few over-budget callbacks, so a spike's shape is
+    // visible without logging from the real-time thread: {callbackIndex, durationNanos, fedFrames,
+    // producedFrames} per slot.
+    //
+    // Per-field atomics avoid a data race with diagnostic readers. A live snapshot can still span
+    // callbacks; exact multi-field observations require a quiescent stream.
+    static constexpr int32_t kDiagSpikeSlots = 16;
+    uint32_t diagSpikeCount() const { return mDiagSpikeCount.load(std::memory_order_acquire); }
+    int64_t diagSpikeValue(int32_t slot, int32_t field) const {
+        if (slot < 0 || slot >= kDiagSpikeSlots || field < 0 || field >= 4) return -1;
+        return mDiagSpikes[static_cast<size_t>(slot)][static_cast<size_t>(field)].load(
+                std::memory_order_relaxed);
+    }
+    /**
+     * Story 5.15 diagnostics: {fedFrames, producedFrames, lookaheadFrames}. After priming,
+     * (fed - lookahead) / produced approximates the input/output tempo ratio. `produced` is a
+     * ledger coordinate re-anchored on tempo changes, not a lifetime output count. Live reads are
+     * per-field snapshots; tests allow a callback's skew and measure actual position deltas too.
+     */
+    void stretchLedger(int32_t deckIndex, int64_t out[3]) const;
+    int64_t diagFedCallbacks() const { return mDiagFedCallbacks.load(std::memory_order_relaxed); }
+    int64_t diagOverBudgetFed() const { return mDiagOverBudgetFed.load(std::memory_order_relaxed); }
+    int64_t diagOverBudgetNoFeed() const { return mDiagOverBudgetNoFeed.load(std::memory_order_relaxed); }
+
     // Control-thread setter - safe to call concurrently with onAudioReady
     // running on the real-time thread (relaxed atomic stores/loads only).
     // amplitude is clamped to [0, 1] so a bad control-thread value can never
@@ -109,6 +161,14 @@ public:
 
     int64_t frameCount() const;
     int64_t underrunCount() const;
+    // Story 5.15 (diagnostics): the two halves of underrunCount() split apart, so a control-thread
+    // caller can tell THIS engine's starvation (a deck's decode-ahead ring could not supply what
+    // the committed tempo owed) from AAudio's stream-level xRuns (the sink itself missed its
+    // deadline). Both are named "underruns" but they live on opposite sides of the callback: only
+    // a stub underrun can appear in a diagnostic PCM capture, and only an xRun can crackle on a
+    // device while the captured PCM stays clean.
+    int64_t stubUnderrunCount() const;
+    int64_t streamXRunCount() const;
     // Story 2.13 (Prep D, AD-20): true render-side audible position for [deckIndex] - frames
     // actually read out of that deck's DecodeRingBuffer inside onAudioReady for real output.
     // See OboeEngine.cpp's onAudioReady for the exact advance site and DesktopAudioEngine.kt's
@@ -155,6 +215,17 @@ public:
     // multiplicatively with that deck's transition envelope gain. Clamped to [0,1].
     void setDeckCrossfaderGain(int32_t deckIndex, float gain);
 
+    // --- Story 5.13 (AD-25): per-deck jog rate-bend (control-thread setter; pushed from
+    // OboeAudioEngine.publish, never per-callback). A committed bend drives the consumer-side
+    // fractional resampler (see applyJogResample below). Same gate-store discipline as the
+    // schedule/envelope/tempo setters; payload stored before the release-store gate. A bend with
+    // durationFrames <= 0 or netShiftFrames == 0 is a no-op (revokes instead). ---
+    void setDeckJogBend(int32_t deckIndex, int64_t startFrame, int64_t durationFrames, int64_t netShiftFrames);
+    // Revokes [deckIndex]'s bend (identity resample rate again) — absent-map-entry revocation
+    // from publish() lands here; a paused/stopped deck can never carry a stale bend. Unlike the
+    // envelope, a jog bend is a RELATIVE rate offset, so pause deliberately revokes it.
+    void clearDeckJogBend(int32_t deckIndex);
+
     // --- Story 2.19: per-deck 3-band EQ coefficients (control-thread setter; pushed from
     // OboeAudioEngine.publish, never called per-callback). The coefficient MATH (sqrt/cos/sin/pow)
     // lives ONLY in Kotlin (sharedCore's Biquad.kt/EqCurve.kt) - this is a plain data commit, no
@@ -183,6 +254,13 @@ public:
     void onErrorAfterClose(oboe::AudioStream *stream, oboe::Result error) override;
 
 private:
+    std::vector<float> mDiagnosticPcm; // empty/default-disabled; allocation is control-side only
+    std::atomic<int32_t> mDiagnosticCallbacks{0};
+    int32_t mDiagnosticFrames = 0;
+    int64_t mDiagnosticOverflow = 0;
+    int64_t mDiagnosticStart = -1;
+    std::array<int64_t, 2> mDiagnosticFirst{{-1, -1}};
+    std::array<int64_t, 2> mDiagnosticPosition{{-1, -1}};
     /** Story 2.10: bounds-guards the deck index from the JNI/Kotlin layer (a stray value must clamp, never index out of bounds). */
     int32_t clampedDeckIndex(int32_t deckIndex) const;
 
@@ -195,6 +273,24 @@ private:
     // source reports no/partial data; underrunCount() also folds in the
     // stream's real xRun counter so all sources are visible to callers.
     std::atomic<int64_t> mStubUnderrunCount{0};
+    // Story 5.15 diagnostics (see callbackStats above) - written by the real-time thread only.
+    std::atomic<int64_t> mDiagCallbackCount{0};
+    std::atomic<int64_t> mDiagCallbackOverBudget{0};
+    std::atomic<int64_t> mDiagCallbackMaxNanos{0};
+    std::atomic<int64_t> mDiagCallbackTotalNanos{0};
+    std::atomic<int64_t> mDiagCallbackBudgetNanos{0};
+    std::atomic<uint32_t> mDiagSpikeCount{0};
+    std::array<std::array<std::atomic<int64_t>, 4>, kDiagSpikeSlots> mDiagSpikes{};
+    std::atomic<int64_t> mDiagFedCallbacks{0};
+    std::atomic<int64_t> mDiagOverBudgetFed{0};
+    std::atomic<int64_t> mDiagOverBudgetNoFeed{0};
+    // Control-thread only, before requestStart(): no writer can retain a previous run's rows.
+    void clearDiagSpikes() {
+        mDiagSpikeCount.store(0, std::memory_order_relaxed);
+        for (auto &slot : mDiagSpikes) {
+            for (auto &field : slot) field.store(0, std::memory_order_relaxed);
+        }
+    }
     double mPhase = 0.0;
     // Written once on the control thread before the stream starts, then read
     // every callback on the real-time thread - atomic for consistency with
@@ -231,6 +327,11 @@ private:
     // the payload. The accepted one-callback TOCTOU shape documented for mScheduleTargets applies
     // identically here (a torn read self-corrects on the next callback/publish).
     static constexpr float kIdentityTempoEpsilon = 1e-3f;
+    // Defensive native range (Story 5.15). sharedCore normally supplies 0.9091..1.1112;
+    // native regression tests also exercise 0.75 and 1.5. Reject non-finite values and clamp
+    // positive finite values here before ledger arithmetic or SoundTouch's tempo division.
+    static constexpr float kMinCommittedTempo = 0.25f;
+    static constexpr float kMaxCommittedTempo = 4.0f;
     // One processor per deck, constructed at engine init (48 kHz stereo - matches the stream
     // contract; AD-16's ~100 ms processing latency is internal FIFO, never musical-timing math).
     std::array<soundtouch::SoundTouch, kMaxDecks> mSoundTouch{};
@@ -241,6 +342,75 @@ private:
     // Touched by the RT thread in stretchDeck and by control-thread resets AFTER the deck's
     // using-flag cleared (same one-callback window as above).
     std::array<std::atomic<float>, kMaxDecks> mAppliedTempo{};
+
+    // --- Story 5.15 (AD-16): input pacing for the stretch engaged path ---
+    //
+    // At committed tempo T the processor turns input into output at 1/T, so a callback that must
+    // EMIT framesThisCallback output frames has to be FED ceil(framesThisCallback * T) input
+    // frames - strictly more than one callback's worth whenever T > 1. Feeding from (and receiving
+    // into) the same one-callback buffer capped the supply at one callback, so at every T > 1 the
+    // receive legitimately came up short and onAudioReady silence-filled the difference: content
+    // was stretched correctly but playback stayed paced at the SOURCE tempo (measured on the Fold7:
+    // 169.97 BPM audible under a 176 BPM lock, +772 ms per 16 bars). The supply therefore comes
+    // from a per-deck staging buffer, sized once in the constructor, indexed by a ledger that is
+    // the frame-space twin of DesktopAudioEngine's `inputOwedFrames - stretchProducerConsumedInput`
+    // pacing (no wall clock involved - AD-20):
+    //     lookahead = max(kStretchLookaheadFrames, SoundTouch initial input requirement)
+    //     owed = ceil(producedFrames * T) + lookahead - fedFrames
+    //
+    // PRECONDITION (review patch): that identity only holds for ONE constant T, because `produced`
+    // is cumulative since the last reset. Held across a tempo change it re-prices history by
+    // `produced * (T1 - T0)`: upward that is a phantom debt repaid into the FIFO (latency drift, and
+    // `FIFOSampleBuffer::ensureCapacity` allocating on the real-time thread - AD-14), downward it
+    // makes `owed` permanently negative, i.e. a silent deck with no underrun counted. `stretchRead`
+    // therefore RE-ANCHORS `produced` against the processor's actual pending frames at each change:
+    //     buffered := unprocessedInput + readyOutput * T_new
+    //     produced := round((fed - buffered) / T_new)
+    // This prices ONLY the queued output at the new tempo, never the played history. Substituting
+    // the nominal lookahead for `buffered` is insufficient: queued output was made at T_old and
+    // TDStretch's input batch requirement changes with tempo. The lookahead is at least 4800 frames
+    // and at least SoundTouch's reported initial input requirement; the same feed cap repays any
+    // shortfall. Between changes the feed follows T times the output rate. The ledger coordinate
+    // may be negative if repriced queued output exceeds lifetime input; audible position never is
+    // re-anchored. This is the frame-space counterpart to desktop's pacing epoch (Story 5.14).
+    // Render-thread accounting; resetDeckStretcher clears it (live-reset race: deferred 5.15-W3).
+    static constexpr int64_t kStretchLookaheadFrames = 4800; // ~100 ms floor; desktop nominal value
+    // At sharedCore's max tempo (~1.1112), a 4096-frame read plus the fresh-prime slice needs
+    // ceil(4096 * 1.1112) + 1024 = 5576 frames. The test's 1.5 tempo needs at most 7168 for the
+    // same case. Both fit here; larger native ratios or an audible re-engagement use multiple
+    // staging passes within the same per-read feed cap.
+    static constexpr int32_t kStretchStagingFrames = 4096 * 2;
+    // How much input a SINGLE stretchRead call may take beyond its steady-state need
+    // (ceil(maxFrames * tempo)). This is the RT-cost guard, not a musical constant: the stream used
+    // to run this engine at 96-frame bursts (192-frame buffer, a 4 ms deadline on the Fold7) and
+    // the pre-buffer control measured max 8.599 ms, 352/13,102 callbacks over that 4 ms budget,
+    // and 217 xRuns. This cap spreads lookahead repayment; it does not bound SoundTouch's
+    // periodic bulk-pass cost, which still needs the larger output buffer. The cap is per CALL;
+    // the jog path calls stretchRead more than once per callback, so its effective per-callback
+    // ceiling is higher (deferred, 5.15-W1).
+    static constexpr int64_t kStretchFeedBurstFrames = 512;
+    // Extra input per read while a fresh load primes silently. Prime duration and discarded head
+    // depend on callback size, tempo and FIFO output; the 768-frame SINK buffer is not the callback
+    // size. Neither the old ~10 ms claim nor a fixed ~45-50 ms estimate is measured evidence.
+    static constexpr int64_t kStretchPrimeBurstFrames = 1024;
+    std::array<std::vector<float>, kMaxDecks> mStretchInput; // sized once, in the constructor
+    // Plain render-side accounting (control-side reset caveat above); read-side atomic mirrors below.
+    std::array<int64_t, kMaxDecks> mStretchFedFrames{};
+    std::array<int64_t, kMaxDecks> mStretchProducedFrames{};
+    // The tempo `mStretchProducedFrames` is currently priced in. 0 = no ledger yet (fresh reset).
+    // A mismatch with the committed tempo triggers the frame-space re-anchor described above.
+    std::array<float, kMaxDecks> mStretchLedgerTempo{};
+    // Read-side mirror of the ledger for stretchLedger()/JNI (diagnostics + tests only).
+    std::array<std::atomic<int64_t>, kMaxDecks> mDiagStretchFedFrames{};
+    std::array<std::atomic<int64_t>, kMaxDecks> mDiagStretchProducedFrames{};
+    std::array<std::atomic<int64_t>, kMaxDecks> mDiagStretchLookaheadFrames{};
+    // Prime state is reset with the stretcher. The initial mute decision is revoked as soon as
+    // the deck outputs audio (including at unity). The separate ever-sounded flag survives seeks;
+    // only clearDecodedTrackSource/stop clear it. Atomic because those boundaries are control-side.
+    std::array<int8_t, kMaxDecks> mStretchPrimeDecided{};
+    std::array<int8_t, kMaxDecks> mStretchMuteUntilPrimed{};
+    std::array<int8_t, kMaxDecks> mStretchPrimed{};
+    std::array<std::atomic<bool>, kMaxDecks> mStretchEverSounded{};
     // Envelope fixed storage + gate.
     std::array<std::atomic<int32_t>, kMaxDecks> mEnvelopeActive{};
     std::array<std::atomic<int64_t>, kMaxDecks> mEnvStartFrame{};
@@ -292,6 +462,44 @@ private:
     std::array<std::array<BiquadState, 2>, kMaxDecks> mEqMidState{};
     std::array<std::array<BiquadState, 2>, kMaxDecks> mEqTrebleState{};
 
+    // --- Story 5.13 (AD-25): per-deck jog rate-bend state ---
+    //
+    // COMMITTED bend (control-thread setters, gate-store like the envelope): the payload fields
+    // are stored before the release-store of mJogActive, so an observer that acquire-observes
+    // active==1 sees consistent values. Absent/revoked = identity (rate 1).
+    std::array<std::atomic<int32_t>, kMaxDecks> mJogActive{};
+    std::array<std::atomic<int64_t>, kMaxDecks> mJogStartFrame{};
+    std::array<std::atomic<int64_t>, kMaxDecks> mJogDurationFrames{};
+    std::array<std::atomic<int64_t>, kMaxDecks> mJogNetShiftFrames{};
+    // Seqlock version for the jog-bend payload (review patch, 5.13): the release-gate above only
+    // orders a 0->1 transition, so a RE-ANCHOR (active already 1) gave the render thread no ordering
+    // and it could read a torn (start, duration, netShift) triple. The control thread bumps this
+    // odd-before / even-after; the render side retries a bounded number of times on an odd or
+    // mismatched read (never an unbounded spin - AD-14).
+    std::array<std::atomic<uint32_t>, kMaxDecks> mJogSeq{};
+    static constexpr int kJogSeqRetries = 8;
+    // RENDER-THREAD-ONLY staging (never touched by the control thread; mirrors DesktopAudioEngine's
+    // per-DeckSource jog fields). Fixed-size, no allocation on the audio path (AD-14). mJogReadPos
+    // is the fractional read position (its integer part indexes mJogTape); mJogStartAbsFrame is the
+    // absolute audible frame at mJogTape[0], advanced by compaction so `start + floor(readPos)` is
+    // the true post-stretch tape position (AC-4). mJogEngaged = reading through the resampler.
+    static constexpr int32_t kJogTapeBlockFrames = 256;
+    static constexpr int32_t kJogTapeCapacityFrames = kJogTapeBlockFrames + 4;
+    std::array<std::array<float, kJogTapeCapacityFrames * 2>, kMaxDecks> mJogTape{};
+    std::array<int32_t, kMaxDecks> mJogTapeLen{};
+    std::array<double, kMaxDecks> mJogReadPos{};
+    std::array<int64_t, kMaxDecks> mJogStartAbsFrame{};
+    std::array<bool, kMaxDecks> mJogEngaged{};
+    std::array<bool, kMaxDecks> mJogRingDry{};
+    // The rate law is keyed on OUTPUT frames elapsed since the bend's onset (the memlog's "integrated
+    // against the deck's audible output frames"), so the integral of (rate-1) over the window is
+    // exactly netShiftFrames (AC-1) and the profile starts at unity at every onset/re-anchor (AC-4).
+    // These four mirror DesktopAudioEngine's DeckSource.jogOutPos/jogBendApplied exactly.
+    std::array<int64_t, kMaxDecks> mJogOutPos{};
+    std::array<int64_t, kMaxDecks> mJogAppliedStart{};
+    std::array<int64_t, kMaxDecks> mJogAppliedDuration{};
+    std::array<int64_t, kMaxDecks> mJogAppliedNetShift{};
+
     /** Story 2.19: evaluates the Direct-Form-I difference equation for one sample through one
      *  band's filter, mirroring `BiquadState.process()` in sharedCore's `Biquad.kt` EXACTLY -
      *  keep both in sync if this ever changes. Static + pure; the only mutation is to [state]. */
@@ -304,12 +512,55 @@ private:
      *  engagement. Callers clear the deck's using-flag FIRST (one-callback TOCTOU, disclosed). */
     void resetDeckStretcher(int32_t deckIndex);
     /** Story 3.4: routes one chunk through the deck's processor; returns OUTPUT frames written
-     *  to [target] (<= maxFrames). A short receive is FIFO latency, not starvation. */
-    int32_t stretchDeck(int32_t deckIndex, float *target, int32_t framesIn, int32_t maxFrames);
+     *  to [output] (<= maxFrames). [input] and [output] must NOT alias: the engaged path feeds
+     *  more than one callback's worth of input (Story 5.15). A short receive is FIFO latency, not
+     *  starvation - only the caller's raw ring read can prove starvation (see stretchRead).
+     *  stretchRead applies its single validated tempo before any feed/drain pass. */
+    int32_t stretchDeck(int32_t deckIndex, const float *input, int32_t framesIn, float *output, int32_t maxFrames);
+    /** Story 5.15: one callback's (or one jog-tape block's) worth of stretched audio, fed from the
+     *  deck's decode-ahead ring at the ledger rate above. [rawFramesOut] is how many INPUT frames
+     *  were taken; [ringDryOut] is the honest starvation signal (the ring could not supply what the
+     *  committed tempo owed). [primingOut] is true while the processor cannot yet deliver a
+     *  continuous buffer (see the first-beep fix in the .cpp). Never allocates, never blocks (AD-14). */
+    int32_t stretchRead(int32_t deckIndex, float *output, int32_t maxFrames, int32_t &rawFramesOut, bool &ringDryOut, bool &primingOut);
     /** Story 3.4 / Story 3.10: desktop GainRamp.gainAt parity (hold startGain before startFrame,
      *  linear between, hold endGain past endFrame; degenerate span falls back to endGain). Static +
      *  pure so the callback does pure index math only (AD-14). */
     static float envelopeGainAt(int64_t position, int64_t startFrame, int64_t endFrame, float startGain, float endGain);
+
+    // --- Story 5.13 (AD-25): per-deck jog rate-bend resampler (render-thread-only state below) ---
+
+    /** Story 5.13: half-sine bend rate law - the SYNCHRONIZED C++ port of sharedCore's
+     *  `JogBendMath.rateAt` (keep both in sync). Before/at-or-past the window, or on a degenerate
+     *  span, returns unity. `rate = 1 + A·sin(π·s)` with `A = netShiftFrames·π/(2·durationFrames)`;
+     *  ∫(rate−1) over the window equals netShiftFrames exactly. Static + pure (AD-14). */
+    static float jogRateAt(int64_t frame, int64_t startFrame, int64_t durationFrames, int64_t netShiftFrames);
+
+    /** Story 5.13: reads one block of the deck's pre-EQ "tape" (raw decode ring, then through the
+     *  deck's stretcher when active) into [out] at [outOffsetFrames]. Sets [mJogRingDry] as the
+     *  honest starvation signal (identity: a short ring read; stretch: an empty decode-ahead).
+     *  Mirrors DesktopAudioEngine.routeThroughStretcher's role as the jog tape source. */
+    int32_t produceJogTape(int32_t deckIndex, float *out, int32_t outOffsetFrames, int32_t maxFrames);
+
+    /** Story 5.13: compacts the deck's jog tape (drops the consumed integer prefix, advancing the
+     *  absolute-frame anchor) then pulls one block. Preserves the sub-frame interpolation phase. */
+    void refillJogTape(int32_t deckIndex);
+
+    /** Story 5.13: engages the jog path for [deckIndex] - resets staging state and anchors the
+     *  absolute-frame origin to the deck's current audible position. */
+    void engageJog(int32_t deckIndex);
+
+    /** Story 5.13: clears the deck's jog staging state on stop/restart/clear/seek. */
+    void resetJogState(int32_t deckIndex);
+
+    /** Story 5.13: consumes [frames] output frames from the deck's jog tape at the bend rate,
+     *  writing them to [target]; sets [tapeAdvanceOut] to the fractional-rate tape consumed (the
+     *  audible-counter advance, AC-4). Returns OUTPUT frames produced (short only on starvation). */
+    int32_t applyJogResample(int32_t deckIndex, float *target, int32_t frames, int64_t &tapeAdvanceOut);
+
+    /** Story 5.13: lossless handoff back to the plain read path the chunk after a bend is revoked -
+     *  any carry heads this chunk, the rest comes from a normal read. Returns OUTPUT frames. */
+    int32_t drainAndDisengageJog(int32_t deckIndex, float *target, int32_t frames);
 };
 
 } // namespace ocbp

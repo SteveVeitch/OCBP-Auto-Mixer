@@ -25,6 +25,18 @@ private const val UNDERRUN_WATCH_INTERVAL_MS = 250L
  * control thread.
  */
 class OboeAudioEngine : AudioEnginePort {
+    /** Diagnostic-only, allocation and readback strictly off callback, while stopped. */
+    fun configureDiagnosticCapture(capacityFrames: Int) {
+        check(!running.get())
+        require(capacityFrames in 0..48_000 * 600)
+        nativeConfigureDiagnosticCapture(capacityFrames)
+    }
+    fun readDiagnosticPcm(): FloatArray { check(!running.get()); return nativeReadDiagnosticPcm() }
+    /** start master, overflow, first master deck 1/2, first tape position deck 1/2. */
+    fun readDiagnosticTelemetry(): LongArray { check(!running.get()); return nativeReadDiagnosticTelemetry() }
+    private external fun nativeConfigureDiagnosticCapture(frames: Int)
+    private external fun nativeReadDiagnosticPcm(): FloatArray
+    private external fun nativeReadDiagnosticTelemetry(): LongArray
     private val snapshotHolder = SnapshotHolder()
     // Re-entry guard mirroring DesktopAudioEngine's pattern - the native side
     // (OboeEngine::start()) also now stops/closes an already-open stream
@@ -108,11 +120,45 @@ class OboeAudioEngine : AudioEnginePort {
                 ),
             )
         }
+        // Story 5.13 (AD-25): push each deck's committed jog rate-bend across JNI as data (a
+        // control-thread crossing, never per-callback). Absent entries revoke to identity (rate 1),
+        // mirroring the tempo/envelope revoke-not-empty rule above; a paused/stopped deck therefore
+        // never carries a stale bend.
+        for (deckId in DeckId.entries) {
+            val bend = snapshot.jogBends[deckId]
+            if (bend == null) {
+                nativeClearDeckJogBend(deckId.deckIndex())
+            } else {
+                nativeSetDeckJogBend(deckId.deckIndex(), bend.startFrame, bend.durationFrames, bend.netShiftFrames)
+            }
+        }
     }
 
     override fun currentFrame(): Long = nativeGetFrameCount()
 
     override fun underrunCount(): Long = nativeGetUnderrunCount()
+
+    /** Story 5.15 (diagnostics): engine-side starvation alone (a deck's decode-ahead ring could not
+     *  supply what the committed tempo owed). Visible in a diagnostic PCM capture. */
+    fun stubUnderrunCount(): Long = nativeGetStubUnderrunCount()
+
+    /** Story 5.15 (diagnostics): AAudio's stream-level xRun count alone (the sink missed its
+     *  deadline). Audible crackle with a clean captured PCM is this, never [stubUnderrunCount]. */
+    fun streamXRunCount(): Long = nativeGetStreamXRunCount()
+
+    /** Story 5.15 (diagnostics): [count, budgetNanos, overBudget, maxNanos, totalNanos] for the
+     *  real-time callback - attributes a sink xRun to render cost vs. thread descheduling. */
+    fun callbackStats(): LongArray = nativeGetCallbackStats()
+
+    /** Story 5.15 (diagnostics): the last over-budget callbacks' shape -
+     *  `[spikeCount, fedCallbacks, overBudgetFed, overBudgetNoFeed, (index, durationNanos,
+     *  fedFrames, producedFrames) x min(spikeCount, 16)]`. Live per-field snapshots may span callbacks. */
+    fun diagSpikes(): LongArray = nativeGetDiagSpikes()
+
+    /** Story 5.15 (review patch, diagnostics): one deck's stretch feed ledger as
+     *  `[fedFrames, producedFrames, lookaheadFrames]`. After priming, `(fed - lookahead) / produced`
+     *  approximates the tempo; `produced` is re-anchored on tempo changes, not a lifetime count. */
+    fun stretchLedger(deckId: DeckId): LongArray = nativeGetStretchLedger(deckId.deckIndex())
 
     /** Story 2.13 (Prep D, AD-20): see `AudioEnginePort.audiblePositionFrames`'s KDoc for the
      *  exact semantics this native call exposes through the port. */
@@ -168,6 +214,11 @@ class OboeAudioEngine : AudioEnginePort {
     private external fun nativeSetTestSignal(amplitude: Float, frequencyHz: Float)
     private external fun nativeGetFrameCount(): Long
     private external fun nativeGetUnderrunCount(): Long
+    private external fun nativeGetStubUnderrunCount(): Long
+    private external fun nativeGetStreamXRunCount(): Long
+    private external fun nativeGetCallbackStats(): LongArray
+    private external fun nativeGetDiagSpikes(): LongArray
+    private external fun nativeGetStretchLedger(deckIndex: Int): LongArray
     private external fun nativeGetAudiblePositionFrames(deckIndex: Int): Long
     private external fun nativeSetDeckSchedule(deckIndex: Int, baseCompletedTargets: Int, targets: LongArray)
     private external fun nativeGetCompletedScheduleTargets(deckIndex: Int): Int
@@ -176,6 +227,8 @@ class OboeAudioEngine : AudioEnginePort {
     private external fun nativeClearDeckEnvelope(deckIndex: Int)
     private external fun nativeSetMasterVolume(volume: Float)
     private external fun nativeSetDeckCrossfaderGain(deckIndex: Int, gain: Float)
+    private external fun nativeSetDeckJogBend(deckIndex: Int, startFrame: Long, durationFrames: Long, netShiftFrames: Long)
+    private external fun nativeClearDeckJogBend(deckIndex: Int)
     private external fun nativeSetDeckEqCoefficients(deckIndex: Int, coefficients: FloatArray)
     private external fun nativeGetSampleRate(): Int
     private external fun nativeGetFramesPerBurst(): Int

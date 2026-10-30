@@ -54,6 +54,15 @@ data class RenderSnapshot(
      * — same "absent = identity" convention as every other per-deck map here.
      */
     val eqCoefficients: Map<DeckId, DeckEqCoefficients> = emptyMap(),
+    /**
+     * Story 5.13 (AD-25): each deck's committed jog rate-bend ([JogBend]), evaluated by the render
+     * side as a consumer-side fractional resampler immediately after the read/stretch stage and
+     * BEFORE [eqCoefficients] (AD-2's chain order: stretch → jog-bend → EQ → gain). Absent entry =
+     * identity (no bend) — the same "absent = identity" convention as every other per-deck map
+     * here. Keyed in master-audible frame space ([AudioEnginePort.audiblePositionFrames]). Never
+     * mutated after publish; a stale entry past its window evaluates as identity (AC-7).
+     */
+    val jogBends: Map<DeckId, JogBend> = emptyMap(),
 )
 
 /**

@@ -25,6 +25,26 @@ import kotlin.math.round
  * is already correct for the moment it lands. Do not "fix" this by ignoring tempo.
  */
 object BarPhaseMath {
+    /** Musical boundaries share the committed grid's rounded beat-spacing lane. */
+    fun sourceGridBoundaryToAudible(sourceFrame: Long, grid: BeatGrid, tempo: Float): Long? {
+        if (sourceFrame < grid.startFrame || grid.startFrame < 0L || grid.intervalFrames <= 0L ||
+            (sourceFrame - grid.startFrame) % grid.intervalFrames != 0L) return null
+        val beat = effectiveBeatIntervalFrames(grid, tempo)
+        val anchor = audibleAnchorFrames(grid, tempo)
+        val index = (sourceFrame - grid.startFrame) / grid.intervalFrames
+        if (beat <= 0L || anchor < 0L || index > (Long.MAX_VALUE - anchor) / beat) return null
+        return anchor + index * beat
+    }
+
+    /** Source -> post-stretch tape coordinate. AD-25's bend is already integrated into
+     * audiblePositionFrames by the consumer (the counter advances by actual tape consumption),
+     * so subtracting an accumulated jog shift here would apply it twice. */
+    fun sourceToAudibleFrame(sourceFrame: Long, tempo: Float): Long? {
+        if (sourceFrame < 0L || !tempo.isFinite() || tempo <= 0f) return null
+        val target = sourceFrame.toDouble() / tempo.toDouble()
+        if (!target.isFinite() || target >= Long.MAX_VALUE.toDouble()) return null
+        return round(target).toLong()
+    }
 
     /** Beats per bar (4/4 assumption — see class KDoc). The only place this number exists. */
     const val BEATS_PER_BAR = 4

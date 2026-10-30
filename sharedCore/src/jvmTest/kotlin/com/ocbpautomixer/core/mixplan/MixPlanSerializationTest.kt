@@ -29,6 +29,8 @@ class MixPlanSerializationTest {
             chosenKey = "8A",
             matchType = MatchType.HARMONIC,
             analysisPending = false,
+            structureSchedule = StructureScheduleDecision(48_000L, 96_000L, 48_000L, 100_000L,
+                100_000L, true, true, "phrase", 1f, "bass-swap", "bass-swap", 9600L),
         )
 
         val serialized = json.encodeToString(plan)

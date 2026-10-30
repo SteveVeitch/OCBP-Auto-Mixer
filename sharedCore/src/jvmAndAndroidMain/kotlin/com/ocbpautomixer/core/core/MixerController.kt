@@ -1,5 +1,7 @@
 package com.ocbpautomixer.core.core
 
+import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
+import com.ocbpautomixer.core.analysis.PhraseMapDoc
 import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
 import com.ocbpautomixer.core.audio.AudioEnginePort
 import com.ocbpautomixer.core.audio.CrossfaderCurve
@@ -8,9 +10,12 @@ import com.ocbpautomixer.core.audio.DeckSchedule
 import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.audio.EqCurve
 import com.ocbpautomixer.core.audio.GainRamp
+import com.ocbpautomixer.core.audio.JogBend
+import com.ocbpautomixer.core.audio.JogBendMath
 import com.ocbpautomixer.core.audio.MixSchedule
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.schedule.BarPhaseMath
+import com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlanner
 import com.ocbpautomixer.core.core.schedule.DeckEqAutomation
 import com.ocbpautomixer.core.core.schedule.TransitionPattern
 import com.ocbpautomixer.core.core.schedule.TransitionPatternRegistry
@@ -35,6 +40,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -78,6 +84,19 @@ internal val ANALYSIS_DISPATCHER: kotlinx.coroutines.CoroutineDispatcher by lazy
             priority = Thread.MIN_PRIORITY
         }
     }.asCoroutineDispatcher()
+}
+
+/** Story 7.3: required analysis queued or running on [ANALYSIS_DISPATCHER]. Library warm-up never
+ * starts a new track while this is non-zero (the dispatcher itself is FIFO with no priorities). */
+internal val REQUIRED_ANALYSIS_IN_FLIGHT = java.util.concurrent.atomic.AtomicInteger()
+
+internal suspend fun <T> trackRequiredAnalysis(block: suspend () -> T): T {
+    REQUIRED_ANALYSIS_IN_FLIGHT.incrementAndGet()
+    try {
+        return block()
+    } finally {
+        REQUIRED_ANALYSIS_IN_FLIGHT.decrementAndGet()
+    }
 }
 
 /**
@@ -203,6 +222,14 @@ class MixerController(
      * [restoreSession] is a no-op (nothing was loaded through a store).
      */
     private val sessionStore: SessionStore? = null,
+    private val sessionId: String = Uuid.random().toString(),
+    /** Story 7.3: background measured-grid warm-up of the library. Off by default so tests of
+     * earlier stories construct the controller unchanged; production wiring enables it. */
+    private val libraryWarmUpEnabled: Boolean = false,
+    /** Story 7.3: pause between warm-up tracks and while blocked (pacing, not musical timing). */
+    private val warmUpPacingMs: Long = DEFAULT_WARM_UP_PACING_MS,
+    /** Story 7.3 review: how long an idle (drained/blocked) warm-up waits before re-checking. */
+    private val warmUpIdleRecheckMs: Long = DEFAULT_WARM_UP_IDLE_RECHECK_MS,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val store = MixerStore()
@@ -213,7 +240,6 @@ class MixerController(
      * for every `requestMixCycle` the UI triggers. Random per app launch by design: a killed/
      * restarted app starts a fresh session (Story 4.1 owns restore semantics).
      */
-    private val sessionId: String = Uuid.random().toString()
 
     /**
      * Story 4.1 review P2: idempotency guard for [restoreSession] — restore runs exactly once per
@@ -377,6 +403,16 @@ class MixerController(
      */
     private val automationEnvelopes = ConcurrentHashMap<DeckId, GainRamp>()
 
+    // Story 5.13 (AD-25/AC-6): per-deck accumulated jog net-shift ledger, in frames — the running
+    // sum of the netShiftFrames of every bend committed within one ControlId.PHASE engagement
+    // window. Clamped to ±one effective beat so a tap-and-hold can never net-shift a deck more than
+    // ±1 beat before the PHASE resume timer resets it (additional nudges past the cap are clamped,
+    // never queued). Reset to zero on Command.PhaseAutomationResumed (the 3s resume timer), on a
+    // track load, and on stop/reset. ConcurrentHashMap (not a plain map) for the same reason as
+    // automationEnvelopes: it is read/written from the UI-thread nudge path AND the resume
+    // coroutine, which runs on Dispatchers.Default.
+    private val jogBendLedger = ConcurrentHashMap<DeckId, Long>()
+
     // handoff/sprint-change 2026-09-09 (Fix 3): per-deck natural end-of-stream teardown state —
     // edge-triggered latch so a drained dead deck clears its decoded source exactly once, and is
     // re-armed when a re-load brings isAtEndOfStream back false. Same ConcurrentHashMap rationale
@@ -496,6 +532,96 @@ class MixerController(
         val snapshot = lastPublishedSnapshot.copy(envelopes = merged)
         audioEnginePort.publish(snapshot)
         lastPublishedSnapshot = snapshot
+    }
+
+    /**
+     * Story 5.13 (AD-25/AC-3/AC-7): commits/revokes one deck's committed jog rate-bend on
+     * [RenderSnapshot.jogBends], under the same [publishLock]-serialized, read-modify-write,
+     * whole-snapshot-swap discipline as [publishEnvelopeChange]. `null` = revoke (removed from the
+     * map — absent means identity, the same revoke-not-empty rule as `schedule`/`tempos`/
+     * `envelopes`/`eqCoefficients`). RENDER-ONLY: the bend is a control→render artifact; nothing is
+     * recorded in [MixerState] (`jogPhaseOffset` remains the UI's own offset, AC-8).
+     */
+    private fun publishJogBend(deckId: DeckId, bend: JogBend?) {
+        synchronized(publishLock) { publishJogBendLocked(deckId, bend) }
+    }
+
+    /**
+     * [publishJogBend]'s body. The caller MUST hold [publishLock] so a ledger read-modify-write and
+     * its publish are one atomic step (review patch, 5.13: `commitJogBend` runs on the command
+     * thread while `revokeJogBend` also runs from the PHASE-resume coroutine — an unguarded
+     * read-modify-write could lose an update and strand a phantom ledger entry).
+     */
+    private fun publishJogBendLocked(deckId: DeckId, bend: JogBend?) {
+        val merged = lastPublishedSnapshot.jogBends.toMutableMap()
+        if (bend == null) merged.remove(deckId) else merged[deckId] = bend
+        val snapshot = lastPublishedSnapshot.copy(jogBends = merged)
+        audioEnginePort.publish(snapshot)
+        lastPublishedSnapshot = snapshot
+    }
+
+    /**
+     * Story 5.13 (AD-25/AC-6/AC-7): revokes [deckId]'s committed bend AND clears its ledger — the
+     * "no stale bend may resume on unpause" rule (AC-7). Called on pause/stop, on a track load, on
+     * a reset, and when the PHASE resume timer fires after a bend's window has elapsed. The ledger
+     * removal and the publish share one [publishLock] critical section (review patch, 5.13).
+     */
+    private fun revokeJogBend(deckId: DeckId) {
+        synchronized(publishLock) {
+            jogBendLedger.remove(deckId)
+            publishJogBendLocked(deckId, null)
+        }
+    }
+
+    /**
+     * Story 5.13 (AD-25/AC-1/AC-3/AC-5/AC-6): derives and commits one jog nudge's rate-bend.
+     *
+     * Reads the audible reference from [DeckState] ONLY — the deck's committed [DeckState.tempo] and
+     * its [DeckState.beatGrid]/[DeckState.bpm] (AC-5's exact "neither a beat grid nor a BPM in
+     * DeckState" no-op case). [JogBendMath] derives the one-beat window
+     * ([JogBendMath.beatIntervalFrames]) and the net-shift magnitude
+     * ([JogBendMath.netShiftForBeat], ±1/8 beat); the sign comes from [delta] (`+` = forward/right),
+     * and the UI's own magnitude is deliberately ignored (the audible magnitude is the beat-derived
+     * one, not the UI's small tap delta).
+     *
+     * The requested shift is clamped against the per-deck ledger (±one beat, AC-6); a nudge that
+     * would exceed the cap is clamped to the remaining headroom and re-anchors a fresh bend at the
+     * deck's CURRENT true audible position ([AudioEnginePort.audiblePositionFrames] — never
+     * `Deck.positionFrames`, never `currentFrame`, AC-3). Only a PLAYING deck is bent: a paused/held
+     * deck's rate is frozen by the render path, so committing a bend for it could only leave a stale
+     * bend to fire on unpause (AC-7). Every early return here leaves the control path (the
+     * `DeckJogNudged` dispatch and the PHASE resume timer) untouched — those run in [onJogNudge].
+     */
+    private fun commitJogBend(deckId: DeckId, delta: Float) {
+        val deckState = store.state.value.decks[deckId] ?: return
+        if (deckState.nowPlayingTrackId == null) return
+        if (deckState.transportState != DeckTransportState.PLAYING) return
+        val beatInterval = JogBendMath.beatIntervalFrames(deckState.tempo, deckState.bpm, deckState.beatGrid)
+        if (beatInterval <= 0L) return
+        val stepFrames = JogBendMath.netShiftForBeat(deckState.tempo, deckState.bpm, deckState.beatGrid)
+        if (stepFrames == 0L || delta == 0f) return
+        val direction = if (delta < 0f) -1L else 1L
+        val startFrame = audioEnginePort.audiblePositionFrames(deckId)
+        synchronized(publishLock) {
+            val current = jogBendLedger[deckId] ?: 0L
+            val clamped = (current + direction * stepFrames).coerceIn(-beatInterval, beatInterval)
+            val step = clamped - current
+            if (step == 0L) return // already at the ±one-beat cap: clamped, never queued (AC-6)
+            // Carry the prior bend's unrealized remainder into the re-anchored bend so a rapid
+            // tap-and-hold does not abandon it (review patch 2026-10-17: carry, DJ-feel). The
+            // published net shift is `remainder + this step`; the LEDGER advances by `step` ONLY —
+            // the remainder was already debited by the prior commit, so adding it to the ledger too
+            // would double-count it. The render restarts its rate profile at unity on any bundle
+            // change, so folding the remainder into the new window's net shift is the only way to
+            // realize it (AD-25: one committed bend per deck).
+            val prior = lastPublishedSnapshot.jogBends[deckId]
+            val carry = if (prior != null) JogBendMath.unrealizedRemainder(prior, startFrame) else 0L
+            jogBendLedger[deckId] = clamped
+            publishJogBendLocked(
+                deckId,
+                JogBend(startFrame = startFrame, durationFrames = beatInterval, netShiftFrames = carry + step),
+            )
+        }
     }
 
     /**
@@ -696,6 +822,7 @@ class MixerController(
                 store.dispatch(Command.DeckMessage(deckId, Command.CANNOT_PLAY_MESSAGE))
                 continue
             }
+            markTrackActive(trackId)
             loadJobs[deckId]?.cancel()
             loadJobs[deckId] = scope.launch {
                 audioEnginePort.clearDecodedTrackSource(deckId)
@@ -781,6 +908,7 @@ class MixerController(
         // state (default or otherwise) — the user must never need to touch either control once
         // before it takes audible effect.
         publishMixerLevels()
+        startLibraryWarmUp()
         scope.launch {
             runCatching { audioEnginePort.start() }.onFailure { onEngineStartFailed() }
         }
@@ -893,6 +1021,10 @@ class MixerController(
         // find the identical bug class again for these two controls).
         cancelTempoResumeJobs(deckId)
         cancelPhaseResumeJobs(deckId)
+        // Story 5.13 (AC-7): a track load is a fresh phase engagement — revoke any bend committed
+        // on the outgoing track and clear its ledger (the cancelled PHASE timer above can no
+        // longer do it).
+        revokeJogBend(deckId)
         // Story 2.26: same stale-glow-after-track-change fix for the gain fader's resume timer.
         cancelGainResumeJobs(deckId)
         // review, code review 2026-08-15: cancel any still-in-flight load for this deck before
@@ -903,6 +1035,7 @@ class MixerController(
         // AD-4) — placed AFTER the can-load gate above, so a rejected tap leaves an armed window
         // untouched.
         interruptArmedTransition()
+        markTrackActive(trackId)
         loadJobs[deckId]?.cancel()
         loadJobs[deckId] = scope.launch {
             audioEnginePort.clearDecodedTrackSource(deckId)
@@ -978,6 +1111,7 @@ class MixerController(
                         // engine-start, or nothing (other deck PAUSED); disengaged means the tap
                         // never engages anything.
                         handleManualLoadWhileEngaged(deckId)
+                        if (resolution.structureRefreshNeeded) refreshStructureInBackground(trackId, source)
                     }
 
                     is TrackAnalysisResolver.Resolution.NeedsDetection -> {
@@ -987,8 +1121,8 @@ class MixerController(
                         // threads (shared Dispatchers.IO did — starving them, AD-13 underruns, and
                         // off-beat mixes). ANALYSIS_DISPATCHER is a dedicated Thread.MIN_PRIORITY
                         // daemon; structured cancellation is preserved (child launch cancellation).
-                        val detected = withContext(ANALYSIS_DISPATCHER) {
-                            trackAnalysisResolver.detectAndPersist(trackId, source)
+                        val detected = trackRequiredAnalysis {
+                            withContext(ANALYSIS_DISPATCHER) { trackAnalysisResolver.detectAndPersist(trackId, source) }
                         }
                         if (detected is TrackAnalysisResolver.Resolution.Detected) {
                             store.dispatch(
@@ -1022,6 +1156,168 @@ class MixerController(
         }
     }
 
+    private val structureRefreshJobs = ConcurrentHashMap<Long, Job>()
+
+    /** Story 7.3: per-track promotion jobs (warm-up/scan); cancelled when their track activates. */
+    private val promotionJobs = ConcurrentHashMap<Long, Job>()
+
+    /** Story 7.3 (AD-27 amendment): one lock orders "a deck is about to read this track's grid"
+     * against "promotion publishes a new grid". Every activation path calls [markTrackActive]
+     * before its first grid read; a promotion publishes only if its track's epoch is unchanged since
+     * capture began and the track is neither on a deck nor armed. */
+    private val activationLock = Any()
+    private val activationEpochs = HashMap<Long, Long>()
+    private var activationCounter = 0L
+
+    private fun markTrackActive(trackId: Long) {
+        synchronized(activationLock) { activationEpochs[trackId] = ++activationCounter }
+        promotionJobs[trackId]?.cancel()
+    }
+
+    private fun isTrackActiveLocked(trackId: Long): Boolean =
+        store.state.value.decks.values.any { it.nowPlayingTrackId == trackId } || lastArmedCommit?.track?.id == trackId ||
+            mixCycleEngine?.inFlightCandidateTrackId == trackId
+
+    internal fun promotionGuardFor(trackId: Long): TrackAnalysisResolver.PromotionGuard {
+        val epoch = synchronized(activationLock) { activationEpochs[trackId] }
+        return object : TrackAnalysisResolver.PromotionGuard {
+            override fun isInactive(trackId: Long): Boolean = synchronized(activationLock) {
+                !isTrackActiveLocked(trackId) && activationEpochs[trackId] == epoch
+            }
+            override fun publishIfInactive(trackId: Long, publish: () -> Boolean): Boolean? = synchronized(activationLock) {
+                if (isTrackActiveLocked(trackId) || activationEpochs[trackId] != epoch) null else publish()
+            }
+        }
+    }
+
+    private var warmUpJob: Job? = null
+    private val warmUpAttempts = ConcurrentHashMap<Long, Int>()
+    private val warmUpWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    private fun isTrackActive(trackId: Long): Boolean = synchronized(activationLock) { isTrackActiveLocked(trackId) }
+
+    /** Story 7.3: one promotion per track at a time, deduplicated with optional refresh jobs.
+     * Returns null when another structure job already owns the track. */
+    private suspend fun promoteTrack(trackId: Long, source: AudioSource): TrackAnalysisResolver.PromotionOutcome? {
+        val job = synchronized(structureRefreshJobs) {
+            if (structureRefreshJobs[trackId]?.isActive == true || promotionJobs[trackId]?.isActive == true) return null
+            val guard = promotionGuardFor(trackId)
+            val job = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                withContext(ANALYSIS_DISPATCHER) { trackAnalysisResolver.promoteIfEligible(trackId, source, guard) }
+            }
+            promotionJobs[trackId] = job
+            job.invokeOnCompletion { promotionJobs.remove(trackId, job) }
+            job.start()
+            job
+        }
+        return try {
+            job.await()
+        } catch (e: CancellationException) {
+            kotlin.coroutines.coroutineContext.ensureActive()
+            TrackAnalysisResolver.PromotionOutcome.Discarded
+        }
+    }
+
+    private sealed interface WarmUpPick {
+        data class Next(val trackId: Long, val source: AudioSource) : WarmUpPick
+        /** Eligible work exists but is blocked right now (active track, required work, scan). */
+        data object Blocked : WarmUpPick
+        data object Drained : WarmUpPick
+    }
+
+    /** Nearest-to-play first: the picker's ranking against the playing deck, then library order. */
+    private fun nextWarmUpPick(): WarmUpPick {
+        val library = libraryRepository ?: return WarmUpPick.Drained
+        val tracks = runCatching { library.list() }.getOrDefault(emptyList())
+        val playing = store.state.value.decks.values.firstOrNull {
+            it.transportState == DeckTransportState.PLAYING && it.nowPlayingTrackId != null
+        }
+        val engine = mixCycleEngine
+        val ranked = if (playing != null && engine != null) {
+            runCatching {
+                engine.rankForWarmUp(sessionId, lastMixCycleFilter, playing.nowPlayingTrackId!!,
+                    playing.bpm, playing.bpm?.let { it * playing.tempo })
+            }.getOrDefault(emptyList())
+        } else emptyList()
+        val rank = ranked.withIndex().associate { (i, id) -> id to i }
+        var blocked = false
+        for (track in tracks.sortedBy { rank[it.id] ?: Int.MAX_VALUE }) {
+            if ((warmUpAttempts[track.id] ?: 0) >= WARM_UP_MAX_ATTEMPTS) continue
+            val row = runCatching { analysisRepository.loadAnalysis(track.id) }.getOrNull() ?: continue
+            if (!trackAnalysisResolver.isPromotionEligible(row)) continue
+            if (isTrackActive(track.id) || structureRefreshJobs[track.id]?.isActive == true) {
+                blocked = true
+                continue
+            }
+            return WarmUpPick.Next(track.id, audioSourceFor(track.uri))
+        }
+        return if (blocked) WarmUpPick.Blocked else WarmUpPick.Drained
+    }
+
+    private fun warmUpMayStart(): Boolean =
+        REQUIRED_ANALYSIS_IN_FLIGHT.get() == 0 && libraryScanJob?.isActive != true
+
+    /** Story 7.3 (AC-6/7): background measured-grid warm-up. One track at a time on the analysis
+     * lane, yielding to required analysis and library scans, paced, and convergent: completed
+     * outcomes leave the eligible set and failures are capped per process. Idles until re-armed. */
+    private fun startLibraryWarmUp() {
+        if (!libraryWarmUpEnabled || libraryRepository == null || warmUpJob?.isActive == true) return
+        warmUpJob = scope.launch {
+            while (isActive) {
+                try {
+                    if (!warmUpMayStart()) {
+                        delay(warmUpPacingMs)
+                        continue
+                    }
+                    when (val pick = nextWarmUpPick()) {
+                        // Drained/Blocked re-check on a slow bounded cadence so newly analysed,
+                        // ingested or unloaded tracks are picked up without a scan (and a queue whose
+                        // only eligible track is on a deck does not re-scan the library every second).
+                        is WarmUpPick.Drained, is WarmUpPick.Blocked ->
+                            kotlinx.coroutines.withTimeoutOrNull(warmUpIdleRecheckMs) { warmUpWake.receive() }
+                        is WarmUpPick.Next -> {
+                            val outcome = promoteTrack(pick.trackId, pick.source)
+                            // Only genuine failures consume attempts: a dedupe skip (null) or a
+                            // Discarded result (track activated / row changed) is retried later.
+                            if (outcome == TrackAnalysisResolver.PromotionOutcome.Unavailable ||
+                                outcome == TrackAnalysisResolver.PromotionOutcome.Failed
+                            ) {
+                                warmUpAttempts.merge(pick.trackId, 1, Int::plus)
+                            }
+                            delay(warmUpPacingMs)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logObs("WARM-UP: iteration failed — ${e::class.simpleName}: ${e.message}")
+                    delay(warmUpPacingMs)
+                }
+            }
+        }
+    }
+
+    /** Re-arm an idle warm-up (library changed, e.g. after a scan); restarts it if it ever died. */
+    private fun wakeLibraryWarmUp() {
+        startLibraryWarmUp()
+        warmUpWake.trySend(Unit)
+    }
+
+    /** Optional enrichment is a sibling job: playback/arming never awaits the side capture. */
+    private fun refreshStructureInBackground(trackId: Long, source: AudioSource) {
+        synchronized(structureRefreshJobs) {
+            if (structureRefreshJobs[trackId]?.isActive == true) return
+            // Story 7.3 review: this track is active — an in-flight promotion for it is stale work.
+            promotionJobs[trackId]?.cancel()
+            val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                withContext(ANALYSIS_DISPATCHER) { trackAnalysisResolver.refreshStructureIfNeeded(trackId, source) }
+            }
+            structureRefreshJobs[trackId] = job
+            job.invokeOnCompletion { structureRefreshJobs.remove(trackId, job) }
+            job.start()
+        }
+    }
+
     /** Ports `App.kt#onPlayPause`'s exact pre-Story-2.5 logic. */
     fun onPlayPause(deckId: DeckId) {
         val deck = decks[deckId] ?: return
@@ -1035,6 +1331,9 @@ class MixerController(
             deck.pause()
             audioEnginePort.setDecodedSourcePaused(deckId, true)
             store.dispatch(Command.DeckPaused(deckId))
+            // Story 5.13 (AC-7): a paused deck must never carry a stale jog bend that would resume
+            // on unpause — revoke the committed bend and clear its ledger here.
+            revokeJogBend(deckId)
         } else {
             audioEnginePort.setDecodedSourcePaused(deckId, false)
             deck.play()
@@ -1074,6 +1373,8 @@ class MixerController(
             deck.pause()
             audioEnginePort.setDecodedSourcePaused(deckId, true)
             store.dispatch(Command.DeckPaused(deckId))
+            // Story 5.13 (AC-7): stop-as-pause likewise revokes the committed jog bend + ledger.
+            revokeJogBend(deckId)
         }
         // Story 3.5 (FR-4.1/AC-3): if both decks are now not-playing and auto-DJ is engaged,
         // disengage it. The dispatch above is synchronous, so the state is already updated.
@@ -1111,6 +1412,8 @@ class MixerController(
         deck.stop()
         audioEnginePort.clearDecodedTrackSource(deckId)
         store.dispatch(Command.DeckStopped(deckId))
+        // Story 5.13 (AC-7): a torn-down deck carries no jog bend — revoke it + its ledger.
+        revokeJogBend(deckId)
         // Story 3.2: publish AFTER the DeckStopped dispatch so the publisher observes the
         // cleared now-playing identity and revokes this deck's schedule (deck-scoped - the
         // other deck's committed schedule is untouched).
@@ -1162,6 +1465,10 @@ class MixerController(
             cancelPhaseResumeJobs(deckId)
             cancelGainResumeJobs(deckId)
             automationEnvelopes.remove(deckId)
+            // Story 5.13 (AC-7): a reset is a hard hand-back — drop every deck's jog-bend ledger
+            // under [publishLock] (review patch, 5.13: shares the ledger with the command-thread
+            // commit and the PHASE-resume revoke).
+            synchronized(publishLock) { jogBendLedger.remove(deckId) }
         }
         scope.launch {
             try {
@@ -1170,6 +1477,7 @@ class MixerController(
                 store.dispatch(Command.ResetDecks)
                 publishMixerLevels()
                 decks.keys.forEach { deckId -> publishEqCoefficients(deckId) }
+                decks.keys.forEach { deckId -> publishJogBend(deckId, null) }
                 decks.keys.forEach { deckId -> publishScheduleIfDue(deckId) }
             } finally {
                 resetInFlight = false
@@ -1605,6 +1913,19 @@ class MixerController(
                                 verifiedCount++
                             }
                         }
+                        val promoted = if (trackAnalysisResolver.isPromotionEligible(resolution.result) && !isTrackActive(track.id)) {
+                            // Story 7.3: one promotion lane — the scan upgrades inactive fallback
+                            // grids through the same guarded, deduplicated path as warm-up.
+                            promoteTrack(track.id, source).let {
+                                it == TrackAnalysisResolver.PromotionOutcome.Promoted ||
+                                    it == TrackAnalysisResolver.PromotionOutcome.LowConfidence
+                            }
+                        } else false
+                        // No capture (or not promotable): the 7.2 optional maintenance still repairs
+                        // grid provenance markers and outro/phrase documents.
+                        if (!promoted && resolution.structureRefreshNeeded) {
+                            withContext(ANALYSIS_DISPATCHER) { trackAnalysisResolver.refreshStructureIfNeeded(track.id, source) }
+                        }
                     }
                     // Detected (already persisted by this scan) or Failed (this scan checked it,
                     // detection could not complete) — nothing further to escalate.
@@ -1614,6 +1935,7 @@ class MixerController(
             }
             onComplete(analyzedCount, verifiedCount, total)
         }
+        libraryScanJob?.invokeOnCompletion { wakeLibraryWarmUp() }
         return true
     }
 
@@ -1668,11 +1990,21 @@ class MixerController(
      */
     fun onJogNudge(deckId: DeckId, delta: Float) {
         store.dispatch(Command.DeckJogNudged(deckId, delta))
+        // Story 5.13 (AD-25): make the nudge audible — commit a consumer-side rate-bend on the
+        // render snapshot. Purely additive to the pre-5.13 control path: the DeckJogNudged dispatch
+        // above and the PHASE resume timer below are unchanged (AC-2/AC-8), so an active BPM-lock /
+        // tempo automation is never aborted.
+        commitJogBend(deckId, delta)
         phaseResumeJobs[deckId]?.cancel()
         phaseResumeJobs[deckId] = scope.launch {
             delay(automationResumeDelayMs)
             coroutineContext.ensureActive() // review, code review 2026-09-15: no post-reset stale dispatch
             store.dispatch(Command.PhaseAutomationResumed(deckId))
+            // Story 5.13 (AC-6/AC-7): the PHASE engagement window has closed — reset the ledger to
+            // zero and revoke the (by-now inactive) bend entry. The bend's ~one-beat window is long
+            // past by this 3s mark, so the render side is already at identity; this just reclaims
+            // the map slot and re-arms the ±1-beat clamp for the next nudge burst.
+            revokeJogBend(deckId)
         }
     }
 
@@ -2089,6 +2421,8 @@ class MixerController(
             when (outcome) {
                 is MixCycleOutcome.Committed -> {
                     mixCycleFailedAttempts = 0
+                    markTrackActive(outcome.track.id)
+                    refreshStructureInBackground(outcome.track.id, audioSourceFor(outcome.track.uri))
                     // User requirement 2026-10-11: a committed pick is irrefutably a started set —
                     // the both-stopped-and-engaged wait state is over the moment a cycle commits.
                     autoDjSetHasStarted = true
@@ -2189,6 +2523,7 @@ class MixerController(
         // discarding it. Cleared on interrupt/completion/degrade (its null-ness tells the
         // re-anchor guard "nothing armed").
         lastArmedCommit = outcome
+        markTrackActive(outcome.track.id)
         // Story 3.11: a fresh arm always starts pre-boundary (silent, still supersedable).
         armedTransitionBoundaryCrossed = false
         cancelEqResumeJobs(freedDeckId)
@@ -2235,7 +2570,7 @@ class MixerController(
         // the shifted fade-in (GainRamp holds startGain 0 below its startFrame). Degenerate/absent
         // grids and fail-closed cases give preRoll = 0 -> legacy byte-identical.
         val incomingCommittedTempo = store.state.value.decks[freedDeckId]?.tempo?.takeIf { it > 0f } ?: 1f
-        val preRollFrames = analysis?.beatGrid
+        var preRollFrames = analysis?.beatGrid
             ?.let { BarPhaseMath.nextBarBoundaries(it, incomingCommittedTempo, fromFrameInclusive = 0L, count = 1).firstOrNull() }
             ?: 0L
 
@@ -2244,7 +2579,8 @@ class MixerController(
         try {
             // The PLAYING deck's grid comes from the same single repository lane the schedule
             // publisher uses - never its own sidecar path (AD-9/Story 2.2's contract).
-            val playingGrid = runCatching { analysisRepository.loadAnalysis(outcome.plan.playingTrackId) }.getOrNull()?.beatGrid
+            val playingAnalysis = runCatching { analysisRepository.loadAnalysis(outcome.plan.playingTrackId) }.getOrNull()
+            val playingGrid = playingAnalysis?.beatGrid
             if (playingGrid == null) {
                 // Story 3.5 review patch 2026-08-27 (decision 1): the auto-DJ loop lives on
                 // through a degrade — play the candidate now, swap the roles, and re-arm the next
@@ -2290,14 +2626,19 @@ class MixerController(
                 0L
             }
             val pattern = transitionPatternSelector()
-            val transitionPlan = TransitionPlanner.planTransition(
+            var structureDecision = StructureAwareTransitionPlanner.decide(
                 playingGrid = playingGrid,
                 playingTempo = tempo,
                 playingAudibleNow = audibleNow,
                 playingRemainingAudibleFrames = remainingAudibleFrames,
                 mixWindowBars = store.state.value.mixWindowBars,
                 pattern = pattern,
+                structureSignals = StructureAwareTransitionPlanner.StructureSignals(
+                    phraseMap = PhraseMapDoc.decode(playingAnalysis?.phraseMapDoc, playingGrid),
+                    outroAnatomy = OutroAnatomyDoc.decode(playingAnalysis?.outroAnatomyDoc),
+                ),
             )
+            var transitionPlan = structureDecision?.plan
             if (transitionPlan == null) {
                 logObs("MIX CYCLE: no viable transition plan for pattern=${pattern.id} (${pattern.displayName}) — degrading to immediate play")
                 lastArmedCommit = null
@@ -2306,7 +2647,30 @@ class MixerController(
             }
             // Mix-patterns: the committed plan's ordered phases (the classic single-phase plan is
             // a one-element list — this block then degenerates to exactly the historical flow).
+            // Multi-phase control publication cannot deliver windows shorter than its polling
+            // cadence. Nor can a held incoming deck make up pre-roll that is already unavailable.
+            // Revalidate immediately before committing: use a single render-evaluated fade for
+            // these cases and abandon phase alignment in favor of an audible emergency handoff.
+            var immediateIncomingStarted = false
+            val freshNow = audioEnginePort.audiblePositionFrames(playingDeckId)
+            val shortWindow = transitionPlan.phases.last().outgoing.endFrame - transitionPlan.startBoundaryFrame <
+                transitionPollIntervalMs * 48L * 2L
+            val unavailablePreRoll = preRollFrames > (transitionPlan.startBoundaryFrame - freshNow).coerceAtLeast(0L)
+            if (structureDecision.record.mode == "prompt" || shortWindow || unavailablePreRoll) {
+                val start = maxOf(freshNow, transitionPlan.startBoundaryFrame)
+                val end = maxOf(transitionPlan.phases.last().outgoing.endFrame,
+                    start + StructureAwareTransitionPlanner.PROMPT_ENVELOPE_FLOOR_FRAMES)
+                transitionPlan = TransitionPlan(start, com.ocbpautomixer.core.core.schedule.ClassicCrossfadePattern.buildPhases(start, end - start))
+                preRollFrames = 0L
+                structureDecision = structureDecision.copy(plan = transitionPlan, record = structureDecision.record.copy(
+                    startAudibleFrame = start, endAudibleFrame = end,
+                    mode = if (start != structureDecision.record.startAudibleFrame) "prompt" else structureDecision.record.mode,
+                    patternId = "classic-crossfade", incomingPreRollFrames = 0L))
+            }
             val phases = transitionPlan.phases
+            val scheduledPlan = outcome.plan.copy(structureSchedule = structureDecision.record.copy(incomingPreRollFrames = preRollFrames))
+            mixCycleEngine?.recordScheduledPlan(scheduledPlan)
+            lastArmedCommit = outcome.copy(plan = scheduledPlan)
             logArmedTransition(pattern, transitionPlan, preRollFrames, playingDeckId, freedDeckId, outcome)
             armed = true
             coroutineContext.ensureActive() // cooperative checkpoints: an interrupted arm never half-commits ramps
@@ -2314,6 +2678,13 @@ class MixerController(
             // [automationEnvelopes] atomically with the render publish (same critical section) —
             // a concurrent gain-resume hand-back can no longer observe a torn publish-without-record
             // and overwrite a freshly armed ramp with its own.
+            if (preRollFrames == 0L && transitionPlan.startBoundaryFrame <= audioEnginePort.audiblePositionFrames(playingDeckId)) {
+                // Incoming is armed silent before release; outgoing can only fade after release.
+                publishEnvelopeChangeAndRecord(freedDeckId, phases.first().incoming)
+                startHeldDeck(freedDeckId)
+                immediateIncomingStarted = true
+                armedTransitionBoundaryCrossed = true
+            }
             publishEnvelopeChangeAndRecord(playingDeckId, phases.first().outgoing)
             coroutineContext.ensureActive()
             // Story 3.10 F3: shift the incoming fade-in by the pre-roll so it spans
@@ -2354,7 +2725,7 @@ class MixerController(
             // requestMixCycle call (only ever a racing loop-continuation; user paths already
             // interrupted before reaching requestMixCycle) must no-op rather than supersede it.
             armedTransitionBoundaryCrossed = true
-            startHeldDeck(freedDeckId)
+            if (!immediateIncomingStarted) startHeldDeck(freedDeckId)
 
             // MIX-PATTERN PHASE LOOP: phase 1's envelopes are already armed above; each later
             // phase's ramps are published as the loop reaches it. Ramps HOLD their start value
@@ -3283,6 +3654,10 @@ if (decks[freedDeckId]?.transportState != DeckTransportState.HELD ||
 
     private companion object {
         const val TRANSPORT_SYNC_INTERVAL_MS = 200L
+        const val DEFAULT_WARM_UP_PACING_MS = 1_000L
+        const val DEFAULT_WARM_UP_IDLE_RECHECK_MS = 30_000L
+        /** Story 7.3 (AC-7): per-process attempts for an outcome that did not complete. */
+        const val WARM_UP_MAX_ATTEMPTS = 2
 
         /** Story 2.19: AD-15's fixed 48 kHz output anchor — the sample rate `EqCurve.coefficientsFor`
          *  computes filter coefficients against. Both engines' own internal `SAMPLE_RATE` constants

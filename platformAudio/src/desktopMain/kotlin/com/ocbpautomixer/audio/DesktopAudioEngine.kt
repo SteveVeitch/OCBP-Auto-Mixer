@@ -4,6 +4,8 @@ import com.ocbpautomixer.core.audio.AudioEnginePort
 import com.ocbpautomixer.core.audio.BiquadCoefficients
 import com.ocbpautomixer.core.audio.BiquadState
 import com.ocbpautomixer.core.audio.DeckEqCoefficients
+import com.ocbpautomixer.core.audio.JogBend
+import com.ocbpautomixer.core.audio.JogBendMath
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.audio.SnapshotHolder
 import com.ocbpautomixer.core.core.DeckId
@@ -53,6 +55,18 @@ private const val STRETCH_PRODUCER_IDLE_SLEEP_MS = 2L
 
 /** Stereo channel count used by all decode ring buffers and scratch arrays. */
 private const val CHANNELS = 2
+
+/** Story 5.13 (AD-25): tape pulled per jog-resampler refill step, in frames. The resampler pulls
+ *  lazily in small blocks and compacts the consumed prefix, so the un-drained carry between chunks
+ *  is bounded by this size — which keeps it comfortably under one output chunk
+ *  ([DesktopAudioEngine.CHUNK_FRAMES]), so the lossless re-handoff to the plain ring path (on
+ *  revoke) always fits its remainder into a single chunk. */
+private const val JOG_TAPE_BLOCK_FRAMES = 256
+
+/** Story 5.13: capacity of each deck's jog tape staging buffer, in frames — one block plus a
+ *  small lookahead margin for the linear-interpolation "next" sample. Fixed-size, never allocated
+ *  on the audio thread (AD-14). */
+private const val JOG_TAPE_CAPACITY_FRAMES = JOG_TAPE_BLOCK_FRAMES + 4
 
 /**
  * A trivial stand-in for the real per-deck decode-ahead ring buffer (Story 2.1's test-tone
@@ -219,6 +233,49 @@ private class DeckSource {
     val eqTrebleLeft = BiquadState()
     val eqTrebleRight = BiquadState()
 
+    // --- Story 5.13 (AD-25): consumer-side per-deck jog resampler state. Writer-thread-only
+    // (single consumer), fixed-size, no allocation on the audio path (AD-14). Engaged while the
+    // committed snapshot carries a bend for this deck; disengaged (with a lossless one-chunk drain
+    // of the carry) when the bend is revoked. A deck that never jogs never touches any of this.
+
+    /** Staging buffer holding pre-EQ "tape" frames the full-rate readers (decode/post-stretch rings)
+     *  have already yielded, so the fractional resampler can consume them at a variable rate. */
+    val jogTape = FloatArray(JOG_TAPE_CAPACITY_FRAMES * CHANNELS)
+
+    /** Valid frames in [jogTape], buffered at `[0 until jogTapeLen)`. */
+    var jogTapeLen = 0
+
+    /** Fractional read position within [jogTape], in frames. Its integer part is the current tape
+     *  frame; the fraction is the interpolation phase carried across chunks (AC-4: exact, no drift). */
+    var jogReadPos = 0.0
+
+    /** Absolute audible frame ([audibleFramesConsumed] space) corresponding to `jogTape[0]`.
+     *  Advanced by the consumed integer prefix on every compaction, so `jogStartAbsFrame +
+     *  jogReadPos.toInt()` is always the deck's true post-stretch tape position (AC-4). */
+    var jogStartAbsFrame = 0L
+
+    /** True while the deck is reading through the jog resampler (a bend is committed or a carry is
+     *  still draining) rather than the plain read path. */
+    var jogEngaged = false
+
+    /** Output frames elapsed since the current bend's onset. The rate law is keyed on THIS, not on
+     *  the tape position: the bend integrates `(rate - 1)` against the deck's OUTPUT frames (the
+     *  memlog's "audible output frames"), so over the window the tape advances by exactly
+     *  `durationFrames + netShiftFrames` and the requested net shift is realized exactly (AC-1).
+     *  Reset to 0 at every onset/re-anchor so the profile starts at `rate = 1` (AC-4 continuity). */
+    var jogOutPos = 0L
+
+    /** The bend currently being evaluated. A republish with a DIFFERENT bend is a mid-window
+     *  re-anchor: [jogOutPos] resets to 0 (rate restarts at unity) while the tape read continues
+     *  untouched, so the position stays continuous (AC-4). */
+    var jogBendApplied: JogBend? = null
+
+    /** Per-deck genuine decode-ahead emptiness for the jog path (review patch, 5.13): set by
+     *  [refillJogTape] to the block read's true-starvation signal (a short-but-nonzero refill block
+     *  is FIFO priming, NOT an underrun - mirroring the plain stretch path's split) and consumed by
+     *  the jog-underrancy predicate instead of inferring starvation from a short output chunk. */
+    var jogRingDry = false
+
     /** Zeroes every band/channel's filter memory (Story 2.19 AC-6) - called on
      *  [DesktopAudioEngine.clearDecodedTrackSource] so a filter's history never bleeds from one
      *  loaded track into the next. */
@@ -288,7 +345,21 @@ private class DeckSource {
  * evaluated per output frame inside [mixDeckChunk] - the transition envelope lives exactly where
  * AD-21 places it, on each deck's own signal before the mixer sum.
  */
-class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = { DesktopSoundTouchBridge() }) : AudioEnginePort {
+class DesktopAudioEngine(
+    private val soundTouchFactory: () -> SoundTouchPort? = { DesktopSoundTouchBridge() },
+    // Story 5.14: injectable nano-time source for the stretch producer's PACING BUDGET only. The
+    // master frame clock (AD-20, mixDeckChunk/currentFrame) stays on real System.nanoTime() and is
+    // deliberately NOT routed through this seam - pacing is a wall-clock real-time budget, the
+    // frame clock is the render authority. Defaulted so production callers are unaffected.
+    private val nanoTime: () -> Long = System::nanoTime,
+) : AudioEnginePort {
+    /** Diagnostic-only: set while stopped, read after stop. Null on normal clients. */
+    var diagnosticCapture: com.ocbpautomixer.audio.diagnostics.BoundedPcmCapture? = null
+        set(value) { assertDiagnosticQuiescent(); field = value }
+    @Volatile private var diagnosticWriter: Thread? = null
+    fun assertDiagnosticQuiescent() {
+        check(!running.get() && diagnosticWriter?.isAlive != true) { "Desktop writer not callback-quiescent; capture unavailable" }
+    }
     private val snapshotHolder = SnapshotHolder()
     private val frameCounter = AtomicLong(0)
     private val underrunCounter = AtomicLong(0)
@@ -332,6 +403,9 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             // Story 3.2: same parity discipline for the schedule-completion counter - desktop
             // resets on start() AND in clearDecodedTrackSource; Android mirrors both.
             it.completedScheduleTargets.set(0)
+            // Story 5.13 (AD-25): drop any jog staging carry on restart - the plain read path is
+            // restored (parity with Android's engine stop).
+            resetJogState(it)
             // Story 3.4, Task 4: a full engine stop/restart also releases each deck's native
             // SoundTouch processor and its post-stretch state - safe here because no writer or
             // producer thread exists yet (the previous ones were joined by stop()).
@@ -358,6 +432,7 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             val thread = Thread(::renderLoop, "ocbp-desktop-audio-writer")
             thread.isDaemon = true
             writerThread = thread
+            diagnosticWriter = thread
             thread.start()
 
             // AC-4 "is logged": a dedicated control-side thread, never the audio-writer thread
@@ -425,13 +500,43 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             val nonIdentity = tempo != null && tempo > 0f && abs(tempo - 1f) >= IDENTITY_TEMPO_EPSILON
             if (nonIdentity) ensureStretcher(deckId)
             val wasEngaged = source.stretchProducerEngaged
+            val prevTarget = source.stretchTargetTempo
+            // Story 5.14: a committed-tempo change while the deck is ALREADY engaged (a user
+            // tempo-slider drag, speed-bump, or automation tempo move) must re-base the pacing
+            // clock too. Otherwise the next producer step re-prices `owed = elapsed x SAMPLE_RATE x
+            // target` against the whole pre-change elapsed budget at the NEW target - tempo up
+            // bursts the decode-ahead, tempo down stalls the producer into silence. Same bug class
+            // the 2026-09-27 pause re-base patched (see setDecodedSourcePaused).
+            //
+            // Desktop-only: Android has NO equivalent pacing clock to mis-re-base - SoundTouch there
+            // runs inside the audio callback (OboeEngine::stretchDeck) pulling straight from the
+            // input buffer, so there is no owed-input budget and no re-base to get wrong. Do not
+            // mirror this change in OboeEngine.cpp / OboeEngine.h.
+            val targetChanged = nonIdentity && wasEngaged && prevTarget.isFinite() && prevTarget != tempo
             source.stretchTargetTempo = if (nonIdentity) tempo else Float.NaN
             source.stretchProducerEngaged = nonIdentity
+            // One nanoTime() read per deck per publish, reused for the elapsed term and the new
+            // anchor - reading twice would fold the gap between the reads into the budget.
+            val now = nanoTime()
             if (nonIdentity && !wasEngaged) {
                 // Rising edge of engagement: reset the pacing accumulator so the producer repays
                 // one lookahead FIFO fill, never the whole track.
-                source.stretchProducerEngagedNanos = System.nanoTime()
+                source.stretchProducerEngagedNanos = now
                 source.stretchProducerConsumedInput = 0L
+            } else if (targetChanged) {
+                // Mid-stream tempo change: re-anchor so the producer's current owed-input backlog
+                // is preserved exactly against the new anchor - continuity, no burst, no stall.
+                // backlog = elapsedOld x SAMPLE_RATE x prevTarget + LOOKAHEAD - consumedOld; we want
+                // the backlog unchanged after the re-anchor (elapsed 0), i.e.
+                // consumedNew = consumedOld - elapsedOld x SAMPLE_RATE x prevTarget. In steady state
+                // (backlog ~ 0) this is ~LOOKAHEAD, so the producer resumes at the new rate with no
+                // extra LOOKAHEAD burst. Clamped at 0 for the badly-behind case (a bounded catch-up
+                // is correct there).
+                val elapsedOldSec = (now - source.stretchProducerEngagedNanos) / 1_000_000_000.0
+                source.stretchProducerConsumedInput = (source.stretchProducerConsumedInput - elapsedOldSec * SAMPLE_RATE * prevTarget)
+                    .coerceAtLeast(0.0)
+                    .toLong()
+                source.stretchProducerEngagedNanos = now
             }
         }
     }
@@ -488,6 +593,9 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         // Story 3.2: the completion counter resets with it - a fresh load's schedule starts from
         // base 0 against a zeroed position, so any stale count would corrupt closure indices.
         source.completedScheduleTargets.set(0)
+        // Story 5.13 (AD-25): a fresh load must never inherit a jog staging carry from the previous
+        // track either - the plain read path is restored.
+        resetJogState(source)
         // Story 2.19 (AC-6): a fresh load must never inherit the previous track's EQ filter
         // memory - reset all 3 bands x 2 channels of history (the coefficients themselves are
         // untouched here; they are published separately and persist across track loads, matching
@@ -519,7 +627,7 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             // implies, and the outgoing deck goes silent exactly as its fade should start. A pause
             // transition (hold-release, user pause-resume) is the real anchor: re-base the pacing
             // clock on THIS moment so the budget only ever measures genuinely sounding time.
-            source.stretchProducerEngagedNanos = System.nanoTime()
+            source.stretchProducerEngagedNanos = nanoTime()
             source.stretchProducerConsumedInput = 0L
         }
         source.decodedSourcePaused = paused
@@ -540,6 +648,8 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         source.decodeRingBuffer.clear()
         source.audibleFramesConsumed.set(audibleTargetFrame)
         source.completedScheduleTargets.set(0)
+        // Story 5.13 (AD-25): a seek invalidates any jog staging carry.
+        resetJogState(source)
         source.resetEq()
         if (running.get()) {
             source.stretchRetirePending.set(true)
@@ -595,6 +705,8 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         val envelopesByDeck = snapshot.envelopes
         val crossfaderGainsByDeck = snapshot.crossfaderGains
         val eqCoefficientsByDeck = snapshot.eqCoefficients
+        // Story 5.13 (AD-25): committed jog rate-bends, same single-read discipline.
+        val jogBendsByDeck = snapshot.jogBends
         for (deckId in DeckId.entries) {
             val source = deckSources[deckId] ?: continue
             // Story 3.4 review fix (teardown race): honor a pending retire BEFORE this deck's
@@ -612,14 +724,26 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             // indexed against post-stretch audible positions - what is actually heard.
             val chunkStartAudible = source.audibleFramesConsumed.get()
 
-            // Story 3.4 redesign (underrun fix): routeThroughStretcher reads END-TO-END but now
-            // performs ZERO native work. In stretch mode it drains the deck's PRE-STRETCHED
-            // [postStretchRing] (filled by the producer thread); in identity mode it is a pure
-            // passthrough read of the decode ring - bit-exact with the pre-3.4 behavior - after
-            // first draining any pre-stretched output stranded by a stretch that just crossed back
-            // to identity (no stale replay, no dropped frames). Sets [lastChunkRingDry] as the
-            // honest starvation signal for underrun accounting.
-            val outFrames = routeThroughStretcher(source, temposByDeck[deckId], target, frames)
+            // Story 5.13 (AD-25): when a jog rate-bend is committed (or a prior one is still
+            // draining) the deck reads through the consumer-side resampler; otherwise the plain
+            // read path - unchanged and bit-exact. `audibleAdvance` is the tape-position delta:
+            // exactly the frames produced on every non-jog path, but the (fractional-rate) tape
+            // consumed on the jog path, so the deck's position is the true post-stretch tape
+            // position and the interpolation phase never drifts (AC-4).
+            val deckBend = jogBendsByDeck[deckId]
+            val outFrames: Int
+            val audibleAdvance: Long
+            if (deckBend != null) {
+                if (!source.jogEngaged || source.jogBendApplied != deckBend) engageJog(source, deckBend)
+                outFrames = applyJogResample(source, temposByDeck[deckId], deckBend, target, frames)
+                audibleAdvance = (source.jogStartAbsFrame + source.jogReadPos.toInt()) - chunkStartAudible
+            } else if (source.jogEngaged) {
+                outFrames = drainAndDisengageJog(source, temposByDeck[deckId], target, frames)
+                audibleAdvance = outFrames.toLong()
+            } else {
+                outFrames = routeThroughStretcher(source, temposByDeck[deckId], target, frames)
+                audibleAdvance = outFrames.toLong()
+            }
             // sprint-change 2026-09-09 (per-deck underrun attribution): capture THIS deck's
             // starvation decision immediately - lastChunkRingDry is a shared writer scratch that
             // the next deck's call overwrites before the sum below otherwise reads it.
@@ -674,8 +798,11 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             // Story 2.13 (Prep D, AD-20): the ONLY place this deck's audible position advances -
             // Story 3.4 semantics shift: by OUT frames genuinely produced (post-stretch), never by
             // `frames` (the requested chunk size), so a partial/underrun read or a FIFO still
-            // priming never claims audio that was not really there.
-            val audibleNow = source.audibleFramesConsumed.addAndGet(outFrames.toLong())
+            // priming never claims audio that was not really there. Story 5.13: on the jog path the
+            // advance is the fractional-rate TAPE consumed (audibleAdvance), keeping this counter the
+            // true post-stretch tape position (AD-25/AC-4).
+            diagnosticCapture?.consumed(deckId.ordinal, frameCounter.get(), chunkStartAudible, outFrames)
+            val audibleNow = source.audibleFramesConsumed.addAndGet(audibleAdvance)
             // Story 3.2 (AD-20/AD-14): evaluate THIS deck's committed schedule segment right where
             // its audible position advanced - allocation-free, no boxing, index math over the
             // precomputed LongArray only. Skipped exactly where the existing skips are above (a
@@ -761,7 +888,7 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             source.appliedStretchTempo = target
         }
 
-        val nowNanos = System.nanoTime()
+        val nowNanos = nanoTime()
         val elapsedSec = (nowNanos - source.stretchProducerEngagedNanos) / 1_000_000_000.0
         val inputOwedFrames = elapsedSec * SAMPLE_RATE * target + STRETCH_LOOKAHEAD_FRAMES
         val allowed = (inputOwedFrames - source.stretchProducerConsumedInput).toInt().coerceIn(0, STRETCH_INPUT_CHUNK_FRAMES)
@@ -842,6 +969,17 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
     private var lastChunkRingDry = false
 
     /**
+     * Writer-thread scratch flag (same single-thread ownership as [mixScratch]): set by
+     * [routeThroughStretcher] to report whether its read hit GENUINE source emptiness (produced
+     * exactly 0 frames from an engaged-and-starving source), independent of the short read's
+     * maxFrames bound. This is the jog path's underrancy signal (review patch, 5.13): the jog
+     * refill asks for a fixed [JOG_TAPE_BLOCK_FRAMES] block, so a short-but-nonzero block is FIFO
+     * priming/partial-drain, never an underrun - the jog predicate must key on THIS, not on a short
+     * output chunk (which is normal when the bend spends tape faster/slower than real time).
+     */
+    private var lastReadStarved = false
+
+    /**
      * Story 2.19: applies one EQ band's biquad filter to `target[0 until outFrames*CHANNELS)`,
      * processing the interleaved-stereo left/right channels independently through their own
      * [BiquadState] (separate filter memory per channel) but the SAME [coefficients]. Called three
@@ -867,6 +1005,155 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         }
     }
 
+    // --- Story 5.13 (AD-25): consumer-side per-deck jog (rate-bend) resampler. The jog nudge is a
+    // phase-only, short, self-cancelling rate offset committed by the control thread as a [JogBend]
+    // on the snapshot; the render side only EVALUATES it here (AD-2). The bend changes how fast the
+    // deck's post-stretch tape is consumed - NOT its pitch/tempo automation (AD-16/AD-4) - so it sits
+    // immediately after the tape read and before the EQ: the deck's real signal is resampled, EQ'd,
+    // then enveloped, exactly as if the user nudged a jog wheel. Writer-thread only, fixed-size,
+    // allocation-free (AD-14). A deck that never jogs never touches any of this (bit-exact fast path).
+
+    /**
+     * Story 5.13 (AD-25): consumes [frames] output frames from [source]'s jog tape at the
+     * instantaneous rate law of [bend] (or unity once the bend has expired), writing them to the
+     * head of [target]. A small staging buffer ([DeckSource.jogTape]) holds tape already yielded by
+     * the full-rate readers; blocks are pulled lazily and the consumed integer prefix is compacted so
+     * the fractional read position (the interpolation phase) is carried across chunks with no drift
+     * (AC-4). Returns the number of OUTPUT frames produced - less than [frames] only on genuine
+     * reader starvation, in which case the caller silence-fills (AD-13).
+     */
+    private fun applyJogResample(source: DeckSource, tempo: Float?, bend: JogBend, target: FloatArray, frames: Int): Int {
+        var out = 0
+        while (out < frames) {
+            // Need the current tape frame AND its successor for linear interpolation.
+            if (source.jogReadPos.toInt() + 1 >= source.jogTapeLen) {
+                refillJogTape(source, tempo)
+                if (source.jogReadPos.toInt() + 1 >= source.jogTapeLen) return out // genuine starvation
+            }
+            val idx = source.jogReadPos.toInt()
+            val frac = (source.jogReadPos - idx).toFloat()
+            val i0 = idx * CHANNELS
+            val l0 = source.jogTape[i0]
+            val r0 = source.jogTape[i0 + 1]
+            val l1 = source.jogTape[i0 + CHANNELS]
+            val r1 = source.jogTape[i0 + CHANNELS + 1]
+            target[out * CHANNELS] = l0 + (l1 - l0) * frac
+            target[out * CHANNELS + 1] = r0 + (r1 - r0) * frac
+            out++
+            // Rate is keyed on the OUTPUT frames elapsed since the bend's onset (memlog: the shift
+            // is "integrated against the deck's audible output frames"), so the half-sine lays out
+            // along the render timeline - the integral of (rate - 1) over the window is exactly
+            // netShiftFrames and the tape advances by duration + netShift over duration output
+            // frames. Chunk-size independent (AD-20), never wall-clock.
+            val rate = JogBendMath.rateAt(bend, bend.startFrame + source.jogOutPos)
+            source.jogOutPos++
+            source.jogReadPos += rate.toDouble()
+        }
+        // The callback-level dryness for this deck (review patch, 5.13): a fully filled chunk is
+        // never dry; a short one reports the last refill's genuine-starvation signal (a short
+        // refill BLOCK is priming, not starvation - the old `got < maxFrames` predicate inflated
+        // the story-2.1 must-be-zero underrun counter on every partial refill).
+        lastChunkRingDry = if (out == frames) false else source.jogRingDry
+        return out
+    }
+
+    /**
+     * Story 5.13: compacts [source]'s jog tape (drops the consumed integer prefix, advancing the
+     * absolute-frame anchor) and pulls one block of fresh tape from the full-rate readers. The
+     * consumed-prefix compaction is what preserves the sub-frame interpolation phase across chunks
+     * with no extra history buffer. Writer-thread only.
+     */
+    private fun refillJogTape(source: DeckSource, tempo: Float?) {
+        val consumed = source.jogReadPos.toInt()
+        if (consumed > 0) {
+            val remaining = source.jogTapeLen - consumed
+            if (remaining > 0) {
+                System.arraycopy(source.jogTape, consumed * CHANNELS, source.jogTape, 0, remaining * CHANNELS)
+            }
+            source.jogTapeLen = if (remaining > 0) remaining else 0
+            source.jogReadPos -= consumed
+            source.jogStartAbsFrame += consumed
+        }
+        val free = JOG_TAPE_CAPACITY_FRAMES - source.jogTapeLen
+        if (free <= 0) {
+            source.jogRingDry = false // tape already full: no starvation possible this refill
+            return
+        }
+        val got = routeThroughStretcher(source, tempo, source.jogTape, source.jogTapeLen, minOf(JOG_TAPE_BLOCK_FRAMES, free))
+        if (got > 0) source.jogTapeLen += got
+        source.jogRingDry = lastReadStarved
+    }
+
+    /** Story 5.13: engages the jog path for [source]. On the FIRST bend seen it fully resets the
+     *  staging state and anchors the absolute-frame origin to the deck's current audible position.
+     *  On a mid-window re-anchor (a republished bend with different values) it restarts ONLY the
+     *  rate profile at unity ([jogOutPos] -> 0) and swaps the applied bend - the staging tape
+     *  ([jogTape]/[jogReadPos]/[jogStartAbsFrame]) is left untouched so the read continues with no
+     *  content gap and no audible-position divergence (AC-4 continuity). Writer-thread only. */
+    private fun engageJog(source: DeckSource, bend: JogBend) {
+        if (source.jogEngaged) {
+            // Mid-window re-anchor: keep the tape, restart the rate profile at the new bend's start.
+            source.jogOutPos = 0L
+            source.jogBendApplied = bend
+            return
+        }
+        source.jogEngaged = true
+        source.jogTapeLen = 0
+        source.jogReadPos = 0.0
+        source.jogStartAbsFrame = source.audibleFramesConsumed.get()
+        source.jogOutPos = 0L
+        source.jogBendApplied = bend
+    }
+
+    /** Story 5.13: clears a deck's jog staging state on stop/restart/clear/seek - the plain read
+     *  path is restored and any carry is intentionally discarded (a seek/stop invalidates it). */
+    private fun resetJogState(source: DeckSource) {
+        source.jogEngaged = false
+        source.jogTapeLen = 0
+        source.jogReadPos = 0.0
+        source.jogStartAbsFrame = 0L
+        source.jogOutPos = 0L
+        source.jogBendApplied = null
+        source.jogRingDry = false
+    }
+
+    /**
+     * Story 5.13: hands [source] back to the plain read path the chunk after a bend is revoked. Any
+     * un-drained tape (bounded by [JOG_TAPE_BLOCK_FRAMES], so always less than one chunk by
+     * construction) heads this chunk via [routeThroughStretcher]'s offset read - nothing is dropped
+     * and the clock never jumps (AC-4). Returns this chunk's output frame count.
+     */
+    private fun drainAndDisengageJog(source: DeckSource, tempo: Float?, target: FloatArray, frames: Int): Int {
+        val start = source.jogReadPos.toInt()
+        val carried = source.jogTapeLen - start
+        if (carried > frames) {
+            // More staged tape than one chunk: emit a full chunk and STAY engaged to finish next
+            // chunk - never clip (parity with the Android twin; desktop's CHUNK_FRAMES (480) >
+            // tape capacity (260) makes this unreachable in production, but the guard keeps the
+            // twins identical).
+            System.arraycopy(source.jogTape, start * CHANNELS, target, 0, frames * CHANNELS)
+            source.jogReadPos += frames.toDouble()
+            lastChunkRingDry = false
+            return frames
+        }
+        val head = if (carried > 0) carried else 0
+        if (head > 0) {
+            System.arraycopy(source.jogTape, start * CHANNELS, target, 0, head * CHANNELS)
+        }
+        source.jogEngaged = false
+        source.jogTapeLen = 0
+        source.jogReadPos = 0.0
+        source.jogStartAbsFrame = 0L
+        source.jogOutPos = 0L
+        source.jogBendApplied = null
+        source.jogRingDry = false
+        val tail = routeThroughStretcher(source, tempo, target, head, frames - head)
+        // Callback-level dryness: a fully filled chunk is never dry; otherwise the tail read's
+        // genuine-starvation signal (review patch, 5.13) - never a short-chunk inference.
+        if (head + tail == frames) lastChunkRingDry = false
+        return head + tail
+    }
+
     /**
      * Story 3.4, Task 4 (underrun-fix redesign): routes this deck's chunk through its time-stretch
      * pipeline when [tempo] is genuinely non-identity, or passes the ring straight through when it
@@ -888,7 +1175,16 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
      * decode-ring read cursor is handed back to the writer here
      * ([DeckSource.writerReadingDecodeRing]); it belongs to the producer while in stretch mode.
      */
-    private fun routeThroughStretcher(source: DeckSource, tempo: Float?, target: FloatArray, maxFrames: Int): Int {
+    private fun routeThroughStretcher(source: DeckSource, tempo: Float?, target: FloatArray, maxFrames: Int): Int =
+        routeThroughStretcher(source, tempo, target, 0, maxFrames)
+
+    /**
+     * Story 5.13 (AD-25): offset variant of [routeThroughStretcher] - writes produced frames starting
+     * at `targetOffsetFrames` in [target]. Used by the jog resampler's tape staging (and by the
+     * lossless drain on revoke) so already-produced frames can head a chunk ahead of a fresh read,
+     * exactly like [DecodeRingBuffer.tryRead]'s offset variant (Story 3.4 review).
+     */
+    private fun routeThroughStretcher(source: DeckSource, tempo: Float?, target: FloatArray, targetOffsetFrames: Int, maxFrames: Int): Int {
         // The identity predicate doubles as the port-boundary guard: NaN fails `> 0f`, so a
         // garbage tempo can never reach setTempo/process - parity with Android's OboeEngine check.
         val stretchTempo: Float? = tempo?.takeIf { it > 0f && abs(it - 1f) >= IDENTITY_TEMPO_EPSILON }
@@ -900,21 +1196,24 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             // output the producer left behind BEFORE touching the decode ring (FIFO order), then
             // the exact pre-3.4 direct read.
             source.writerReadingDecodeRing = true
-            var produced = source.postStretchRing.tryRead(target, 0, maxFrames)
+            var produced = source.postStretchRing.tryRead(target, targetOffsetFrames, maxFrames)
             var dry = false
             if (produced < maxFrames) {
-                val got = source.decodeRingBuffer.tryRead(target, produced, maxFrames - produced)
+                val got = source.decodeRingBuffer.tryRead(target, targetOffsetFrames + produced, maxFrames - produced)
                 dry = got < maxFrames - produced
                 produced += got
             }
             lastChunkRingDry = dry
+            // Genuine emptiness for the jog path: NOTHING came back from an empty decode-ahead. A
+            // short-but-nonzero read (`dry`) is partial/priming, not a jog underrun (review 5.13).
+            lastReadStarved = produced == 0
             return produced
         }
 
         // Stretch path: the decode-ring read cursor belongs to the producer now - this thread may
         // not touch the decode ring again until it crosses back to identity.
         source.writerReadingDecodeRing = false
-        val produced = source.postStretchRing.tryRead(target, 0, maxFrames)
+        val produced = source.postStretchRing.tryRead(target, targetOffsetFrames, maxFrames)
         if (produced < maxFrames) {
             // A short drain is starvation ONLY when the producer observed a dry decode-ahead.
             // While it is still priming (or simply between steps) this is AD-16 latency - the
@@ -923,6 +1222,8 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
         } else {
             lastChunkRingDry = false
         }
+        // Same "genuine and nothing produced" signal for the jog path in stretch mode.
+        lastReadStarved = lastChunkRingDry && produced == 0
         return produced
     }
 
@@ -1118,6 +1419,7 @@ class DesktopAudioEngine(private val soundTouchFactory: () -> SoundTouchPort? = 
             // an accepted, disclosed one-chunk-window tear, the same class already accepted for
             // Story 2.13's counters and Story 3.2's schedule index (not over-synchronized).
             applyMasterVolume(stereo, CHUNK_FRAMES, snapshotHolder.current().masterVolume)
+            diagnosticCapture?.append(stereo, CHUNK_FRAMES, frameCounter.get(), hasData)
 
             chunkBytes.clear()
             for (i in 0 until CHUNK_FRAMES * CHANNELS) {

@@ -5,7 +5,10 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.Analyzer
 import com.ocbpautomixer.core.analysis.BeatGrid
+import com.ocbpautomixer.core.analysis.BeatGridDoc
 import com.ocbpautomixer.core.analysis.DetectionPort
+import com.ocbpautomixer.core.analysis.StructureCapture
+import com.ocbpautomixer.core.analysis.StructureSignals
 import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
 import com.ocbpautomixer.core.audio.AudioEnginePort
 import com.ocbpautomixer.core.audio.CrossfaderCurve
@@ -47,6 +50,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
@@ -218,6 +222,54 @@ private class FakeDetectionPort(
     // stay in the cache lane (a waveform-less row would re-escalate under the AC-4 backfill gate).
     override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray =
         floatArrayOf(0.25f, 0.5f, 1f, 0.5f)
+}
+
+/**
+ * Story 6-1: a [DetectionPort] that also exposes a whole-track structure capture — the behaviour the
+ * real `KotlinDetectionPort` now provides via `openStructureCapture` (default port implementations
+ * return null, so only a port like this produces a structure pass). Records the thread the capture
+ * was opened on so the Story 6-1 controller test can prove the capture executes on the analysis
+ * lane, off the tap thread, and feed the decoder's stream through `accept`.
+ */
+private class StructureRecordingDetectionPort(
+    private val bpm: Float,
+    private val key: String?,
+    private val finishGate: java.util.concurrent.CountDownLatch? = null,
+) : DetectionPort {
+    @Volatile
+    var captureOpenThread: String? = null
+        private set
+
+    @Volatile
+    var captureAcceptedFrames: Long = 0L
+        private set
+
+    override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float = bpm
+    override fun detectKey(samples: FloatArray, sampleRate: Int): String? = key
+    override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid =
+        BeatGrid(startFrame = startFrame, intervalFrames = 1000L)
+    override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray =
+        floatArrayOf(0.25f, 0.5f, 1f, 0.5f)
+
+    override fun openStructureCapture(sampleRate: Int): StructureCapture {
+        captureOpenThread = Thread.currentThread().name
+        return object : StructureCapture {
+            override fun accept(chunk: FloatArray, frames: Int) {
+                captureAcceptedFrames += frames
+            }
+
+            override fun finish(): StructureSignals {
+                finishGate?.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                return StructureSignals(
+                sampleRate = sampleRate,
+                envelopeRateHz = 100,
+                energyEnvelope = listOf(0.1f, 0.5f, 1f, 0.2f),
+                beatPositions = listOf(0L, 24_000L, 48_000L),
+                downbeatCandidates = listOf(0L),
+            )
+            }
+        }
+    }
 }
 
 private fun inMemoryDatabase(): AppDatabase {
@@ -1003,6 +1055,186 @@ class MixerControllerTest {
         assertEquals(false, deck.automationEngaged.getValue(ControlId.PHASE), "a cancelled phase timer must never fire onto the newly-loaded track")
     }
 
+    // --- Story 5.13 (AD-25): the jog nudge's audible rate-bend commit (AC-1/AC-3/AC-5/AC-6/AC-7) ---
+
+    /**
+     * The default `tapTagExtractor` (`tagAnalyzedExtractor`) tags the deck with bpm=128, so
+     * [JogBendMath.beatIntervalFrames] resolves one beat to `BeatGrid.fromBpm(128, 48_000)` =
+     * 22 500 frames and one nudge's net shift to 22 500 / 8 = 2 812 frames.
+     */
+    @Test
+    fun `a forward jog nudge commits a beat-derived rate-bend anchored at the true audible position (AC-1, AC-3)`() {
+        val fx = newMixCycleController()
+        val id = insertTrack(fx.database, "file:///p.wav")
+        tapAndPlay(fx.controller, DeckId.DECK_1, id, "P", source("p"))
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+
+        val bend = fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1)
+        assertEquals(45_000L, bend.startFrame, "the bend must anchor to the render-side audible position, never Deck.positionFrames")
+        assertEquals(22_500L, bend.durationFrames, "the window is one beat")
+        assertEquals(2_812L, bend.netShiftFrames, "(+) nudge -> forward (positive) one-eighth beat")
+        // AC-2: phase-only - the committed tempo and TEMPO automation are untouched.
+        val deck = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
+        assertFloatEquals(1.0f, deck.tempo)
+        assertEquals(false, deck.automationEngaged.getValue(ControlId.TEMPO))
+    }
+
+    @Test
+    fun `a backward jog nudge commits a negative net shift of the same magnitude (AC-1)`() {
+        val fx = newMixCycleController()
+        val id = insertTrack(fx.database, "file:///p.wav")
+        tapAndPlay(fx.controller, DeckId.DECK_1, id, "P", source("p"))
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 12_345L)
+
+        fx.controller.onJogNudge(DeckId.DECK_1, -0.1f)
+
+        val bend = fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1)
+        assertEquals(12_345L, bend.startFrame)
+        assertEquals(-2_812L, bend.netShiftFrames, "(-) nudge -> backward (negative) one-eighth beat")
+    }
+
+    @Test
+    fun `the per-phase-window ledger clamps the requested shift to plus-or-minus one beat (AC-6)`() {
+        val fx = newMixCycleController()
+        val id = insertTrack(fx.database, "file:///p.wav")
+        tapAndPlay(fx.controller, DeckId.DECK_1, id, "P", source("p"))
+
+        // Advance the render-side audible position past each bend's window before the next nudge so
+        // the carry is zero between nudges (review patch, 5.13: a re-anchor before the prior window
+        // elapses folds the prior bend's unrealized remainder into the new one). The LEDGER, which
+        // is what AC-6 clamps, is unaffected by elapsed time - it only resets on a PHASE resume.
+        var audible = 0L
+        val beat = 22_500L
+        repeat(8) {
+            fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, audible)
+            fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+            audible += beat
+        }
+        // 8 forward nudges accumulate 8 * 2812 = 22 496 frames of the 22 500-frame cap; a 9th asks
+        // for another 2 812 but is clamped to the remaining 4 frames of headroom (never overshooting).
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, audible)
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+
+        assertEquals(4L, fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1).netShiftFrames,
+            "the 9th nudge must be clamped to the +one-beat cap's remaining headroom")
+
+        // Once at the cap a further nudge is a complete no-op - the published entry does not change.
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+        assertEquals(4L, fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1).netShiftFrames)
+    }
+
+    @Test
+    fun `pausing the deck revokes the bend so no stale bend can fire on unpause (AC-7)`() {
+        val fx = newMixCycleController()
+        val id = insertTrack(fx.database, "file:///p.wav")
+        tapAndPlay(fx.controller, DeckId.DECK_1, id, "P", source("p"))
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 5_000L)
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+        assertEquals(true, fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.containsKey(DeckId.DECK_1))
+
+        fx.controller.onPlayPause(DeckId.DECK_1)
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState != DeckTransportState.PLAYING }
+
+        assertEquals(false, fx.audioEnginePort.lastPublishedSnapshot?.jogBends?.containsKey(DeckId.DECK_1) == true,
+            "a paused deck must carry no live bend (AC-7)")
+    }
+
+    @Test
+    fun `the PHASE resume window resets the ledger and revokes the bend (AC-6, AC-7)`() {
+        val fx = newMixCycleController(automationResumeDelayMs = 50L)
+        val id = insertTrack(fx.database, "file:///p.wav")
+        tapAndPlay(fx.controller, DeckId.DECK_1, id, "P", source("p"))
+
+        // Advance the audible position past each window so the carry stays zero between nudges
+        // (review patch, 5.13); the ledger clamp this test checks is time-independent.
+        var audible = 0L
+        val beat = 22_500L
+        repeat(8) {
+            fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, audible)
+            fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+            audible += beat
+        }
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).automationEngaged.getValue(ControlId.PHASE) }
+        assertEquals(false, fx.audioEnginePort.lastPublishedSnapshot?.jogBends?.containsKey(DeckId.DECK_1) == true,
+            "resume must revoke the (by-now inactive) bend entry")
+
+        // The ledger reset to zero: a fresh burst re-clamps with the SAME headroom (22 500 - 8*2812
+        // = 4) - had it carried over the pre-resume accumulation, the 2nd of these would already be
+        // a no-op at the cap.
+        repeat(8) {
+            fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, audible)
+            fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+            audible += beat
+        }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, audible)
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+        assertEquals(4L, fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1).netShiftFrames)
+    }
+
+    /**
+     * Review patch, 5.13 (decision: carry): a re-anchor that lands at the very start of the prior
+     * bend's window has realized almost none of its net shift, so the new bend must fold the prior
+     * bend's unrealized remainder into its own net shift - otherwise a rapid tap-and-hold would
+     * repeatedly abandon unrealized shift and the nudge would feel weak/fade.
+     */
+    @Test
+    fun `a re-anchor before the prior window elapses carries the prior bend's unrealized remainder (AC-1)`() {
+        val fx = newMixCycleController()
+        val id = insertTrack(fx.database, "file:///p.wav")
+        tapAndPlay(fx.controller, DeckId.DECK_1, id, "P", source("p"))
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 10_000L)
+
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+        val first = fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1)
+        assertEquals(10_000L, first.startFrame)
+        assertEquals(2_812L, first.netShiftFrames, "first nudge: no prior bend -> no carry")
+
+        // Second nudge at the very START of the first window (s=0 -> the full 2 812-frame shift is
+        // still unrealized) folds that remainder in, so the re-anchored net shift is 2 812 + 2 812.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 10_000L)
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+        val second = fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1)
+        assertEquals(10_000L, second.startFrame, "the re-anchor is anchored at the (unchanged) audible position")
+        assertEquals(5_624L, second.netShiftFrames,
+            "carry (full prior 2 812) + the new 2 812 step = 5 624")
+
+        // Third nudge mid-window: at s=0.5 the prior bend (net shift 5 624) is half realized, so its
+        // remainder is 2 812; + the 2 812 step = 5 624.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 10_000L + 11_250L)
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+        val third = fx.audioEnginePort.lastPublishedSnapshot!!.jogBends.getValue(DeckId.DECK_1)
+        assertEquals(5_624L, third.netShiftFrames,
+            "carry (half of prior 5 624 = 2 812) + the new 2 812 step = 5 624")
+    }
+
+    @Test
+    fun `a jog nudge commits no bend when the deck has a now-playing track but no beat reference (AC-5)`() {
+        // No tag, and a waveform-bearing cache row whose bpm/grid are both null is trusted verbatim
+        // by the resolver (no re-detection) - so the playing deck lands with neither a grid nor a BPM.
+        val fx = newMixCycleController(tapTagExtractor = FakeTagExtractor(TagReadResult.Ok(null)))
+        val id = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, id, bpm = null, key = null, grid = null)
+        tapAndPlay(fx.controller, DeckId.DECK_1, id, "P", source("p"))
+        assertEquals(null, fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm, "precondition: no BPM reference")
+
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+
+        assertEquals(false, fx.audioEnginePort.lastPublishedSnapshot?.jogBends?.containsKey(DeckId.DECK_1) == true,
+            "no beat reference -> no bend committed (fail-closed, AC-5)")
+        // The control path still ran - the phase nudge is unchanged (AC-2).
+        assertFloatEquals(0.1f, fx.controller.state.value.decks.getValue(DeckId.DECK_1).jogPhaseOffset)
+    }
+
+    @Test
+    fun `a jog nudge on an empty deck commits no bend (AC-5)`() {
+        val fx = newMixCycleController()
+        fx.controller.onJogNudge(DeckId.DECK_1, 0.1f)
+        assertEquals(false, fx.audioEnginePort.lastPublishedSnapshot?.jogBends?.containsKey(DeckId.DECK_1) == true,
+            "no now-playing track -> no bend")
+    }
+
     @Test
     fun `onSeekRequested repositions the deck and flushes the render-side position (Story 5_1)`() {
         // Bounded sink capacity (same seam newController's own tests use) - keeps the deck
@@ -1674,7 +1906,11 @@ class MixerControllerTest {
                 // Story 5-3: the row must be waveform-bearing (analysis complete) so the resolver's
                 // cache lane returns the sentinel grid ver batim; a waveform-less row would escalate
                 // to detection and defeat this test's whole premise before the grid is even seen.
+                // Story 6.2: it must also be structure-fingerprinted so the AC-7 gate does not
+                // escalate it for a structure backfill (same cache-lane premise).
                 waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+                beatGridDoc = BeatGridDoc.encode(BeatGridDoc(0L, 0L, 0f, BeatGridDoc.GridSource.LOW_CONFIDENCE)),
             ),
         )
         fixture.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 30_000L)
@@ -1703,6 +1939,7 @@ class MixerControllerTest {
     )
 
     private fun newMixCycleController(
+        sessionId: String = "controller-test",
         transitionPollIntervalMs: Long = 250L,
         transitionMaxStalledPolls: Int = 12,
         automationResumeDelayMs: Long = 3_000L,
@@ -1787,8 +2024,93 @@ class MixerControllerTest {
             autoDjPickGraceMs = autoDjPickGraceMs,
             libraryConfigStore = libraryConfigStore,
             transitionPatternSelector = transitionPatternSelector,
+            sessionId = sessionId,
         )
         return MixCycleFixture(controller, audioEnginePort, database, analysisRepository, deck1, deck2)
+    }
+
+    @Test
+    fun `Story 6_1 - a tap load never blocks on the structure capture, which runs on the analysis lane`() {
+        // No tag hit and no cache row -> resolve() takes the NeedsDetection path, so the structure-
+        // capable detection lane runs (the real KotlinDetectionPort's new openStructureCapture).
+        // A small totalFrames keeps the paced detectAndPersist pass fast (seconds, not the ~35-40s
+        // a full 60s window costs) while still feeding many chunks through the capture.
+        val detectionPort = StructureRecordingDetectionPort(128f, "8A")
+        val fx = newMixCycleController(
+            tapTagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            totalFrames = 48_000 * 4,
+            detectionPort = detectionPort,
+        )
+        val trackId = insertTrack(fx.database, "file:///s6.wav")
+        val tapThread = Thread.currentThread().name
+
+        fx.controller.onTrackTap(DeckId.DECK_1, trackId, "S", source("s"))
+
+        // The tap returned while detection (and its whole-track structure capture) is still running
+        // off-thread: the paced pass takes seconds, so the deck cannot yet hold a resolved BPM. A
+        // load path that awaited the capture would have blocked here for the whole pass.
+        assertNull(
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm,
+            "the tap must return before detection/structure capture completes (non-blocking load)",
+        )
+
+        waitUntil(timeoutMs = 15_000) {
+            fx.analysisRepository.loadAnalysis(trackId)?.structureFingerprint != null
+        }
+
+        // The capture ran on the analysis lane (a different thread than the tap) and consumed the
+        // decoded stream; the fingerprint was stamped on persist (AD-26/AD-27).
+        assertNotNull(detectionPort.captureOpenThread, "the structure capture must have been opened")
+        assertNotEquals(
+            tapThread,
+            detectionPort.captureOpenThread,
+            "the capture must run off the tap/load thread (on the analysis lane)",
+        )
+        assertTrue(detectionPort.captureAcceptedFrames > 0L, "the capture must have consumed decoded frames")
+        assertEquals(
+            StructureSignals.FINGERPRINT,
+            fx.analysisRepository.loadAnalysis(trackId)?.structureFingerprint,
+            "the structure-pass fingerprint must be stamped on persist",
+        )
+
+        // File convention (see the onSeekRequested tests): never leave the fixture's decode-ahead
+        // threads parked past this test's own scope — the ANALYSIS_DISPATCHER-contention regression
+        // class this suite has hit before.
+        fx.deck1.stop()
+        fx.deck2.stop()
+    }
+
+    @Test
+    fun `Story 6_3 P1 - cached tap resolves before optional outro capture finishes`() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val port = StructureRecordingDetectionPort(999f, "1A", gate)
+        val fx = newMixCycleController(detectionPort = port, totalFrames = 48_000)
+        val id = insertTrack(fx.database, "file:///cached.wav")
+        val cached = AnalysisResult(
+            AnalysisResult.CURRENT_VERSION, 120f, "8A", BeatGrid.fromBpm(120f, 48_000),
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 48_000L,
+            structureFingerprint = StructureSignals.FINGERPRINT,
+            beatGridDoc = BeatGridDoc.encode(BeatGridDoc(0L, 24_000L, 0.9f, BeatGridDoc.GridSource.MEASURED)),
+        )
+        fx.analysisRepository.saveAnalysis(id, cached)
+        try {
+            fx.controller.onTrackTap(DeckId.DECK_1, id, "Cached", source("cached"))
+            waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm == 120f }
+            waitUntil { port.captureOpenThread != null }
+            assertNull(fx.analysisRepository.loadAnalysis(id)?.outroAnatomyDoc, "MVP state lands while capture is gated")
+            gate.countDown()
+            waitUntil { fx.analysisRepository.loadAnalysis(id)?.outroAnatomyDoc != null }
+            val updated = fx.analysisRepository.loadAnalysis(id)!!
+            assertEquals(cached.copy(outroAnatomyDoc = updated.outroAnatomyDoc, phraseMapDoc = updated.phraseMapDoc), updated)
+            val phrase = com.ocbpautomixer.core.analysis.PhraseMapDoc.decode(updated.phraseMapDoc)!!
+            assertTrue(phrase.confidence == 0f && phrase.boundaries.isEmpty())
+            assertTrue(port.captureOpenThread?.startsWith("ocbp-analysis") == true)
+            assertEquals(120f, fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm)
+        } finally {
+            gate.countDown()
+            fx.deck1.stop()
+            fx.deck2.stop()
+        }
     }
 
     @Test
@@ -1804,8 +2126,12 @@ class MixerControllerTest {
                 beatGrid = BeatGrid.fromBpm(128f, 48_000),
                 // Story 5-3: waveform-bearing so the engine's awaitAnalysis resolve() fast path
                 // returns this seed INSTANT — a waveform-less seed would escalate to a fake
-                // re-detection (bpm 128) and break the committed-BPM assertion below.
+                // re-detection (bpm 128) and break the committed-BPM assertion below. Story 6.2:
+                // the structure fingerprint is likewise required — a waveform-bearing row with no
+                // fingerprint escalates under the AC-7 gate, re-detecting through the fake port.
                 waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+                beatGridDoc = BeatGridDoc.encode(BeatGridDoc(0L, BeatGrid.fromBpm(128f, 48_000).intervalFrames, 1f, BeatGridDoc.GridSource.BPM_FALLBACK)),
             ),
         )
         // A PHANTOM playing id (no library row) distinct from the candidate's real row id - the
@@ -2172,6 +2498,80 @@ class MixerControllerTest {
 
     // --- Story 3.4 Task 6: requestMixCycle as the arming pipeline (deferred start + envelopes) ---
 
+    @Test
+    fun `Story 7_1 review - prompt bass swap commits one complete fade and drops unavailable preroll`() {
+        val fx = newMixCycleController(transitionPatternSelector = { BassSwapPattern },
+            transitionPollIntervalMs = 250L, transitionMaxStalledPolls = 200)
+        val playing = insertTrack(fx.database, "file:///prompt.wav")
+        val candidate = insertTrack(fx.database, "file:///long-intro.wav")
+        val grid = BeatGrid(0L, 24_000L)
+        saveAnalysisRow(fx, playing, 120f, "8A", grid)
+        saveAnalysisRow(fx, candidate, 120f, "8A", BeatGrid(96_000L, 24_000L))
+        fx.analysisRepository.updateOutroAnatomy(playing, com.ocbpautomixer.core.analysis.OutroAnatomyDoc.encode(
+            com.ocbpautomixer.core.analysis.OutroAnatomyDoc(
+                com.ocbpautomixer.core.analysis.OutroAnatomyDoc.OutroClassification.MUSICAL_COLD, 4000L, 0.8f)))
+        try {
+            tapAndPlay(fx.controller, DeckId.DECK_1, playing, "Prompt", source("prompt"))
+            waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm == 120f }
+            fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 5000L)
+            fx.controller.requestMixCycle(LibraryFilter(), DeckId.DECK_1, DeckId.DECK_2)
+            val plans = MixPlanRepository(fx.database)
+            waitUntil { plans.getLatestPlan("controller-test")?.structureSchedule != null }
+            val record = plans.getLatestPlan("controller-test")!!.structureSchedule!!
+            val ramps = fx.audioEnginePort.lastPublishedSnapshot!!.envelopes
+            val outgoing = ramps.getValue(DeckId.DECK_1)
+            val incoming = ramps.getValue(DeckId.DECK_2)
+            assertEquals(0f, outgoing.gainAt(record.endAudibleFrame), "no second phase publish needed")
+            assertEquals(0L, incoming.startFrame, "unavailable two-second pre-roll cannot mute emergency handoff")
+            assertTrue(incoming.gainAt(120L) > 0f)
+            assertEquals("classic-crossfade", record.patternId)
+            assertEquals("bass-swap", record.requestedPatternId)
+            assertTrue(!fx.audioEnginePort.isPaused(DeckId.DECK_2))
+        } finally {
+            fx.controller.onStop(DeckId.DECK_1)
+            fx.deck1.stop()
+            fx.deck2.stop()
+        }
+    }
+
+    @Test
+    fun `Story 7_1 - armed envelope persists the structure decision on its existing MixPlan`() {
+        val fx = newMixCycleController(transitionPollIntervalMs = 50L, transitionMaxStalledPolls = 200)
+        val playing = insertTrack(fx.database, "file:///playing.wav")
+        val candidate = insertTrack(fx.database, "file:///candidate.wav")
+        val grid = BeatGrid(0L, 24_000L)
+        saveAnalysisRow(fx, playing, 120f, "8A", grid)
+        saveAnalysisRow(fx, candidate, 120f, "8A", grid)
+        val phrase = com.ocbpautomixer.core.analysis.PhraseMapDoc(listOf(
+            com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseBoundary(2_688_000L, 4,
+                com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseLabel.OUTRO)), 0.8f,
+            gridStartFrame = 0L, gridIntervalFrames = 24_000L)
+        val outro = com.ocbpautomixer.core.analysis.OutroAnatomyDoc(
+            com.ocbpautomixer.core.analysis.OutroAnatomyDoc.OutroClassification.DJ_FRIENDLY, 4_608_000L, 0.8f)
+        fx.analysisRepository.updateStructureDocuments(playing,
+            com.ocbpautomixer.core.analysis.PhraseMapDoc.encode(phrase),
+            com.ocbpautomixer.core.analysis.OutroAnatomyDoc.encode(outro))
+        try {
+            tapAndPlay(fx.controller, DeckId.DECK_1, playing, "Playing", source("playing"))
+            waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm == 120f }
+            fx.controller.requestMixCycle(LibraryFilter(), DeckId.DECK_1, DeckId.DECK_2)
+            val plans = com.ocbpautomixer.core.mixplan.MixPlanRepository(fx.database)
+            waitUntil { plans.getLatestPlan("controller-test")?.structureSchedule != null }
+            val record = plans.getLatestPlan("controller-test")!!.structureSchedule!!
+            assertEquals("phrase", record.mode)
+            assertEquals(2_688_000L, record.startAudibleFrame)
+            assertEquals(4_608_000L, record.mixOutSourceFrame)
+            assertTrue(record.endAudibleFrame <= 4_608_000L)
+            waitUntil { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.get(DeckId.DECK_1) != null }
+            assertEquals(record.startAudibleFrame,
+                fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1).startFrame)
+        } finally {
+            fx.controller.onStop(DeckId.DECK_1)
+            fx.deck1.stop()
+            fx.deck2.stop()
+        }
+    }
+
     private fun saveAnalysisRow(
         fx: MixCycleFixture,
         trackId: Long,
@@ -2188,6 +2588,18 @@ class MixerControllerTest {
          *  CURRENT_VERSION row escalates to detection under the resolver's AC-4 gate, and these
          *  tests' premise is the cache lane (the engine's awaitAnalysis fast path hits resolve too). */
         waveformOverview: List<Float>? = listOf(0.25f, 0.5f, 1f, 0.5f),
+        /** Story 6.2: alongside the waveform, every seeded mix-cycle row carries a structure
+         *  fingerprint by default — the resolver's AC-7 gate escalates a waveform-bearing row with no
+         *  fingerprint, and these tests' premise is the cache lane. A test that wants to exercise the
+         *  escalation itself passes `structureFingerprint = null`. */
+        structureFingerprint: String? = StructureSignals.FINGERPRINT,
+        /** Story 6.2 code review 2026-10-19: a fully-analyzed cache row must also carry a derived doc,
+         *  or the resolver's new doc-absence gate escalates it into a (fake-port) detection that never
+         *  writes a doc. Defaults to a BPM-fallback marker built from the seeded grid (or a marked
+         *  low-confidence doc when the row carries no grid). */
+        beatGridDoc: List<Byte>? = grid?.let {
+            BeatGridDoc.encode(BeatGridDoc(it.startFrame, it.intervalFrames, 1f, BeatGridDoc.GridSource.BPM_FALLBACK))
+        } ?: BeatGridDoc.encode(BeatGridDoc(0L, 0L, 0f, BeatGridDoc.GridSource.LOW_CONFIDENCE)),
     ) {
         fx.analysisRepository.saveAnalysis(
             trackId,
@@ -2198,6 +2610,8 @@ class MixerControllerTest {
                 beatGrid = grid,
                 decodedTotalFrames = decodedTotalFrames,
                 waveformOverview = waveformOverview,
+                structureFingerprint = structureFingerprint,
+                beatGridDoc = beatGridDoc,
             ),
         )
     }
@@ -4541,7 +4955,7 @@ class MixerControllerTest {
         val resolvedId = insertTrack(fx.database, "file:///resolved.wav")
         fx.analysisRepository.saveAnalysis(
             resolvedId,
-            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)),
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, 128f, "8A", null, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f), structureFingerprint = StructureSignals.FINGERPRINT, beatGridDoc = BeatGridDoc.encode(BeatGridDoc(0L, 0L, 0f, BeatGridDoc.GridSource.LOW_CONFIDENCE))),
         )
         val missingId = insertTrack(fx.database, "file:///missing.wav")
         // Already resolved AND already length-verified — must NOT be re-verified (no fresh decode,
@@ -4549,7 +4963,7 @@ class MixerControllerTest {
         val preVerifiedId = insertTrack(fx.database, "file:///preverified.wav")
         fx.analysisRepository.saveAnalysis(
             preVerifiedId,
-            AnalysisResult(AnalysisResult.CURRENT_VERSION, 132f, "9A", null, decodedTotalFrames = 12_345L, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f)),
+            AnalysisResult(AnalysisResult.CURRENT_VERSION, 132f, "9A", null, decodedTotalFrames = 12_345L, waveformOverview = listOf(0.25f, 0.5f, 1f, 0.5f), structureFingerprint = StructureSignals.FINGERPRINT, beatGridDoc = BeatGridDoc.encode(BeatGridDoc(0L, 0L, 0f, BeatGridDoc.GridSource.LOW_CONFIDENCE))),
         )
 
         val progressCalls = mutableListOf<Pair<Int, Int>>()

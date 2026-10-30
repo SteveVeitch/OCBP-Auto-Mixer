@@ -1,0 +1,1069 @@
+{
+  "failure": null,
+  "incomingBpm": 176,
+  "detected": false,
+  "measuredStructure": false,
+  "target": 11788320,
+  "preRoll": 7681,
+  "releaseOutgoingBefore": 11790076,
+  "releaseOutgoingAfter": 11790076,
+  "releaseMasterBefore": 299040,
+  "releaseMasterAfter": 299040,
+  "underruns": 94,
+  "analysis": [
+    {
+      "bpm": 175.99297,
+      "anchor": 6240,
+      "interval": 16364,
+      "gridSource": "LOW_CONFIDENCE"
+    },
+    {
+      "bpm": 176.0205,
+      "anchor": 7680,
+      "interval": 16362,
+      "gridSource": "LOW_CONFIDENCE"
+    }
+  ],
+  "capture": {
+    "frames": 1561440,
+    "overflow": 0,
+    "start": 0,
+    "first": [
+      46080,
+      299520
+    ],
+    "positions": [
+      11536636,
+      0
+    ]
+  },
+  "releaseErrorBracketMs": [
+    196.60416666666666,
+    196.60416666666666
+  ],
+  "independentMusicalReference": false,
+  "pcmValid": false,
+  "harnessIntegrity": true,
+  "classification": "diagnostic-finding",
+  "invalidReason": "No independently annotated beat/bar/phrase reference; musical accuracy unverified",
+  "meetsInvestigationTarget": false,
+  "independentWaveformReferences": [
+    {
+      "source": "source-0-f32be.raw",
+      "decodedFrames": 12845756,
+      "provenance": "Independent RMS energy-rise scan of copied decoded waveform; no production detector/grid input",
+      "limitation": "Onset candidates are not verified beats/downbeats/phrases; MP3 decoder delay retained",
+      "onsetCandidates": [
+        {
+          "frame": 18720,
+          "energyRise": 0.6142868487513624,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 51840,
+          "energyRise": 0.4802054464817047,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 84480,
+          "energyRise": 0.5320856831967831,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 117600,
+          "energyRise": 0.5555683970451355,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 150240,
+          "energyRise": 0.47931008040905,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 183360,
+          "energyRise": 0.5680810362100601,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 216000,
+          "energyRise": 0.5084475502371788,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 314880,
+          "energyRise": 0.5073126256465912,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 402720,
+          "energyRise": 0.4971116781234741,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 446400,
+          "energyRise": 0.4848082363605499,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 534240,
+          "energyRise": 0.5586009174585342,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 611040,
+          "energyRise": 0.5341272950172424,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 665760,
+          "energyRise": 0.5079339295625687,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 676800,
+          "energyRise": 0.6234414726495743,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 742560,
+          "energyRise": 0.6548795700073242,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 797280,
+          "energyRise": 0.5039396286010742,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 808320,
+          "energyRise": 0.7535972222685814,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 874080,
+          "energyRise": 0.7874610396102071,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 939840,
+          "energyRise": 0.6859163492918015,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1005600,
+          "energyRise": 0.6608686745166779,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1060320,
+          "energyRise": 0.5532052367925644,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1071360,
+          "energyRise": 0.5459670051932335,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1137120,
+          "energyRise": 0.6006337106227875,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1167840,
+          "energyRise": 0.4875901937484741,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1202880,
+          "energyRise": 0.5528514310717583,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1233600,
+          "energyRise": 0.484044685959816,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1268640,
+          "energyRise": 0.5888258181512356,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1299360,
+          "energyRise": 0.4957233816385269,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1334400,
+          "energyRise": 0.5268904343247414,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1365120,
+          "energyRise": 0.5305351614952087,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1400160,
+          "energyRise": 0.540993332862854,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1430880,
+          "energyRise": 0.5569860115647316,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1496640,
+          "energyRise": 0.5599056407809258,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1562400,
+          "energyRise": 0.5415126383304596,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1628160,
+          "energyRise": 0.5170232430100441,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1759680,
+          "energyRise": 0.5090763568878174,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1825440,
+          "energyRise": 0.5237780287861824,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1926720,
+          "energyRise": 0.4759174585342407,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 4821120,
+          "energyRise": 0.555919423699379,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 4886880,
+          "energyRise": 0.6221522837877274,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 4952640,
+          "energyRise": 0.6484081000089645,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 5018400,
+          "energyRise": 0.6632338017225266,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 5084160,
+          "energyRise": 0.6390566155314445,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 5311680,
+          "energyRise": 0.6971974037587643,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 5347200,
+          "energyRise": 0.5816337950527668,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 5377440,
+          "energyRise": 0.6528602316975594,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 5412960,
+          "energyRise": 0.5658866167068481,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 5443200,
+          "energyRise": 0.6074938178062439,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 5478720,
+          "energyRise": 0.5558189749717712,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 5508960,
+          "energyRise": 0.6003612875938416,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 5544480,
+          "energyRise": 0.544958095997572,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 5574720,
+          "energyRise": 0.510391041636467,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 5610240,
+          "energyRise": 0.5156021602451801,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 5640480,
+          "energyRise": 0.5487522184848785,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 5706240,
+          "energyRise": 0.4869709461927414,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 6399840,
+          "energyRise": 0.6042160987854004,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 6465600,
+          "energyRise": 0.6026084497570992,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 6531360,
+          "energyRise": 0.5554441213607788,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 6597120,
+          "energyRise": 0.5373314172029495,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 6662880,
+          "energyRise": 0.49169905483722687,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 7649760,
+          "energyRise": 0.4817083179950714,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 7715520,
+          "energyRise": 0.5720012485980988,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 7781280,
+          "energyRise": 0.5061460584402084,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 7847040,
+          "energyRise": 0.5079868882894516,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 7912800,
+          "energyRise": 0.5386060178279877,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 7943040,
+          "energyRise": 0.5757163763046265,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 7978560,
+          "energyRise": 0.5272527486085892,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8008800,
+          "energyRise": 0.584620401263237,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8074560,
+          "energyRise": 0.610785111784935,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8140320,
+          "energyRise": 0.6154894381761551,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8206080,
+          "energyRise": 0.605705052614212,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8271840,
+          "energyRise": 0.5022030174732208,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9557280,
+          "energyRise": 0.5879677273333073,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9587520,
+          "energyRise": 0.6336559280753136,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9623040,
+          "energyRise": 0.5373722538352013,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9653280,
+          "energyRise": 0.5009819120168686,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9688800,
+          "energyRise": 0.5608894191682339,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9719040,
+          "energyRise": 0.5818313136696815,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9754560,
+          "energyRise": 0.4940858483314514,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9820320,
+          "energyRise": 0.5052127726376057,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9850560,
+          "energyRise": 0.5389875993132591,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9916320,
+          "energyRise": 0.5411193072795868,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 10346880,
+          "energyRise": 0.47759169340133667,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 10609920,
+          "energyRise": 0.6832780838012695,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 10675680,
+          "energyRise": 0.5901020169258118,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 10705920,
+          "energyRise": 0.4886522591114044,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 10741440,
+          "energyRise": 0.6406842358410358,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 10771680,
+          "energyRise": 0.5424250662326813,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 10807200,
+          "energyRise": 0.49063780903816223,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 10837440,
+          "energyRise": 0.5258434861898422,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 10872960,
+          "energyRise": 0.5797337517142296,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 10903200,
+          "energyRise": 0.5841202735900879,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 10938720,
+          "energyRise": 0.5077642202377319,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 10968960,
+          "energyRise": 0.5541616231203079,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 11004480,
+          "energyRise": 0.5629455298185349,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 11034720,
+          "energyRise": 0.49790775775909424,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 11136000,
+          "energyRise": 0.5265629887580872,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 11232000,
+          "energyRise": 0.49892523884773254,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 11297760,
+          "energyRise": 0.48103976249694824,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 11925600,
+          "energyRise": 0.5884225815534592,
+          "uncertaintyFrames": 960
+        }
+      ]
+    },
+    {
+      "source": "source-1-f32be.raw",
+      "decodedFrames": 10264576,
+      "provenance": "Independent RMS energy-rise scan of copied decoded waveform; no production detector/grid input",
+      "limitation": "Onset candidates are not verified beats/downbeats/phrases; MP3 decoder delay retained",
+      "onsetCandidates": [
+        {
+          "frame": 1462080,
+          "energyRise": 0.47277989983558655,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1470240,
+          "energyRise": 0.5169641226530075,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1490880,
+          "energyRise": 0.4993867129087448,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1688160,
+          "energyRise": 0.6375942677259445,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1696320,
+          "energyRise": 0.7482727048918605,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1753920,
+          "energyRise": 0.4633467495441437,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1827840,
+          "energyRise": 0.5736029148101807,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1844160,
+          "energyRise": 0.5029639825224876,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1951200,
+          "energyRise": 0.42742919921875,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 1992480,
+          "energyRise": 0.43175771832466125,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 2016960,
+          "energyRise": 0.45997728407382965,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 2058240,
+          "energyRise": 0.4901617467403412,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 2124000,
+          "energyRise": 0.4813293218612671,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 2255520,
+          "energyRise": 0.4352457821369171,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 2370720,
+          "energyRise": 0.46391332149505615,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 2387040,
+          "energyRise": 0.6851711496710777,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 2518560,
+          "energyRise": 0.680162787437439,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 2539200,
+          "energyRise": 0.5453070402145386,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 2568000,
+          "energyRise": 0.5163575112819672,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 2736480,
+          "energyRise": 0.47001519799232483,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 2748960,
+          "energyRise": 0.6091721653938293,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 2880480,
+          "energyRise": 0.6888204663991928,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 2896800,
+          "energyRise": 0.6045732200145721,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3003840,
+          "energyRise": 0.44941020011901855,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3077760,
+          "energyRise": 0.48762571811676025,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3159840,
+          "energyRise": 0.6077475491911173,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3201120,
+          "energyRise": 0.4707290828227997,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3209280,
+          "energyRise": 0.43489810824394226,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3266880,
+          "energyRise": 0.5695840418338776,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3275040,
+          "energyRise": 0.4838562160730362,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3332640,
+          "energyRise": 0.44918522238731384,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3373920,
+          "energyRise": 0.49137601256370544,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3398400,
+          "energyRise": 0.5495309233665466,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3406560,
+          "energyRise": 0.4272812753915787,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3505440,
+          "energyRise": 0.46792304515838623,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3636960,
+          "energyRise": 0.5459031909704208,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3702720,
+          "energyRise": 0.7248320356011391,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3792960,
+          "energyRise": 0.48118527978658676,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3817920,
+          "energyRise": 0.48934024572372437,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3834240,
+          "energyRise": 0.6533308252692223,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3949440,
+          "energyRise": 0.4385785758495331,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 3965760,
+          "energyRise": 0.4893392026424408,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 4097280,
+          "energyRise": 0.5037387162446976,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 4130400,
+          "energyRise": 0.49120649695396423,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 4146720,
+          "energyRise": 0.4945422410964966,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 4196160,
+          "energyRise": 0.44648972153663635,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 4459200,
+          "energyRise": 0.45866042375564575,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 4582560,
+          "energyRise": 0.45260971784591675,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 4656480,
+          "energyRise": 0.4452088177204132,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 6811200,
+          "energyRise": 0.4647456854581833,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 6946560,
+          "energyRise": 0.4806310534477234,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 6959040,
+          "energyRise": 0.6078342646360397,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 7090560,
+          "energyRise": 0.6715698093175888,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 7106880,
+          "energyRise": 0.5984418466687202,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 7213920,
+          "energyRise": 0.4425301253795624,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 7279680,
+          "energyRise": 0.5129913687705994,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 7616640,
+          "energyRise": 0.5302726924419403,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 7649760,
+          "energyRise": 0.5856641680002213,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 7781280,
+          "energyRise": 0.7272144556045532,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 7847040,
+          "energyRise": 0.5649551302194595,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8003040,
+          "energyRise": 0.5663718637079,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8011200,
+          "energyRise": 0.4610464219003916,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8159520,
+          "energyRise": 0.6026734709739685,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8291040,
+          "energyRise": 0.4398922920227051,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8328000,
+          "energyRise": 0.519980788230896,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8340480,
+          "energyRise": 0.4945029020309448,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8356800,
+          "energyRise": 0.49968454241752625,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8422560,
+          "energyRise": 0.7202791757881641,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8529600,
+          "energyRise": 0.4257257282733917,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8537760,
+          "energyRise": 0.6531355232000351,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8554080,
+          "energyRise": 0.5109860897064209,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8603520,
+          "energyRise": 0.5006131827831268,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8661120,
+          "energyRise": 0.5108612179756165,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8669280,
+          "energyRise": 0.5522140115499496,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8685600,
+          "energyRise": 0.46284767985343933,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8726880,
+          "energyRise": 0.5074333250522614,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8792640,
+          "energyRise": 0.4826675057411194,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8833920,
+          "energyRise": 0.44140949845314026,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8858400,
+          "energyRise": 0.5291307419538498,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8866560,
+          "energyRise": 0.463916078209877,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8899680,
+          "energyRise": 0.4831215739250183,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 8965440,
+          "energyRise": 0.5085659027099609,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9055680,
+          "energyRise": 0.5881516858935356,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9063840,
+          "energyRise": 0.5215555801987648,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9096960,
+          "energyRise": 0.6337966471910477,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9228480,
+          "energyRise": 0.6787736415863037,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9360000,
+          "energyRise": 0.647874042391777,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9425760,
+          "energyRise": 0.4710102379322052,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9475200,
+          "energyRise": 0.5198279917240143,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9491520,
+          "energyRise": 0.43170469999313354,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9606720,
+          "energyRise": 0.47702252864837646,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9623040,
+          "energyRise": 0.4618110656738281,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9721920,
+          "energyRise": 0.44540098309516907,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9738240,
+          "energyRise": 0.4334581196308136,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9853440,
+          "energyRise": 0.6329177021980286,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9869760,
+          "energyRise": 0.5895963460206985,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9886080,
+          "energyRise": 0.418203242123127,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9919200,
+          "energyRise": 0.5080393552780151,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9935520,
+          "energyRise": 0.4666033238172531,
+          "uncertaintyFrames": 960
+        },
+        {
+          "frame": 9984960,
+          "energyRise": 0.48959657549858093,
+          "uncertaintyFrames": 960
+        }
+      ]
+    }
+  ],
+  "referenceProvenance": "preserved sidecar is scheduler input, not independent truth"
+}

@@ -4,6 +4,17 @@ import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 
+/** Story 6-1 (AD-26): an upper bound on a plausible derivation fingerprint, so a hostile/corrupt
+ * `structure_fingerprint` column value is normalized to `null` instead of being trusted. */
+private const val MAX_STRUCTURE_FINGERPRINT_LENGTH = 128
+
+/** Story 6-1 code review (AD-26): an upper bound on a plausible derived structure document, so a
+ * hostile/corrupt/oversized `*_doc` BLOB fails closed to `null` on read instead of being boxed into
+ * a `List<Byte>` (a ~16x transient on every `loadAnalysis`, which Epic 3's picker calls once per
+ * candidate per mix cycle). Real derived docs (beat grid / outro anatomy / phrase map) are at most a
+ * few KB even for a long track, so this is a generous ceiling. */
+private const val MAX_STRUCTURE_DOC_BYTES = 1 shl 20
+
 /**
  * Plain-SQL sidecar repository for [AnalysisResult] (AD-9/AD-11). Pure Kotlin,
  * zero platform code - mirrors [LibraryRepository]'s shape. Lives in `metadata/`
@@ -13,6 +24,83 @@ import com.ocbpautomixer.core.metadata.db.AppDatabase
  * `Analyzer`/`DetectionPort` orchestration types it was built next to).
  */
 class AnalysisRepository(private val database: AppDatabase) {
+    /** Story 7.2: an optional capture may yield while required analysis or range correction writes
+     * the same versioned row. Compare and publish in one short transaction; never hold it over
+     * capture/derivation. Only optional columns can change, and stale work is discarded. */
+    fun updateOptionalStructureIfUnchanged(
+        trackId: Long,
+        expected: AnalysisResult,
+        grid: List<Byte>? = expected.beatGridDoc,
+        phrase: List<Byte>? = expected.phraseMapDoc,
+        outro: List<Byte>? = expected.outroAnatomyDoc,
+        fingerprint: String? = expected.structureFingerprint,
+    ): Boolean = database.transactionWithResult {
+        if (expected.analysisVersion != AnalysisResult.CURRENT_VERSION || expected.waveformOverview == null ||
+            loadAnalysis(trackId) != expected
+        ) return@transactionWithResult false
+        database.analysisQueries.updateOptionalStructureDocuments(
+            beat_grid_doc = grid?.let { encodeDoc(it) },
+            phrase_map_doc = phrase?.let { encodeDoc(it) },
+            outro_anatomy_doc = outro?.let { encodeDoc(it) },
+            structure_fingerprint = normalizeFingerprint(fingerprint),
+            track_id = trackId,
+            analysis_version = expected.analysisVersion.toLong(),
+        )
+        true
+    }
+
+    /** Story 7.3 (AD-27 amendment): an inactive track's committed grid and every structure document
+     * derived from the same capture become visible together, or not at all. Same short guarded
+     * transaction as [updateOptionalStructureIfUnchanged]; BPM/key/raw BPM/waveform/length are never
+     * written, so promotion can never disturb MVP analysis or tags. */
+    fun promoteMeasuredStructureIfUnchanged(
+        trackId: Long,
+        expected: AnalysisResult,
+        grid: BeatGrid,
+        gridDoc: List<Byte>,
+        phrase: List<Byte>?,
+        outro: List<Byte>?,
+        fingerprint: String?,
+    ): Boolean = database.transactionWithResult {
+        if (expected.analysisVersion != AnalysisResult.CURRENT_VERSION || expected.waveformOverview == null ||
+            grid.startFrame < 0L || grid.intervalFrames <= 0L || loadAnalysis(trackId) != expected
+        ) return@transactionWithResult false
+        database.analysisQueries.promoteMeasuredStructure(
+            beat_grid_start_frame = grid.startFrame,
+            beat_grid_interval_frames = grid.intervalFrames,
+            beat_grid_doc = encodeDoc(gridDoc),
+            phrase_map_doc = phrase?.let { encodeDoc(it) },
+            outro_anatomy_doc = outro?.let { encodeDoc(it) },
+            structure_fingerprint = normalizeFingerprint(fingerprint),
+            track_id = trackId,
+            analysis_version = expected.analysisVersion.toLong(),
+        )
+        true
+    }
+
+    /** Phrase and its dependent exit become visible in one statement. */
+    fun updateStructureDocuments(trackId: Long, phrase: List<Byte>, outro: List<Byte>?) {
+        database.analysisQueries.updateStructureDocuments(
+            phrase_map_doc = encodeDoc(phrase), outro_anatomy_doc = outro?.let { encodeDoc(it) },
+            track_id = trackId, analysis_version = AnalysisResult.CURRENT_VERSION.toLong(),
+        )
+    }
+    /** Only the phrase document changes; an explicit low-confidence marker invalidates old maps. */
+    fun updatePhraseMap(trackId: Long, document: List<Byte>) {
+        database.analysisQueries.updatePhraseMap(
+            phrase_map_doc = encodeDoc(document), track_id = trackId,
+            analysis_version = AnalysisResult.CURRENT_VERSION.toLong(),
+        )
+    }
+
+    /** Additive structure refresh never rewrites BPM/key or any other concurrently updated field. */
+    fun updateOutroAnatomy(trackId: Long, document: List<Byte>) {
+        database.analysisQueries.updateOutroAnatomy(
+            outro_anatomy_doc = encodeDoc(document), track_id = trackId,
+            analysis_version = AnalysisResult.CURRENT_VERSION.toLong(),
+        )
+    }
+
     fun saveAnalysis(trackId: Long, result: AnalysisResult) {
         // Diagnosis fix 2026-09-15: the verified decode length is MERGED, never nulled by a
         // fast-path save. A tag/sidecar instant resolution re-saves the row with
@@ -37,6 +125,17 @@ class AnalysisRepository(private val database: AppDatabase) {
             // merge-preserve columns are identical in shape: a null-carrying save doesn't clobber
             // ground truth, a value-carrying one overwrites it.
             waveform_overview = result.waveformOverview?.let { encodeWaveformOverview(it) } ?: existing?.waveform_overview,
+            // Story 6-1: the structure derived docs + fingerprint reuse the same merge-preserve shape
+            // as decoded_total_frames/waveform_overview — a null-carrying fast-path save (tag edit,
+            // instant re-load) never blanks a stored derived doc or the fingerprint; a value-carrying
+            // save (a structure pass) overwrites them.
+            beat_grid_doc = result.beatGridDoc?.let { encodeDoc(it) } ?: existing?.beat_grid_doc,
+            outro_anatomy_doc = result.outroAnatomyDoc?.let { encodeDoc(it) } ?: existing?.outro_anatomy_doc,
+            phrase_map_doc = result.phraseMapDoc?.let { encodeDoc(it) } ?: existing?.phrase_map_doc,
+            // Story 6-1 code review: the merge-preserve fallback is normalized too, so a corrupt or
+            // oversized STORED fingerprint (hand-edited/tampered) is rewritten to a clean absent
+            // (`null`) state on the next save instead of being re-cemented forever verbatim.
+            structure_fingerprint = normalizeFingerprint(result.structureFingerprint) ?: normalizeFingerprint(existing?.structure_fingerprint),
         )
     }
 
@@ -55,6 +154,13 @@ class AnalysisRepository(private val database: AppDatabase) {
             rawBpm = row.raw_bpm?.toFloat(),
             decodedTotalFrames = row.decoded_total_frames,
             waveformOverview = decodeWaveformOverview(row.waveform_overview),
+            // Story 6-1: the structure derived docs + fingerprint read back as their structural
+            // shape, fail-closed (a hostile/oversized fingerprint reads as absent — see
+            // normalizeFingerprint; the docs are opaque passthrough bytes).
+            beatGridDoc = decodeDoc(row.beat_grid_doc),
+            outroAnatomyDoc = decodeDoc(row.outro_anatomy_doc),
+            phraseMapDoc = decodeDoc(row.phrase_map_doc),
+            structureFingerprint = normalizeFingerprint(row.structure_fingerprint),
         )
     }
 
@@ -87,6 +193,35 @@ class AnalysisRepository(private val database: AppDatabase) {
         if (count < 0 || bytes.size.toLong() != 4L + count * 4L) return null
         return List(count) { index -> Float.fromBits(readIntLE(bytes, 4 + index * 4)) }
     }
+
+    /**
+     * Story 6-1: a derived structure document as raw bytes. The doc's internal layout is the
+     * derivation logic's concern (Stories 6.2–6.4) — the repository only stores/returns the opaque
+     * bytes, so it never needs to know the doc schema. `List<Byte>` is the round-trip shape (mirrors
+     * [decodeWaveformOverview]'s structural-equality rationale); content is bound as-is.
+     */
+    private fun encodeDoc(doc: List<Byte>): ByteArray = doc.toByteArray()
+
+    /**
+     * Inverse of [encodeDoc]. Byte-array → `List<Byte>` for a plausible blob; `null`/oversized
+     * stays `null`. Fail-closed like [decodeWaveformOverview]: a hostile/corrupt stored blob larger
+     * than [MAX_STRUCTURE_DOC_BYTES] is treated as absent (the derivation lane re-derives it) rather
+     * than boxed into a `List<Byte>`. Never throws.
+     */
+    private fun decodeDoc(bytes: ByteArray?): List<Byte>? =
+        bytes?.takeIf { it.size <= MAX_STRUCTURE_DOC_BYTES }?.toList()
+
+    /**
+     * Story 6-1 (AD-26): the derivation fingerprint is validated for plausibility before it is
+     * trusted — non-null, non-blank, and within [MAX_STRUCTURE_FINGERPRINT_LENGTH]. A hostile or
+     * corrupt value (empty, whitespace, or an unbounded string) is normalized to `null` (treated as
+     * "never captured") rather than cemented; combined with the merge-preserve bind, a null result
+     * keeps any previously stored fingerprint. The
+     * [com.ocbpautomixer.core.analysis.StructureSignals.FINGERPRINT] constant is always short, so a
+     * real value is never rejected.
+     */
+    private fun normalizeFingerprint(value: String?): String? =
+        value?.takeIf { it.isNotBlank() && it.length <= MAX_STRUCTURE_FINGERPRINT_LENGTH }
 
     private fun writeIntLE(bytes: ByteArray, offset: Int, value: Int) {
         bytes[offset] = value.toByte()

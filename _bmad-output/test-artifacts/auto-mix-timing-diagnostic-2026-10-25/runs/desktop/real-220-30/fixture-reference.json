@@ -1,0 +1,7 @@
+{
+            "sampleRate":48000,"reference":"absolute rational source times; no accumulated rounding",
+            "outgoing":{"bpm":176,"pickupFrames":7123,"beats":96,"carrierHz":1500},
+            "incoming":{"bpm":176,"pickupFrames":11123,"beats":96,"carrierHz":3000},
+            "barAccents":"beat index modulo four equals zero; 0.7 amplitude, other beats 0.4",
+            "realSources":true
+        }

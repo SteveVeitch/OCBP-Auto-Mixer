@@ -33,6 +33,11 @@ class MixPlanRepository(private val database: AppDatabase) {
         return runCatching { json.decodeFromString<MixPlan>(String(row.serialized_plan)) }.getOrNull()
     }
 
+    /** Enrich an existing commitment without inserting a second decision or changing its order. */
+    fun updateScheduledPlan(plan: MixPlan) {
+        database.mixPlansQueries.updateSchedule(json.encodeToString(plan).toByteArray(), plan.planId)
+    }
+
     fun getPlanHistory(sessionId: String, limit: Int): List<MixPlan> {
         return database.mixPlansQueries.getPlanHistory(session_id = sessionId, limit = limit.toLong())
             .executeAsList()

@@ -164,6 +164,7 @@ fun main() {
                 autoDjPickGraceMs = 30_000L,
                 mixCycleEngine = mixCycleEngine,
                 sessionStore = sessionStore,
+                libraryWarmUpEnabled = true,
             )
         }
         // Story 4.1 (FR-4.2, AD-5): restore a persisted session once on cold open; a null

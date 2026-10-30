@@ -8,6 +8,7 @@ import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.TagExtractor
 import com.ocbpautomixer.core.metadata.TagReadResult
 import com.ocbpautomixer.core.metadata.TagWriter
+import kotlinx.coroutines.ensureActive
 
 /**
  * Orchestrates the full "read tag, or detect, then write back" load-time policy (Story 2.4,
@@ -69,12 +70,32 @@ class TrackAnalysisResolver(
      * Diagnosis fix 2026-09-15: [sampleForAnalysis]'s return shape — the monos-downmixed analysis
      * samples plus the count of every frame the same decode session genuinely delivered to
      * end-of-stream (the track's VERIFIED decoded length, [AnalysisResult.decodedTotalFrames]).
+     *
+     * Story 6-1 (AD-26): [structureSignals] is the whole-track raw-signal capture gathered by the
+     * SAME paced side decode (the 60 s window is only what reaches the BPM/key/grid DSP; the
+     * structure accumulator is fed every chunk to end-of-stream). Null when the port produces no
+     * structure capture (the default `openStructureCapture`), non-null — possibly
+     * [StructureSignals.EMPTY] for a degenerate stream — when it does.
      */
-    private data class AnalysisDecode(val samples: FloatArray, val sampleRate: Int, val decodedTotalFrames: Long)
+    private data class AnalysisDecode(
+        val samples: FloatArray,
+        val sampleRate: Int,
+        val decodedTotalFrames: Long,
+        val structureSignals: StructureSignals?,
+    )
 
     sealed interface Resolution {
         /** A result is already known — from the sidecar (fastest) or the tag (fast, AC-1). No detection ran. */
-        data class Instant(val result: AnalysisResult) : Resolution
+        data class Instant(val result: AnalysisResult) : Resolution {
+            // Advisory only: never extends AD-8's MVP commit predicate.
+            val gridRefreshNeeded: Boolean get() = result.waveformOverview != null &&
+                BeatGridDoc.decode(result.beatGridDoc) == null
+            val outroRefreshNeeded: Boolean get() = result.waveformOverview != null &&
+                OutroAnatomyDoc.decode(result.outroAnatomyDoc) == null
+            val phraseRefreshNeeded: Boolean get() = result.waveformOverview != null &&
+                PhraseMapDoc.decode(result.phraseMapDoc, result.beatGrid) == null
+            val structureRefreshNeeded: Boolean get() = gridRefreshNeeded || outroRefreshNeeded || phraseRefreshNeeded
+        }
 
         /** Neither the sidecar nor the tag has a usable result — call [detectAndPersist] in the background (AC-2). */
         data object NeedsDetection : Resolution
@@ -84,6 +105,35 @@ class TrackAnalysisResolver(
 
         /** Detection could not complete (decode failure, corrupt/truncated file) — never thrown, always returned. */
         data object Failed : Resolution
+    }
+
+    /** Story 7.3: activation is owned by the controller. [publishIfInactive] must run [publish] only
+     * while [trackId] is inactive, atomically with respect to that track becoming active, and
+     * return null (discard) when it is active. */
+    interface PromotionGuard {
+        fun isInactive(trackId: Long): Boolean
+        fun publishIfInactive(trackId: Long, publish: () -> Boolean): Boolean?
+
+        companion object {
+            /** No activation owner (tests, offline tools): every track is inactive. */
+            val ALWAYS_INACTIVE = object : PromotionGuard {
+                override fun isInactive(trackId: Long) = true
+                override fun publishIfInactive(trackId: Long, publish: () -> Boolean) = publish()
+            }
+        }
+    }
+
+    /** Story 7.3 outcome. [Promoted] and [LowConfidence] are completed (never re-queued); the rest
+     * may be retried a bounded number of times by the warm-up queue. */
+    sealed interface PromotionOutcome {
+        data object Promoted : PromotionOutcome
+        data object LowConfidence : PromotionOutcome
+        data object NotEligible : PromotionOutcome
+        /** The track became active, or the row changed under the capture; nothing was written. */
+        data object Discarded : PromotionOutcome
+        /** No capture available, undecodable source, or an EMPTY capture. */
+        data object Unavailable : PromotionOutcome
+        data object Failed : PromotionOutcome
     }
 
     /**
@@ -104,6 +154,15 @@ class TrackAnalysisResolver(
         }
         return BeatGrid.fromBpm(newBpm, OUTPUT_SAMPLE_RATE, scaledStart)
     }
+
+    /**
+     * Coordinate provenance is separate from current derivation trust (review P2). Protect a
+     * previously measured commit from range rescaling even while its doc is stale or repaired to
+     * fallback/weak. The decoded coordinates must match the row; corrupt/mismatched provenance
+     * cannot claim this protection. This does not mark a stale derivation current or completed.
+     */
+    private fun committedMeasuredGrid(row: AnalysisResult): BeatGrid? =
+        BeatGridDoc.committedMeasuredGrid(row.beatGridDoc)?.takeIf { it == row.beatGrid }
 
     /**
      * Fast, synchronous path (AC-1/AC-4) — safe to call inline (no decode, no background thread
@@ -149,6 +208,10 @@ class TrackAnalysisResolver(
             if (cached.waveformOverview == null) {
                 return Resolution.NeedsDetection
             }
+            // Story 7.2 supersedes the mandatory structure-only escalation from Story 6.2.
+            // Missing/weak enhanced data cannot delay cached startup/arming or cause BPM/key/tag
+            // work. Instant.structureRefreshNeeded requests optional maintenance after this result
+            // is delivered; the existing waveform and stale-version required gates remain separate.
             // Story 2.23 code review (2026-09-02, AC-8 decision resolution): re-derive the
             // corrected bpm from the persisted raw (pre-correction) value against the CURRENTLY
             // selected range on every call — so a range switch in Settings genuinely applies the
@@ -168,10 +231,18 @@ class TrackAnalysisResolver(
                     // Story 3.10 F2: the regenerated grid keeps the cached grid's measured phase
                     // (rescaled to the corrected interval) — a tag- or detector-derived phase must
                     // survive a Settings range switch, never re-anchor to the sample head.
+                    // Story 6.2 integration guard (AC-6): a MEASURED structure grid is ground truth in
+                    // source frames — a range correction changes only the bpm field, never the measured
+                    // beat spacing (Dev Notes: intervalFrames is the measured spacing, independent of
+                    // the range correction). Keep it verbatim rather than regenerating from the BPM.
                     cached.copy(
                         bpm = corrected,
-                        beatGrid = cached.beatGrid?.let { rescaleGridPhase(it, corrected) }
-                            ?: BeatGrid.fromBpm(corrected, OUTPUT_SAMPLE_RATE),
+                        beatGrid = if (committedMeasuredGrid(cached) != null) {
+                            cached.beatGrid
+                        } else {
+                            cached.beatGrid?.let { rescaleGridPhase(it, corrected) }
+                                ?: BeatGrid.fromBpm(corrected, OUTPUT_SAMPLE_RATE)
+                        },
                     )
                 } else {
                     cached
@@ -245,6 +316,15 @@ class TrackAnalysisResolver(
             // on this very load, with no re-scan and no explicit reanalysis.
             val range = analysisRangeProvider()
             val correctedBpm = tagBpm.correctedIntoRange(range)
+            // Story 6.2 (AC-4): a tag-sourced grid is the AD-10 BPM-downsampled path — no audio
+            // decode, no structure capture — so it is recorded with the explicit derived-from-BPM-only
+            // marker (GridSource.BPM_FALLBACK) alongside the grid itself. This is the "legacy unmarked
+            // grid row" upgrade path. Because such a row is waveform-less, the Story 5-3 waveform gate
+            // (not the structure gate) escalates it on the next load, and detectAndPersist then
+            // backfills a real capture + derived doc. This tag branch runs only when no CURRENT_VERSION
+            // row decodes (cached == null), so it does not normally clobber a stored measured doc;
+            // merge-preserve still protects a stored doc when the incoming value is null.
+            val tagGrid = BeatGrid.fromBpm(correctedBpm, OUTPUT_SAMPLE_RATE)
             val result = AnalysisResult(
                 analysisVersion = AnalysisResult.CURRENT_VERSION,
                 bpm = correctedBpm,
@@ -257,7 +337,16 @@ class TrackAnalysisResolver(
                 // tag-sourced grid is byte-identical to what detection would compute for the same
                 // BPM — one derivation, no second ad-hoc lane (Story 2.4's AC-5, extended to the
                 // grid). Never null here: a plausible tag BPM always yields a valid grid.
-                beatGrid = BeatGrid.fromBpm(correctedBpm, OUTPUT_SAMPLE_RATE),
+                beatGrid = tagGrid,
+                // Story 6.2 (AC-4): the explicit derived-from-BPM-only marker for the tag-sourced grid.
+                beatGridDoc = BeatGridDoc.encode(
+                    BeatGridDoc(
+                        startFrame = tagGrid.startFrame,
+                        intervalFrames = tagGrid.intervalFrames,
+                        confidence = 0f,
+                        source = BeatGridDoc.GridSource.BPM_FALLBACK,
+                    ),
+                ),
                 // Story 2.23 code review (AC-8 decision resolution): the ground-truth pre-correction
                 // value, so a future range switch can recompute from here rather than from an
                 // already-corrected number (see the sidecar-hit branch above).
@@ -286,8 +375,12 @@ class TrackAnalysisResolver(
      */
     fun detectAndPersist(trackId: Long, source: AudioSource): Resolution {
         return try {
-            val (samples, sampleRate, decodedTotalFrames) = sampleForAnalysis(source) ?: return Resolution.Failed
+            val decoded = sampleForAnalysis(source) ?: return Resolution.Failed
+            val samples = decoded.samples
             if (samples.isEmpty()) return Resolution.Failed
+            val sampleRate = decoded.sampleRate
+            val decodedTotalFrames = decoded.decodedTotalFrames
+            val structureSignals = decoded.structureSignals
             // Story 2.23 (AC-3/AC-4/AC-5): search genuinely within the selected band AND correct
             // the detector's raw output into it, both before anything is persisted, so the sidecar
             // and the tag receive the corrected value/regenerated grid — never the raw detector
@@ -300,7 +393,7 @@ class TrackAnalysisResolver(
             // correction actually changed the number — an already-in-range detection keeps the
             // Analyzer's result verbatim (Subtask 4.4's "never the raw detector output" intent, while
             // the pre-existing MixerControllerTest fake-grid expectations stay byte-identical per AC-9).
-            val result = if (bpm != null && bpm.isPlausibleBpm()) {
+            val detectedResult = if (bpm != null && bpm.isPlausibleBpm()) {
                 val correctedBpm = bpm.correctedIntoRange(range)
                 if (correctedBpm != bpm) {
                     raw.copy(
@@ -328,6 +421,51 @@ class TrackAnalysisResolver(
             } else {
                 raw.copy(decodedTotalFrames = decodedTotalFrames)
             }
+            // Story 6-1 (AD-26): stamp the derivation fingerprint when the whole-track structure
+            // capture ran (a structure-capable port — the real `KotlinDetectionPort`) AND produced
+            // real signals. The derived-doc contents stay absent in this story (derivation is
+            // Stories 6.2-6.4); the fingerprint alone records "captured", so a later load can tell a
+            // not-yet-derived row from a never-captured one. A port with no capture leaves the
+            // fingerprint null and the persisted row byte-identical to before this story.
+            //
+            // Code review 2026-10-19: an EMPTY capture (a degenerate/short/all-non-finite stream —
+            // see StructureSignals.EMPTY) must NOT stamp a fingerprint. Stamping "captured" when
+            // nothing was captured would corrupt AD-26's staleness-vs-absence contract from day one
+            // (nothing is there to ever derive). A non-EMPTY capture is one with a real envelope.
+            val result = if (structureSignals != null && structureSignals != StructureSignals.EMPTY) {
+                // Story 6.2 (AD-26/AD-27): derive the Beat Grid from the captured RAW signals through
+                // the single pure-core derivation (BeatGridDerivation) — never a platform kernel, never
+                // a second grid lane. The doc is the additive, presence-gated derived output; the
+                // fingerprint records "captured" (Story 6-1). No CURRENT_VERSION bump (AD-26).
+                // Code review 2026-10-19: pass the detected BPM as the agreement reference, so a
+                // measured interval that locks onto a subdivision/half-time pulse is flagged
+                // low-confidence (never committed as MEASURED).
+                val beatGridDoc = BeatGridDerivation.derive(structureSignals, detectedResult.bpm)
+                val phraseDoc = PhraseDerivation.derive(structureSignals, beatGridDoc) ?: PhraseMapDoc(emptyList(), 0f)
+                val outroDoc = OutroDerivation.derive(
+                    structureSignals, beatGridDoc,
+                    phraseDoc.takeIf { it.confidence >= OutroDerivation.MIN_CONFIDENCE }
+                        ?.boundaries?.map { it.startFrame }.orEmpty(),
+                )
+                detectedResult.copy(
+                    structureFingerprint = StructureSignals.FINGERPRINT,
+                    beatGridDoc = BeatGridDoc.encode(beatGridDoc),
+                    outroAnatomyDoc = outroDoc?.let { OutroAnatomyDoc.encode(it) },
+                    phraseMapDoc = PhraseMapDoc.encode(phraseDoc),
+                    // A confident MEASURED grid BECOMES the row's committed grid, so it reaches
+                    // DeckState.beatGrid through the unchanged lane (AC-6). A low-confidence
+                    // derivation KEEPS the MVP BPM-downsampled fallback grid and only records the
+                    // marker — an explicit fallback, never absent, never a stall (AC-3/AC-5).
+                    beatGrid = if (beatGridDoc.source == BeatGridDoc.GridSource.MEASURED && beatGridDoc.intervalFrames > 0L) {
+                        BeatGrid(startFrame = beatGridDoc.startFrame, intervalFrames = beatGridDoc.intervalFrames)
+                    } else {
+                        detectedResult.beatGrid
+                    },
+                )
+            } else {
+                // A completed detection with no usable capture invalidates old phrase confidence.
+                detectedResult.copy(phraseMapDoc = PhraseMapDoc.encode(PhraseMapDoc(emptyList(), 0f)))
+            }
             // Diagnosis fix 2026-09-16 (session-2): the sidecar save used to be silently swallowed
             // and every detection pass STILL returned Detected — the scan's analyzedCount and the
             // load lane then reported success for rows that were never persisted, which re-detected
@@ -352,6 +490,183 @@ class TrackAnalysisResolver(
             // given the sample buffer this method allocates) must fail closed exactly like any
             // other Throwable, matching this project's consistent discipline since Story 1.5.
             Resolution.Failed
+        }
+    }
+
+    /**
+     * AD-26 additive refresh, called on ANALYSIS_DISPATCHER after cached MVP data has been
+     * returned. Reuses the paced side capture without running BPM/key detection or touching tags.
+     * A column-only update preserves concurrent range/grid/phrase changes. Failure leaves the
+     * cached row usable and eligible for a later retry; low-confidence output is a completed doc.
+     */
+    fun refreshOutroIfNeeded(trackId: Long, source: AudioSource): Boolean = runCatching {
+        val cached = analysisRepository.loadAnalysis(trackId) ?: return false
+        if (cached.analysisVersion != AnalysisResult.CURRENT_VERSION || cached.waveformOverview == null ||
+            OutroAnatomyDoc.decode(cached.outroAnatomyDoc) != null
+        ) return false
+        val signals = sampleForAnalysis(source, captureOnly = true)?.structureSignals ?: return false
+        if (signals == StructureSignals.EMPTY) return false
+        val grid = BeatGridDerivation.derive(signals, cached.bpm)
+        val phrases = PhraseMapDoc.decode(cached.phraseMapDoc)?.takeIf { it.confidence >= OutroDerivation.MIN_CONFIDENCE }
+        val doc = OutroDerivation.derive(signals, grid, phrases?.boundaries?.map { it.startFrame }.orEmpty())
+            ?: return false
+        analysisRepository.updateOutroAnatomy(trackId, OutroAnatomyDoc.encode(doc))
+        true
+    }.getOrDefault(false)
+
+    /** Story 7.2: repair provenance for the retained MVP grid, then refresh optional timing docs
+     * in one capture. A valid weak document is completed, not pending; a missing capture fingerprint
+     * alone does not schedule another pass. A different measured grid is adopted only by required
+     * detection, never asynchronously over the grid a live deck is already using. */
+    suspend fun refreshStructureIfNeeded(trackId: Long, source: AudioSource): Boolean = runCatching {
+        var cached = analysisRepository.loadAnalysis(trackId) ?: return false
+        if (cached.analysisVersion != AnalysisResult.CURRENT_VERSION || cached.waveformOverview == null) return false
+        var markerRepaired = false
+        if (BeatGridDoc.decode(cached.beatGridDoc) == null) {
+            val committed = cached.beatGrid
+            val retainedMeasured = committedMeasuredGrid(cached)
+            val marker = if (committed != null && committed.startFrame >= 0L && committed.intervalFrames > 0L) {
+                BeatGridDoc(committed.startFrame, committed.intervalFrames, 0f, BeatGridDoc.GridSource.BPM_FALLBACK,
+                    retainedMeasuredGrid = retainedMeasured)
+            } else {
+                BeatGridDoc(0L, 0L, 0f, BeatGridDoc.GridSource.LOW_CONFIDENCE)
+            }
+            val document = BeatGridDoc.encode(marker)
+            // Stale measured coordinates remain committed, but their old dependent timing must
+            // lose authority until this derivation revalidates it. Explicit weak docs also make
+            // repair cheap: no capture is needed inline, and the inactive warm-up can promote.
+            val phrase = if (retainedMeasured != null) PhraseMapDoc.encode(PhraseMapDoc(emptyList(), 0f)) else cached.phraseMapDoc
+            val outro = if (retainedMeasured != null) OutroAnatomyDoc.encode(
+                OutroAnatomyDoc(OutroAnatomyDoc.OutroClassification.UNEVEN, 0L, 0f),
+            ) else cached.outroAnatomyDoc
+            if (!analysisRepository.updateOptionalStructureIfUnchanged(trackId, cached, grid = document,
+                    phrase = phrase, outro = outro)) return false
+            // This repaired snapshot is the baseline for any later, suspendable capture publication.
+            cached = cached.copy(beatGridDoc = document, phraseMapDoc = phrase, outroAnatomyDoc = outro)
+            markerRepaired = true
+        }
+        val needsPhrase = PhraseMapDoc.decode(cached.phraseMapDoc, cached.beatGrid) == null
+        val needsOutro = OutroAnatomyDoc.decode(cached.outroAnatomyDoc) == null
+        if (!needsPhrase && !needsOutro) return markerRepaired
+        val signals = captureOptionalStructure(source) ?: return markerRepaired
+        val grid = BeatGridDerivation.derive(signals, cached.bpm)
+        val derived = PhraseDerivation.derive(signals, grid) ?: PhraseMapDoc(emptyList(), 0f)
+        val committedGrid = cached.beatGrid
+        // Code review 2026-10-28: a confident map measured on a grid the row does not use is not a
+        // completed weak result — keep the existing column so the phrase stays retryable once the
+        // measured grid is promoted (Story 7.3) instead of freezing a confidence-zero map.
+        val gridMismatch = committedGrid != null && derived.boundaries.isNotEmpty() &&
+            !derived.isCompatibleWith(committedGrid)
+        val phrase = if (gridMismatch) null else derived.takeIf { committedGrid != null && it.isCompatibleWith(committedGrid) }
+            ?: PhraseMapDoc(emptyList(), 0f)
+        // A new capture can invalidate an existing confident map even when only the outro
+        // triggered refresh; authoritative output always replaces that document.
+        val existingOutro = OutroAnatomyDoc.decode(cached.outroAnatomyDoc)
+        val refreshOutro = needsOutro || existingOutro?.classification == OutroAnatomyDoc.OutroClassification.UNEVEN
+        val outro = if (refreshOutro) {
+            OutroDerivation.derive(signals, grid,
+                phrase?.takeIf { it.confidence >= PhraseDerivation.MIN_CONFIDENCE }?.boundaries?.map { it.startFrame }.orEmpty())
+                ?: OutroAnatomyDoc(OutroAnatomyDoc.OutroClassification.UNEVEN, 0L, 0f)
+        } else existingOutro
+        val published = analysisRepository.updateOptionalStructureIfUnchanged(
+            trackId, cached,
+            phrase = phrase?.let { PhraseMapDoc.encode(it) } ?: cached.phraseMapDoc,
+            outro = outro?.let { OutroAnatomyDoc.encode(it) },
+            fingerprint = if (signals != StructureSignals.EMPTY) StructureSignals.FINGERPRINT else cached.structureFingerprint,
+        )
+        published || markerRepaired
+    }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it else false }
+
+    /** Story 7.3: a row still serving a fallback grid that has not completed a promotion attempt.
+     * MEASURED, or LOW_CONFIDENCE with a stamped capture fingerprint, is a completed outcome. */
+    fun isPromotionEligible(result: AnalysisResult): Boolean {
+        if (result.analysisVersion != AnalysisResult.CURRENT_VERSION || result.waveformOverview == null || result.bpm == null) return false
+        val doc = BeatGridDoc.decode(result.beatGridDoc) ?: return true
+        return when (doc.source) {
+            BeatGridDoc.GridSource.MEASURED -> false
+            BeatGridDoc.GridSource.BPM_FALLBACK -> true
+            BeatGridDoc.GridSource.LOW_CONFIDENCE -> result.structureFingerprint != StructureSignals.FINGERPRINT
+        }
+    }
+
+    /** Story 7.3 (AD-27 amendment): promote an inactive track's committed grid to a confident
+     * measured grid, with phrase map and outro derived from the same capture, in one guarded
+     * write. Never runs BPM/key detection and never touches tags. A weak capture records a
+     * LOW_CONFIDENCE marker and keeps the committed grid. */
+    suspend fun promoteIfEligible(
+        trackId: Long,
+        source: AudioSource,
+        guard: PromotionGuard = PromotionGuard.ALWAYS_INACTIVE,
+    ): PromotionOutcome = runCatching {
+        val cached = analysisRepository.loadAnalysis(trackId) ?: return PromotionOutcome.NotEligible
+        if (!isPromotionEligible(cached)) return PromotionOutcome.NotEligible
+        if (!guard.isInactive(trackId)) return PromotionOutcome.Discarded
+        val signals = captureOptionalStructure(source) ?: return PromotionOutcome.Unavailable
+        if (signals == StructureSignals.EMPTY) return PromotionOutcome.Unavailable
+        val gridDoc = BeatGridDerivation.derive(signals, cached.bpm)
+        val phrase = PhraseDerivation.derive(signals, gridDoc) ?: PhraseMapDoc(emptyList(), 0f)
+        val outro = OutroDerivation.derive(signals, gridDoc,
+            phrase.takeIf { it.confidence >= OutroDerivation.MIN_CONFIDENCE }?.boundaries?.map { it.startFrame }.orEmpty())
+            ?: OutroAnatomyDoc(OutroAnatomyDoc.OutroClassification.UNEVEN, 0L, 0f)
+        val measured = gridDoc.source == BeatGridDoc.GridSource.MEASURED && gridDoc.intervalFrames > 0L
+        val published = guard.publishIfInactive(trackId) {
+            if (measured) {
+                analysisRepository.promoteMeasuredStructureIfUnchanged(
+                    trackId, cached, BeatGrid(gridDoc.startFrame, gridDoc.intervalFrames),
+                    gridDoc = BeatGridDoc.encode(gridDoc),
+                    phrase = PhraseMapDoc.encode(phrase),
+                    outro = OutroAnatomyDoc.encode(outro),
+                    fingerprint = StructureSignals.FINGERPRINT,
+                )
+            } else {
+                // AC-4: the committed grid stays; no boundaries derived from a sub-threshold grid are
+                // persisted. A still-valid existing map/outro on the committed grid is kept.
+                val retainedMeasured = committedMeasuredGrid(cached)
+                val weak = BeatGridDoc(gridDoc.startFrame, gridDoc.intervalFrames, gridDoc.confidence,
+                    BeatGridDoc.GridSource.LOW_CONFIDENCE, retainedMeasuredGrid = retainedMeasured)
+                // Rejected legacy measured timing is not a still-valid dependent derivation.
+                // Preserve trusted MVP-grid docs only when no stale measured commit is retained.
+                val keptPhrase = cached.phraseMapDoc?.takeIf {
+                    retainedMeasured == null && PhraseMapDoc.decode(it, cached.beatGrid) != null
+                }
+                val keptOutro = cached.outroAnatomyDoc?.takeIf {
+                    retainedMeasured == null && OutroAnatomyDoc.decode(it) != null
+                }
+                analysisRepository.updateOptionalStructureIfUnchanged(
+                    trackId, cached,
+                    grid = BeatGridDoc.encode(weak),
+                    phrase = keptPhrase ?: PhraseMapDoc.encode(PhraseMapDoc(emptyList(), 0f)),
+                    outro = keptOutro ?: OutroAnatomyDoc.encode(outro),
+                    fingerprint = StructureSignals.FINGERPRINT,
+                )
+            }
+        }
+        when {
+            published != true -> PromotionOutcome.Discarded
+            measured -> PromotionOutcome.Promoted
+            else -> PromotionOutcome.LowConfidence
+        }
+    }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it else PromotionOutcome.Failed }
+
+    /** Yield the serial analysis worker between optional chunks; required analysis can run
+     * without a second concurrent decoder/DSP lane. Cancellation closes the paused capture. */
+    private suspend fun captureOptionalStructure(source: AudioSource): StructureSignals? {
+        if (!decodePort.canDecode(source)) return null
+        val capture = analyzer.openStructureCapture(OUTPUT_SAMPLE_RATE) ?: return null
+        val decoder = decodePort.openDecoder(source)
+        try {
+            val chunk = FloatArray(CHUNK_FRAMES * CHANNELS)
+            while (true) {
+                kotlin.coroutines.coroutineContext.ensureActive()
+                val frames = try { decoder.decodeNextChunk(chunk) } catch (e: Exception) { break }
+                if (frames <= 0) break
+                val mono = stereoToMono(chunk, frames)
+                capture.accept(mono, mono.size)
+                kotlinx.coroutines.delay(chunkPacingMs.coerceAtLeast(1L))
+            }
+            return capture.finish()
+        } finally {
+            decoder.close()
         }
     }
 
@@ -428,16 +743,24 @@ class TrackAnalysisResolver(
      * 3-minute track ≈ 2 extra minutes in the background, never on the playing thread — a once per
      * never-analyzed track cost, cached forever afterward).
      */
-    private fun sampleForAnalysis(source: AudioSource): AnalysisDecode? {
+    private fun sampleForAnalysis(source: AudioSource, captureOnly: Boolean = false): AnalysisDecode? {
         if (!decodePort.canDecode(source)) return null
+        val structureCapture = analyzer.openStructureCapture(OUTPUT_SAMPLE_RATE)
+        if (captureOnly && structureCapture == null) return null
         val decoder = try {
             decodePort.openDecoder(source)
         } catch (e: Exception) {
             return null
         }
         try {
-            val targetFrames = OUTPUT_SAMPLE_RATE * TARGET_SECONDS
+            val targetFrames = if (captureOnly) 0 else OUTPUT_SAMPLE_RATE * TARGET_SECONDS
             val chunk = FloatArray(CHUNK_FRAMES * CHANNELS)
+            // Story 6-1 (AD-26/AD-13 amendment): open the structure raw-signal accumulator for the
+            // whole-track pass. This is the SAME paced side decode (fresh independent decoder, the
+            // same chunkPacingMs yield) — no second decoder, no playback-ring access. Null when the
+            // port produces no structure capture (default implementations/test fakes); the pass is
+            // then byte-identical to before, so only a structure-capable port (KotlinDetectionPort)
+            // changes any output.
             // Review, code review 2026-08-15: was a boxed `ArrayList<Float>` (480,000 individually
             // boxed Float objects at the full 10s window) — a preallocated primitive array with a
             // tracked write index avoids that GC-pressure cost entirely; the exact upper bound is
@@ -462,6 +785,9 @@ class TrackAnalysisResolver(
                 if (framesDecoded <= 0) break // end of stream — analyze whatever was collected
                 decodedTotalFrames += framesDecoded
                 val mono = stereoToMono(chunk, framesDecoded)
+                // Story 6-1: the structure accumulator sees every decoded chunk from file start
+                // (the whole track), independent of the 60 s window the DSP window is capped at.
+                structureCapture?.accept(mono, mono.size)
                 val toCopy = minOf(mono.size, targetFrames - framesCollected)
                 mono.copyInto(monoFrames, destinationOffset = framesCollected, endIndex = toCopy)
                 framesCollected += toCopy
@@ -482,9 +808,21 @@ class TrackAnalysisResolver(
                 }
                 if (framesDecoded <= 0) break
                 decodedTotalFrames += framesDecoded
+                // Story 6-1: the drain loop feeds the structure accumulator too, so the capture
+                // spans the whole track (not just the 60 s window). The 60 s window is only the part
+                // that reaches the BPM/key/grid DSP; the structure envelope retains the whole canvas.
+                if (structureCapture != null) {
+                    val mono = stereoToMono(chunk, framesDecoded)
+                    structureCapture.accept(mono, mono.size)
+                }
                 Thread.sleep(chunkPacingMs)
             }
-            return AnalysisDecode(monoFrames.copyOf(framesCollected), OUTPUT_SAMPLE_RATE, decodedTotalFrames)
+            return AnalysisDecode(
+                samples = monoFrames.copyOf(framesCollected),
+                sampleRate = OUTPUT_SAMPLE_RATE,
+                decodedTotalFrames = decodedTotalFrames,
+                structureSignals = structureCapture?.finish(),
+            )
         } finally {
             decoder.close()
         }

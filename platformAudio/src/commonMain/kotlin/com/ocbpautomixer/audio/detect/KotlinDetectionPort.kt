@@ -3,6 +3,7 @@ package com.ocbpautomixer.audio.detect
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.BpmGridPhase
 import com.ocbpautomixer.core.analysis.DetectionPort
+import com.ocbpautomixer.core.analysis.StructureCapture
 
 /**
  * Concrete [DetectionPort] implementation (Story 2.2 build spike). Pure Kotlin
@@ -35,4 +36,10 @@ class KotlinDetectionPort : DetectionPort {
     // Story 5-3: the concrete overview kernel — the same pure-Kotlin DSP on both targets.
     override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray =
         WaveformOverview.compute(samples, sampleRate)
+
+    // Story 6-1: the concrete structure-capture kernel — same pure-Kotlin spectral-flux machinery
+    // as BpmDetector (no new dependency, license-clean; the pinned build-spike approach), so the
+    // lane emits raw signals on both targets by construction (AD-18/AD-27).
+    override fun openStructureCapture(sampleRate: Int): StructureCapture? =
+        StructureDetector.open(sampleRate)
 }

@@ -3,6 +3,7 @@ package com.ocbpautomixer.audio
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.ocbpautomixer.core.audio.DeckSchedule
 import com.ocbpautomixer.core.audio.EqCurve
+import com.ocbpautomixer.core.audio.JogBend
 import com.ocbpautomixer.core.audio.MixSchedule
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.DeckId
@@ -181,58 +182,150 @@ class OboeAudioEngineInstrumentedTest {
     }
 
     /**
-     * Story 3.4 (Task 5): the desktop live-SoundTouch contract, mirrored on the real Oboe/JNI
-     * path - committing a non-identity tempo via `publish` engages the native stretcher, and that
-     * deck's `audiblePositionFrames` advances by POST-STRETCH OUTPUT frames (roughly half speed
-     * at tempo 2.0), while the untouched identity deck keeps advancing at real-time rate over the
-     * SAME wall-clock window. Self-calibrating: both decks are measured together so device timing
-     * jitter cancels in the comparison; the invariant under test is "markedly slower, roughly
-     * half", never exact ratio math (content-correctness stays out of scope per the Story 2-17
-     * harness charter). The ~100ms SoundTouch FIFO prime lands inside the warm-up wait and must
-     * not register as starvation.
+     * Story 3.4 (Task 5) / Story 5.15: the desktop live-SoundTouch contract, mirrored on the real
+     * Oboe/JNI path - committing a non-identity tempo via `publish` engages the native stretcher,
+     * and that deck's `audiblePositionFrames` advances by POST-STRETCH OUTPUT frames, i.e. at the
+     * SAME real-time pace as an untouched identity deck measured over the same window. Tempo only
+     * changes how much SOURCE material that output consumes.
+     *
+     * Rewritten for Story 5.15: this test previously asserted that the stretched deck advances
+     * "markedly slower, roughly half at tempo 2.0". That is exactly the bug 5.15 fixed - the old
+     * native path fed the stretcher at most one callback of input and silence-filled the shortfall,
+     * so stretched playback ran at the SOURCE tempo and only half the buffer was real audio (the
+     * Fold7 measured 169.97 BPM under a 176 BPM lock). Half-rate advance is now a FAILURE, not the
+     * contract. Both decks are measured together so device jitter cancels; the band is deliberately
+     * loose (content correctness stays out of scope per the Story 2-17 harness charter).
+     *
+     * Review patch (2026-10-27) - what this test can and cannot prove. Pacing alone was satisfiable
+     * by a stretcher that did nothing at all: `audiblePositionFrames` advances ~1 output frame per
+     * frame at EVERY tempo. Two assertions were therefore added: (1) the stretch ledger's
+     * `(fed - lookahead) / produced` ratio, which reads the tempo the deck is actually CONSUMING
+     * source at (1.5, then 0.75 and back after mid-stream changes), and (2) a mid-stream tempo change must
+     * not silence the deck - before the ledger re-anchored, tempo-down made `owed` permanently
+     * negative (permanent silence, no underrun counted) and tempo-up ballooned the FIFO. A pure
+     * passthrough stretcher would still pass both; that is a content bug, which this harness has
+     * never claimed to cover.
      */
     @Test
-    fun aCommittedNonIdentityTempoAdvancesThatDeckMarkedlySlowerThanTheIdentityDeck() {
+    fun aCommittedNonIdentityTempoAdvancesThatDeckAtRealTimePaceLikeTheIdentityDeck() {
         engine.start()
-        val underrunBaseline = engine.underrunCount()
+        // Review patch: engine-side starvation only. `underrunCount()` folds in AAudio xRuns, so an OS
+        // descheduling this run would fail the test the same way the stretcher bug would.
+        val stubBaseline = engine.stubUnderrunCount()
 
-        // 5.0s buffered per deck (under the ring's 3s capacity — wait, the ring IS 3s, so we
-        // max at ~2.9s). At tempo 2.0 the stretched deck consumes input at 2x rate, so 2.9s of
-        // input sustains ~1.45s of output. The warm-up + measure window fits within that.
+        // Keep BOTH rings topped up throughout warm-up and measurement. The ring holds only 3s
+        // of source; a one-off 2.9s push cannot cover a delayed warm-up plus the tempo-change phases.
+        val silence = FloatArray(CHUNK_FRAMES * CHANNELS)
+        fun topUpRings() {
+            for (deck in DeckId.entries) {
+                var accepted = 0
+                // Bounded even if a broken consumer keeps draining while this producer runs.
+                while (accepted < SAMPLE_RATE * 3) {
+                    val pushed = engine.pushDecodedFrames(deck, silence, CHUNK_FRAMES)
+                    if (pushed <= 0) break
+                    accepted += pushed
+                }
+            }
+        }
+        fun feedFor(durationMs: Long) {
+            val deadline = System.nanoTime() + durationMs * 1_000_000L
+            while (System.nanoTime() < deadline) {
+                topUpRings()
+                Thread.sleep(20L)
+            }
+        }
+
         pushSilenceSeconds(DeckId.DECK_1, seconds = 2.9)
         pushSilenceSeconds(DeckId.DECK_2, seconds = 2.9)
+        engine.publish(
+            RenderSnapshot(tempos = mapOf(DeckId.DECK_2 to 1.5f)),
+        )
         engine.useDecodedTrackSource(DeckId.DECK_1)
         engine.useDecodedTrackSource(DeckId.DECK_2)
-        engine.publish(
-            RenderSnapshot(tempos = mapOf(DeckId.DECK_2 to 2f)),
-        )
 
         // Warm-up: both decks genuinely flowing (deck 2 past its priming-delayed first outputs).
         waitUntil(timeoutMs = 8_000L) {
+            topUpRings()
             engine.audiblePositionFrames(DeckId.DECK_1) > 12_000L &&
-                engine.audiblePositionFrames(DeckId.DECK_2) > 6_000L
+                engine.audiblePositionFrames(DeckId.DECK_2) > 12_000L
         }
+        assertEquals("both rings stayed supplied through warm-up", stubBaseline, engine.stubUnderrunCount())
+
+        // --- Review patch: prove the committed tempo actually paces INPUT consumption ------------
+        val ledger = engine.stretchLedger(DeckId.DECK_2)
+        assertEquals("ledger shape is [fed, produced, lookahead]", 3, ledger.size)
+        val producedSoFar = ledger[1]
+        assertTrue(
+            "the stretcher must actually produce output, not just advance a counter " +
+                "(produced=$producedSoFar)",
+            producedSoFar > 10_000L,
+        )
+        val consumptionRatio = (ledger[0] - ledger[2]).toDouble() / producedSoFar.toDouble()
+        assertTrue(
+            "at tempo 1.5 the deck must drain its SOURCE ~1.5x faster than it emits " +
+                "(fed=${ledger[0]}, produced=$producedSoFar, lookahead=${ledger[2]}, " +
+                "ratio=$consumptionRatio) - the old test could not tell a working stretcher from a " +
+                "bypassed one",
+            consumptionRatio in 1.40..1.60,
+        )
 
         val identityBefore = engine.audiblePositionFrames(DeckId.DECK_1)
         val stretchedBefore = engine.audiblePositionFrames(DeckId.DECK_2)
-        Thread.sleep(1_200L)
+        feedFor(1_200L)
         val identityAdvance = engine.audiblePositionFrames(DeckId.DECK_1) - identityBefore
         val stretchedAdvance = engine.audiblePositionFrames(DeckId.DECK_2) - stretchedBefore
 
         assertTrue("premise: the identity deck really advanced during the window ($identityAdvance)", identityAdvance > 20_000L)
         assertTrue(
-            "the stretched deck must advance markedly slower than the identity deck over the same window " +
-                "(identity=$identityAdvance, stretched=$stretchedAdvance)",
-            stretchedAdvance < (identityAdvance * 0.80).toLong(),
+            "a stretched deck must advance at REAL-TIME pace, not at the source tempo " +
+                "(identity=$identityAdvance, stretched=$stretchedAdvance) - half-rate advance is the " +
+                "Story 5.15 bug, not the contract",
+            stretchedAdvance > (identityAdvance * 0.90).toLong(),
         )
         assertTrue(
-            "at tempo 2.0 the stretched deck should land near HALF the identity advance " +
+            "and it must not advance FASTER than real time either " +
                 "(identity=$identityAdvance, stretched=$stretchedAdvance)",
-            stretchedAdvance > (identityAdvance * 0.25).toLong(),
+            stretchedAdvance < (identityAdvance * 1.10).toLong(),
+        )
+
+        // --- Review patch: a mid-stream tempo change must keep the deck advancing ----------------
+        // 1.5 -> 0.75 is the tempo-DOWN case: without a ledger re-anchor, `owed` goes permanently
+        // negative, the deck emits nothing and no underrun is counted. Keep feeding both rings so
+        // a dry ring cannot masquerade as the bug.
+        topUpRings()
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_2 to 0.75f)))
+        val afterChangeBefore = engine.audiblePositionFrames(DeckId.DECK_2)
+        feedFor(700L)
+        val afterChangeAdvance = engine.audiblePositionFrames(DeckId.DECK_2) - afterChangeBefore
+        val reanchored = engine.stretchLedger(DeckId.DECK_2)
+        assertTrue(
+            "a mid-stream tempo change must not silence the deck " +
+                "(advanced=$afterChangeAdvance frames in 700ms, ~33600 expected, ~0 is the ledger " +
+                "re-pricing bug; ledger=${reanchored.contentToString()})",
+            afterChangeAdvance > 20_000L,
+        )
+        val newConsumptionRatio = (reanchored[0] - reanchored[2]).toDouble() / reanchored[1].toDouble()
+        assertTrue(
+            "the ledger must re-anchor into the NEW tempo " +
+                "(ratio=$newConsumptionRatio, expected ~0.75; 1.5 means history was re-priced)",
+            newConsumptionRatio in 0.70..0.80,
+        )
+        // Upward changes must not turn historical output into a large new input debt either.
+        engine.publish(RenderSnapshot(tempos = mapOf(DeckId.DECK_2 to 1.5f)))
+        val upBefore = engine.audiblePositionFrames(DeckId.DECK_2)
+        val fedBefore = reanchored[0]
+        feedFor(700L)
+        val upAdvance = engine.audiblePositionFrames(DeckId.DECK_2) - upBefore
+        val upLedger = engine.stretchLedger(DeckId.DECK_2)
+        assertTrue("tempo-up must keep producing audio ($upAdvance frames)", upAdvance > 20_000L)
+        val upConsumptionRatio = (upLedger[0] - fedBefore).toDouble() / upAdvance
+        assertTrue(
+            "tempo-up must feed only new output's input, not repay history (ratio=$upConsumptionRatio)",
+            upConsumptionRatio in 1.35..1.65,
         )
         assertTrue(
-            "FIFO priming and stretching must never count as starvation",
-            engine.underrunCount() == underrunBaseline,
+            "FIFO priming and stretching must never count as engine-side starvation",
+            engine.stubUnderrunCount() == stubBaseline,
         )
     }
 
@@ -338,6 +431,52 @@ class OboeAudioEngineInstrumentedTest {
 
         val positionAfterPublish = engine.audiblePositionFrames(DeckId.DECK_1)
         waitUntil(timeoutMs = 3_000L) { engine.audiblePositionFrames(DeckId.DECK_1) > positionAfterPublish }
+    }
+
+    /**
+     * Story 5.13 (AD-25) / code review patch F8: the consumer-side jog rate-bend on the REAL
+     * Oboe/JNI path. `OboeAudioEngine` has no synchronous mix seam (see the class KDoc), so
+     * content-correct audio math stays out of scope here, as everywhere in this file. What this
+     * DOES guard is exactly the class of bug the code review found in the native jog path
+     * (F1: the drain tail double-applied its output offset and wrote past the output buffer;
+     * F2: a drain that dropped staged tape when a callback was smaller than the carry): engaging a
+     * bend, feeding the deck, then REVOKING it drives `applyJogResample` ->
+     * `drainAndDisengageJog` -> the plain path end-to-end inside the real-time callback. A
+     * double-offset / clipped-drain write would corrupt or crash the native mixer; instead the deck
+     * must keep advancing smoothly with no counted underrun.
+     */
+    @Test
+    fun publishingAndRevokingAJogBendDrivesTheNativeJogPathWithoutStallingOrUnderrunning() {
+        engine.start()
+        val underrunBaseline = engine.underrunCount()
+
+        // A well-fed deck: 2.9s of decode-ahead (under the 3s ring), enough to outlast the whole
+        // engage -> play -> revoke window with no honest starvation.
+        pushSilenceSeconds(DeckId.DECK_1, seconds = 2.9)
+        engine.useDecodedTrackSource(DeckId.DECK_1)
+        waitUntil(timeoutMs = 5_000L) { engine.audiblePositionFrames(DeckId.DECK_1) > 0L }
+
+        // Engage a beat-scale bend: the deck advances through applyJogResample for its window.
+        val start = engine.audiblePositionFrames(DeckId.DECK_1)
+        engine.publish(
+            RenderSnapshot(
+                jogBends = mapOf(
+                    DeckId.DECK_1 to JogBend(startFrame = start, durationFrames = 24_000L, netShiftFrames = 3_000L),
+                ),
+            ),
+        )
+        waitUntil(timeoutMs = 5_000L) { engine.audiblePositionFrames(DeckId.DECK_1) > start + 4_000L }
+
+        // Revoke (a fresh snapshot with NO bend): the deck drains the staged tape this callback and
+        // hands back to the plain path. This is where F1/F2 lived.
+        engine.publish(RenderSnapshot(jogBends = emptyMap()))
+        val afterRevoke = engine.audiblePositionFrames(DeckId.DECK_1)
+        waitUntil(timeoutMs = 5_000L) { engine.audiblePositionFrames(DeckId.DECK_1) > afterRevoke }
+
+        assertTrue(
+            "the jog engage/drain path must not starve a well-fed deck",
+            engine.underrunCount() == underrunBaseline,
+        )
     }
 
     /**

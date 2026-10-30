@@ -45,6 +45,28 @@ data class AnalysisResult(
      * [decodedTotalFrames] precedent).
      */
     val waveformOverview: List<Float>? = null,
+    /**
+     * Story 6-1 (AD-26): the additive, presence-gated **derived-document** fields for the
+     * structure lane, one per derived output (the [waveformOverview] precedent). Each is a
+     * self-contained serialized document produced by sharedCore's pure derivation logic
+     * (Stories 6.2–6.4); this story only carries the STORAGE shape — the contents stay
+     * empty/absent here. `null` = absent (never derived, or a legacy row). Held as a `List<Byte>`
+     * for structural equality, exactly like [waveformOverview]. In
+     * [com.ocbpautomixer.core.metadata.AnalysisRepository.saveAnalysis], null carries the
+     * merge-preserve meaning: a null-carrying save never blanks a stored doc.
+     */
+    val beatGridDoc: List<Byte>? = null,
+    val outroAnatomyDoc: List<Byte>? = null,
+    val phraseMapDoc: List<Byte>? = null,
+    /**
+     * Story 6-1 (AD-26): the **derivation fingerprint** ([StructureSignals.FINGERPRINT]) — written
+     * when a whole-track structure capture succeeded, so a present-fingerprint + absent-doc row is
+     * distinguishable from a never-captured row (staleness vs absence). A later derivation by a
+     * superseded algorithm leaves a recognisably different fingerprint → stale, re-derive. `null`
+     * = never captured. Merge-preserved on save like the doc fields. Trailing + defaulted so every
+     * pre-existing construction site compiles unchanged.
+     */
+    val structureFingerprint: String? = null,
 ) {
     /**
      * Story 5-6: a row counts as DETECTOR-complete only when it carries the completeness record — a

@@ -1,5 +1,5 @@
 # generated: 2026-08-13
-# last_updated: 2026-10-17
+# last_updated: 2026-10-30
 # project: OCBP Auto Mixer
 # project_key: NOKEY
 # tracking_system: file-system
@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-10-17
+last_updated: 2026-10-30
 #   5-5 D1 (decision): initial 0.90/1.10 widening still clipped the band's slow-BPM edge (lock is
 #   reference/candidate, strict band admits 1/0.9 ~= 1.1112) — RESOLVED to reciprocal bounds
 #   TEMPO_MIN = 1f/1.10f ~= 0.9091 / TEMPO_MAX = 1f/0.90f ~= 1.1112; regression tests rebuilt to pin both
@@ -455,7 +455,7 @@ development_status:
    # DECK 2 individually. Gating: the shared transport cluster (Play/Pause/Skip/Stop) and the
    # 3 mix-window BAR buttons are auto-mix controls shown only when auto-mix is engaged; the
    # per-deck START/STOP + CUE show only when disengaged. Added FR-2.6. Approved 2026-10-10.
-   5-11-per-deck-start-stop-cue-and-auto-mix-gating: done
+  5-11-per-deck-start-stop-cue-and-auto-mix-gating: done
    # Project-owner change 2026-10-15 (not from epics.md): a new-track tap only LOADS
    # (transport STOPPED, identity intact, silence) — the start is owned by AUTO MIX when
    # engaged (arm-as-next-blended when a reference deck plays; engine-start + pick-grace
@@ -464,7 +464,118 @@ development_status:
    # removed. DeckTrackLoaded also projects STOPPED; manual picks record an override MixPlan
    # (AD-6). Delivered + self-reviewed via the quick-dev flow from baseline 5c683fc; all
    # suites green; 2 findings deferred (deferred-work.md).
-   5-12-track-tap-loads-stopped-auto-mix-owns-start: done
+  5-12-track-tap-loads-stopped-auto-mix-owns-start: done
+    # Project-owner request 2026-10-17 (branch feature/advanced-mixology): the deck ± jog buttons
+    # are wired on the control side (DeckJogNudged -> DeckState.jogPhaseOffset, PHASE resume timer)
+    # but dead on the audio side - nothing in either engine reads the nudge, so the buttons are
+    # silent. 5-13 makes the nudge audible via AD-25's frozen mechanism: a per-deck consumer-side
+    # fractional resampler (a rate-bend, deliberately NOT SoundTouch tempo) driven by a
+    # frame-indexed bend schedule committed on RenderSnapshot by the control thread; engines
+    # evaluate only. 1/8-beat net shift, ±1-beat accumulated cap, pause-revoke, position stays in
+    # the single post-stretch audible space (audiblePositionFrames). Filed ready-for-dev.
+  5-13-jog-rate-bend-audible-nudge: done
+    # Code-review / architecture follow-up 2026-10-18 (branch feature/advanced-mixology): found
+    # during Story 5.13's AD-25 architecture review and deliberately NOT coupled to it (adding a
+    # third interaction to the fragile desktop stretch producer inside the jog story was judged too
+    # risky). DesktopAudioEngine.publish() re-bases the stretch producer's pacing clock
+    # (stretchProducerEngagedNanos/stretchProducerConsumedInput) ONLY on the rising edge of
+    # engagement and on pause-release; a committed-tempo change while the deck is ALREADY engaged
+    # (user tempo-slider drag, speed-bump, or an automation tempo move mid-transition) re-prices
+    # owed = elapsed x SAMPLE_RATE x target against the whole elapsed budget at the new target -
+    # tempo up bursts the decode-ahead, tempo down stalls the producer into silence. Same bug class
+    # as the 2026-09-27 pause re-base. Desktop ONLY: Android applies SoundTouch in-callback with no
+    # owed-budget (OboeEngine.cpp stretchDeck), so no C++ change. Fix = backlog-preserving re-anchor
+    # on a mid-stream target change + an injectable nano-time seam so the budget is unit-testable.
+    # Filed from the ARCHITECTURE-SPINE Deferred row + .memlog.md (gap) 2026-10-17. ready-for-dev.
+  5-14-desktop-stretch-producer-midstream-tempo-rebase: review
+    # Device bug 2026-10-27 (branch feature/advanced-mixology), reported on the Fold7: a deck under a
+    # committed non-unity tempo played back at the SOURCE tempo (captured PCM 169.97 BPM under a
+    # 176 BPM lock, +772 ms per 16 bars) with crackle. Root cause: OboeEngine::stretchDeck received
+    # into the same one-callback buffer it fed from, so at tempo > 1 the receive legitimately came
+    # up short and onAudioReady silence-filled the gap - content stretched correctly, pacing wrong.
+    # 5-15 replaces it with a per-deck staging buffer + frame-space ledger
+    # (owed = ceil(produced*tempo) + 4800 lookahead - fed, no wall clock, AD-20) and bounds the
+    # per-callback feed burst. Crackle was the SINK missing its deadline (stubUnderruns 0,
+    # streamXRuns 217): in-callback TDStretch does 6.5-8.6 ms bulk passes every 32 callbacks, which
+    # cannot fit the 4 ms AAudio period, so the stream now requests a fixed 16 ms buffer
+    # (kOutputBufferFrames 768, AD-15). First-beep click was the partial-buffer prime - a deck that
+    # has never sounded stays muted until primed (position still advances), while an already-sounding
+    # deck repays in one bounded burst and is never muted. RT-safe callback/spike/starvation
+    # diagnostics added; the instrumented tempo test was rewritten to assert real-time pacing (the
+    # old "roughly half at tempo 2.0" assertion encoded the bug). Fold7: 175.953 BPM, 0 xRuns,
+    # 0 over-budget callbacks, clean onset; 10/10 instrumented tests; desktop suites green.
+    # Review closed 2026-10-27: all 18 patches verified, 6 deferrals retained. Actual-FIFO re-anchor
+    # + tempo-dependent input reserve fix the new 1.5 -> 0.75 -> 1.5 regression; diagnostic lifecycle,
+    # reset, spike storage and evidence hardened. 912 desktop + 10 native tests green; fresh 26 s
+    # control 175.953079 BPM, 0 xRuns / over-budget callbacks at 16 ms. AC-5 evidence limits recorded.
+  5-15-android-stretch-feed-pacing-and-callback-budget: done
+
+  # Analysis Enhancements Increment (2026-10-18): structure-aware auto-mix. Source:
+  # prds/prd-OCBP Auto Mixer-2026-10-18/ (prd.md + addendum.md) + ARCHITECTURE-SPINE
+  # AD-26/27/28 (+ AD-13 capture-scope amendment). Engine-facing only — no manual
+  # control, no AUTO MIX control-mode change. Epics 6 (analysis lane) and 7 (auto-mix
+  # integration) added to epics.md; 6 new stories filed as backlog. Increment-local
+  # requirement IDs are ENH FR-1..8 / ENH NFR-A..E.
+  epic-6: in-progress
+   # Code review closed 2026-10-19 (bmad-code-review, review_mode full; baseline 590d37f, diff
+   # 590d37f..031436f): 7 patches applied + all suites re-run green; 1 decision (D1, AC-3 Fold7
+   # budget measurement) resolved by owner = accept the deferral (budget fixed from the pacing-model
+   # estimate; on-device figure tracked in deferred-work.md; Budget-measurement subtask unchecked);
+   # 8 deferrals filed. review -> done.
+  6-1-structure-detector-build-spike-raw-signal-port-extension: done
+    # Filed ready-for-dev 2026-10-19 (bmad-create-story): Beat Grid derivation — pure-core (commonMain)
+    # true Downbeat anchor + measured tempo over Story 6-1's StructureSignals, persisted as an additive
+    # beat_grid_doc (marker: MEASURED | BPM_FALLBACK | LOW_CONFIDENCE) + a persisted confidence; low-
+    # confidence falls back to BeatGrid.fromBpm with no stall (confidence != pending); tag fast-path
+    # writes the derived-from-BPM-only marker; a legacy unmarked grid row backfills on next encounter.
+    # Includes the 6-1 code-review deferral: the structure_fingerprint == null escalation gate so the
+    # lane reaches the already-analyzed/tag-fast-path population (no clearBpmTag, no version bump).
+    # Implemented 2026-10-19 (opencode / big-pickle): pure-core BeatGridDerivation + BeatGridDoc
+    # (confidence + GridSource marker, kotlinx.serialization codec); resolver persists the measured
+    # grid / LOW_CONFIDENCE fallback / tag-path BPM_FALLBACK marker; escalation gate; measured-grid
+    # integration guard. :sharedCore:jvmTest + :platformAudio:desktopTest + :composeApp:desktopTest
+    # green; both-target Android compiles green. Status -> review.
+   6-2-beat-grid-derivation-beatgridding: done
+  # Code review 2026-10-24: P1-P4 applied; optional outro-only backfill + local rhythm derivation +
+  # fingerprint invalidation. Desktop regressions and all Android module compiles passed.
+  6-3-outro-anatomy-classification-mix-out-point: done
+  # Implemented 2026-10-24: true bar spans, relative novelty labels, versioned phrase docs,
+  # optional cached refresh and explicit weak-analysis markers. Desktop suites + Android compiles green.
+  # Review patches P1-P5 verified 2026-10-24: grid provenance/validation, yielding optional capture,
+  # coherent dependent outro refresh and EMPTY invalidation; desktop suites + Android compiles green.
+  6-4-phrase-analysis-labelled-arrangement-map: done
+  # Filed ready-for-dev 2026-10-30 (bmad-create-story, from the 2026-10-30 live-run root cause):
+  # Beat Grid interval precision — robust sub-frame tempo fit (comb-supported interval search +
+  # least-squares refinement over 10 ms-quantised onsets), a 2% adoption guard against the precise
+  # BPM grid, and a BeatGridDoc derivation fingerprint so the 264 stale rows re-derive through the
+  # Story 7.3 warm-up. No CURRENT_VERSION bump, no raw-signal/detector/tag change.
+  # Implemented 2026-10-30: robust period/phase fit, 2% adoption guard, grid derivation fingerprint.
+  # Desktop 711 + 149 (2 opt-in skipped) + 97; Android compiles green. Fold7 RFCY71NTX8Y:
+  # 17 passed + 1 opt-in skipped, including new shared quantisation/promotion cases. Status -> review.
+  # Review closed 2026-10-30: both owner decisions + all 8 patch findings applied (10 items).
+  # Full desktop 720 + 152 (3 opt-in skipped) + 97; Android compiles green. Fold7 RFCY71NTX8Y:
+  # 19 passed + 1 promotion-cost skip, committed grid-fit cost enabled (<10 ms warmed in 4 bands).
+  # One pre-existing tempo-lock integration follow-up deferred; 2 dismissed. No commit/push.
+  6-5-beat-grid-interval-fit-precision: done
+  epic-6-retrospective: optional
+
+  epic-7: in-progress
+  # Implemented 2026-10-24: precedence planner, prompt exit, single coordinate conversion,
+  # additive MixPlan schedule provenance; desktop suites + Android compiles green.
+  # Review 2026-10-24: six patches applied and verified; single-fade emergency delivery,
+  # viable near-phrase starts, common rounding lane and pattern replay provenance.
+  7-1-structure-aware-transition-scheduling: done
+  # Prepared 2026-10-27: cached MVP data stays usable without enhanced docs; optional legacy marker
+  # repair replaces mandatory structure-only re-detection. Shared JVM/ART picker/commit/fallback
+  # regressions and guarded optional publication; existing committed grids and tag policy retained.
+  # Review 2026-10-27: all ACs met with new resolver/controller/policy tests; pre-existing CUE
+  # race (documented Story 6.2) remains non-blocking (isolated pass). Evidence in
+  # test-artifacts/story-7-2-verification-2026-10-27.md and routines/logs/story-7-2-2026-10-27.md.
+  7-2-graceful-degradation-picker-unchanged: done
+  # Added 2026-10-28 (sprint-change-proposal-2026-10-28.md, from 7.2 code review decision):
+  # inactive-track measured-grid promotion + nearest-to-play background warm-up (AD-27 amendment).
+  7-3-measured-grid-promotion-library-warm-up: done
+  epic-7-retrospective: optional
 
 
 action_items:

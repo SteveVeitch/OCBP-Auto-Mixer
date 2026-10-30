@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <android/log.h>
+#include <mutex>
 
 #include "OboeEngine.h"
 
@@ -7,6 +8,16 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 namespace {
+ocbp::OboeEngine *engineInstance();
+std::mutex diagnosticLifecycle;
+bool nativeRunning = false;
+bool requireQuiescent(JNIEnv* env) {
+    if (nativeRunning || !engineInstance()->diagnosticQuiescent()) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Shared native engine is not callback-quiescent");
+        return false;
+    }
+    return true;
+}
 
 // Single-engine singleton: this project has exactly one output sink (deck routing happens
 // INSIDE the engine via the deckIndex parameter - see OboeEngine::kMaxDecks). A handle-based
@@ -21,14 +32,50 @@ ocbp::OboeEngine *engineInstance() {
 
 extern "C" {
 
+JNIEXPORT void JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeConfigureDiagnosticCapture(JNIEnv *env, jobject, jint frames) {
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
+    if (!requireQuiescent(env)) return;
+    engineInstance()->configureDiagnosticCapture(frames);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeReadDiagnosticPcm(JNIEnv *env, jobject) {
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
+    if (!requireQuiescent(env)) return nullptr;
+    auto *engine = engineInstance();
+    const jsize count = engine->diagnosticFrames() * 2;
+    jfloatArray result = env->NewFloatArray(count);
+    if (result != nullptr && count > 0) env->SetFloatArrayRegion(result, 0, count, engine->diagnosticPcm().data());
+    return result;
+}
+
+JNIEXPORT jlongArray JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeReadDiagnosticTelemetry(JNIEnv *env, jobject) {
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
+    if (!requireQuiescent(env)) return nullptr;
+    auto *engine = engineInstance();
+    const jlong values[] = {engine->diagnosticStart(), engine->diagnosticOverflow(),
+        engine->diagnosticFirst(0), engine->diagnosticFirst(1),
+        engine->diagnosticPosition(0), engine->diagnosticPosition(1)};
+    jlongArray result = env->NewLongArray(6);
+    if (result != nullptr) env->SetLongArrayRegion(result, 0, 6, values);
+    return result;
+}
+
 JNIEXPORT jint JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeStart(JNIEnv *, jobject) {
-    return static_cast<jint>(engineInstance()->start());
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
+    const auto result = engineInstance()->start();
+    nativeRunning = result == oboe::Result::OK;
+    return static_cast<jint>(result);
 }
 
 JNIEXPORT void JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeStop(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
     engineInstance()->stop();
+    nativeRunning = false;
 }
 
 JNIEXPORT void JNICALL
@@ -43,14 +90,85 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetFrameCount(JNIEnv *, jobje
 
 JNIEXPORT jlong JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetUnderrunCount(JNIEnv *, jobject) {
+    // Review patch (Story 5.15): these diagnostics read mStream, which nativeStop() closes and
+    // resets under diagnosticLifecycle. Without the same lock a diagnostic call racing teardown was a
+    // data race on the shared_ptr - a potential use-after-free inside a diagnostic getter.
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
     return static_cast<jlong>(engineInstance()->underrunCount());
+}
+
+// Story 5.15 (diagnostics): the split halves of nativeGetUnderrunCount - engine-side starvation
+// vs the stream's own xRun counter (see OboeEngine.h).
+JNIEXPORT jlong JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetStubUnderrunCount(JNIEnv *, jobject) {
+    return static_cast<jlong>(engineInstance()->stubUnderrunCount());
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetStreamXRunCount(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
+    return static_cast<jlong>(engineInstance()->streamXRunCount());
+}
+
+// Story 5.15 (diagnostics): [count, budgetNanos, overBudget, maxNanos, totalNanos] for the real-time
+// callback, so a sink xRun can be attributed to our work vs. the OS descheduling the thread.
+JNIEXPORT jlongArray JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetCallbackStats(JNIEnv *env, jobject) {
+    const auto stats = engineInstance()->callbackStats();
+    const jlong values[] = {stats.count, stats.budgetNanos, stats.overBudget, stats.maxNanos, stats.totalNanos};
+    jlongArray result = env->NewLongArray(5);
+    if (result != nullptr) env->SetLongArrayRegion(result, 0, 5, values);
+    return result;
+}
+
+// Story 5.15 (review patch): [fedFrames, producedFrames, lookaheadFrames] for one deck's stretch feed
+// ledger. After priming, (fed - lookahead) / produced approximates the committed tempo. `produced`
+// is re-anchored on tempo changes; actual output progress is measured separately.
+JNIEXPORT jlongArray JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetStretchLedger(JNIEnv *env, jobject, jint deckIndex) {
+    int64_t values[3] = {0, 0, 0};
+    engineInstance()->stretchLedger(deckIndex, values);
+    const jlong out[3] = {values[0], values[1], values[2]};
+    jlongArray result = env->NewLongArray(3);
+    if (result == nullptr) return nullptr;
+    env->SetLongArrayRegion(result, 0, 3, out);
+    return result;
+}
+
+// Story 5.15 diagnostics: the last over-budget callbacks, so a spike's SHAPE is visible without
+// logging from the real-time thread. Layout:
+//   [0] spikeCount (total over-budget callbacks, may exceed the ring)
+//   [1] fedCallbacks (callbacks that pulled any raw input)
+//   [2] overBudgetFed, [3] overBudgetNoFeed
+//   [4 ..] min(spikeCount, kDiagSpikeSlots) rows of {index, durationNanos, fedFrames, producedFrames}
+JNIEXPORT jlongArray JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetDiagSpikes(JNIEnv *env, jobject) {
+    constexpr jsize kFixed = 4;
+    constexpr jsize kSlotWidth = 4;
+    constexpr jsize kSlots = ocbp::OboeEngine::kDiagSpikeSlots;
+    jlong values[kFixed + kSlots * kSlotWidth];
+    const uint32_t spikeCount = engineInstance()->diagSpikeCount();
+    const jsize filled = spikeCount > static_cast<uint32_t>(kSlots) ? kSlots : static_cast<jsize>(spikeCount);
+    values[0] = static_cast<jlong>(spikeCount);
+    values[1] = static_cast<jlong>(engineInstance()->diagFedCallbacks());
+    values[2] = static_cast<jlong>(engineInstance()->diagOverBudgetFed());
+    values[3] = static_cast<jlong>(engineInstance()->diagOverBudgetNoFeed());
+    for (jsize slot = 0; slot < filled; ++slot) {
+        for (jsize field = 0; field < kSlotWidth; ++field) {
+            values[kFixed + slot * kSlotWidth + field] =
+                    static_cast<jlong>(engineInstance()->diagSpikeValue(slot, field));
+        }
+    }
+    const jsize kTotal = kFixed + filled * kSlotWidth;
+    jlongArray result = env->NewLongArray(kTotal);
+    if (result != nullptr) env->SetLongArrayRegion(result, 0, kTotal, values);
+    return result;
 }
 
 JNIEXPORT jlong JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetAudiblePositionFrames(JNIEnv *, jobject, jint deckIndex) {
     return static_cast<jlong>(engineInstance()->audiblePositionFrames(deckIndex));
 }
-
 // Story 3.2 (AD-20): control-thread push of one deck's committed schedule segment. `targets` is
 // a plain long[] of bar-boundary frames in ascending order; an empty/null array revokes the
 // deck's schedule (size gate 0 - no targets can close). JNI_ABORT on release: we only read.
@@ -104,6 +222,21 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetDeckCrossfaderGain(JNIEnv 
     engineInstance()->setDeckCrossfaderGain(deckIndex, gain);
 }
 
+// --- Story 5.13 (AD-25): per-deck jog rate-bend (control-thread only) ---
+
+JNIEXPORT void JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetDeckJogBend(JNIEnv *, jobject, jint deckIndex, jlong startFrame, jlong durationFrames, jlong netShiftFrames) {
+    engineInstance()->setDeckJogBend(deckIndex,
+                                     static_cast<int64_t>(startFrame),
+                                     static_cast<int64_t>(durationFrames),
+                                     static_cast<int64_t>(netShiftFrames));
+}
+
+JNIEXPORT void JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeClearDeckJogBend(JNIEnv *, jobject, jint deckIndex) {
+    engineInstance()->clearDeckJogBend(deckIndex);
+}
+
 // Story 2.19: [coefficients] is a plain float[15] - 3 bands x 5 floats each, fixed order (bass
 // b0,b1,b2,a1,a2, then mid, then treble). JNI_ABORT on release: read-only, never mutate the
 // Kotlin-side array. Mirrors nativeSetDeckSchedule's existing array-passing pattern.
@@ -131,6 +264,7 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetSampleRate(JNIEnv *, jobje
 
 JNIEXPORT jint JNICALL
 Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetFramesPerBurst(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> guard(diagnosticLifecycle);
     return static_cast<jint>(engineInstance()->framesPerBurst());
 }
 

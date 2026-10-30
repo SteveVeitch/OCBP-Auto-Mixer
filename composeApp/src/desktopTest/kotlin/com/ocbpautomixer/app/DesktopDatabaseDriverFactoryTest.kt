@@ -229,6 +229,45 @@ class DesktopDatabaseDriverFactoryTest {
     }
 
     @Test
+    fun `a legacy v6 database migrates to current and gains the structure columns`() {
+        val dbFile = File(baseDir, DEFAULT_DATABASE_NAME)
+        val setupDriver = JdbcSqliteDriver(url = "jdbc:sqlite:${dbFile.absolutePath}", properties = Properties())
+        setupDriver.execute(
+            null,
+            "CREATE TABLE tracks (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, uri TEXT NOT NULL UNIQUE, file_name TEXT NOT NULL, title TEXT NOT NULL, missing INTEGER NOT NULL DEFAULT 0)",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            """CREATE TABLE analysis (
+                track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id),
+                bpm REAL, musical_key TEXT, beat_grid_start_frame INTEGER,
+                beat_grid_interval_frames INTEGER, waveform_overview BLOB, analysis_version INTEGER NOT NULL,
+                raw_bpm REAL, decoded_total_frames INTEGER
+            )""",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            "CREATE TABLE no_repeat_pool (track_id INTEGER NOT NULL REFERENCES tracks(id), played_at_frame INTEGER NOT NULL, session_id TEXT NOT NULL, UNIQUE(track_id, session_id))",
+            0,
+        )
+        setupDriver.execute(null, "INSERT INTO tracks(uri, file_name, title) VALUES ('/music/a.mp3', 'a.mp3', 'A')", 0)
+        setupDriver.execute(null, "INSERT INTO analysis(track_id, bpm, musical_key, analysis_version) VALUES (1, 156.0, '8A', 3)", 0)
+        setupDriver.close()
+
+        val reopened = DesktopDatabaseDriverFactory(baseDir).createDriver() as JdbcSqliteDriver
+
+        assertTrue(hasColumn(reopened, "analysis", "beat_grid_doc"), "beat_grid_doc column expected")
+        assertTrue(hasColumn(reopened, "analysis", "outro_anatomy_doc"), "outro_anatomy_doc column expected")
+        assertTrue(hasColumn(reopened, "analysis", "phrase_map_doc"), "phrase_map_doc column expected")
+        assertTrue(hasColumn(reopened, "analysis", "structure_fingerprint"), "structure_fingerprint column expected")
+        assertEquals(1L, reopened.executeQuery(null, "SELECT COUNT(*) FROM analysis", { c -> c.next(); QueryResult.Value(c.getLong(0)) }, 0, null).value, "existing analysis row should survive")
+        assertEquals(AppDatabase.Schema.version, getUserVersion(reopened), "user_version should be set to current after migration")
+        reopened.close()
+    }
+
+    @Test
     fun `an already-current database does not re-migrate`() {
         val dbFile = File(baseDir, DEFAULT_DATABASE_NAME)
         // Create via factory (fresh → Schema.create → user_version=AppDatabase.Schema.version).

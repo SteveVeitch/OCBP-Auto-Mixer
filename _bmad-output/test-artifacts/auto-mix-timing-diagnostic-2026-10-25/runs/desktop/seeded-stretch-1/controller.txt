@@ -1,0 +1,4 @@
+failure=null
+release=Release(masterBefore=530880, masterAfter=530880, outgoingBefore=530400, outgoingAfter=530400)
+plan=MixPlan(sessionId=timing-diagnostic, planId=timing-diagnostic-cycle-480-2, decisionFrame=480, playingTrackId=1, playingBpm=176.0, playingKey=8A, candidatePool=[CandidateRecord(trackId=2, bpm=170.0, key=8A, harmonicScore=1.0, bpmScore=0.6590909, totalScore=0.82954544, attemptFailed=false)], filterApplied=FilterSnapshot(genre=null, artist=null, album=null, year=null), noRepeatExcluded=[], chosenTrackId=2, chosenBpm=170.0, chosenKey=8A, matchType=HARMONIC, analysisPending=false, exhausted=false, structureSchedule=StructureScheduleDecision(startAudibleFrame=530771, endAudibleFrame=1578067, phraseStartSourceFrame=null, mixOutSourceFrame=null, mixOutAudibleFrame=null, usedPhraseMap=false, usedOutro=false, mode=mvp, committedTempo=1.0, patternId=classic-crossfade, requestedPatternId=classic-crossfade, incomingPreRollFrames=10744))
+underruns=0

@@ -274,6 +274,10 @@ class AnalysisRepositoryTest {
             analysis_version = AnalysisResult.CURRENT_VERSION.toLong(),
             raw_bpm = null,
             decoded_total_frames = null,
+            beat_grid_doc = null,
+            outro_anatomy_doc = null,
+            phrase_map_doc = null,
+            structure_fingerprint = null,
             waveform_overview = byteArrayOf(0xE7.toByte(), 0x03, 0x00, 0x00, 0x40, 0x20, 0x00, 0x00),
         )
 
@@ -298,9 +302,193 @@ class AnalysisRepositoryTest {
             analysis_version = AnalysisResult.CURRENT_VERSION.toLong(),
             raw_bpm = null,
             decoded_total_frames = null,
+            beat_grid_doc = null,
+            outro_anatomy_doc = null,
+            phrase_map_doc = null,
+            structure_fingerprint = null,
             waveform_overview = byteArrayOf(0x00, 0x00, 0x00, 0x40),
         )
 
         assertEquals(null, repository.loadAnalysis(trackId)?.waveformOverview, "an Int-overflowing count must fail closed to 'no overview'")
+    }
+
+    @Test
+    fun `Story 6_1 - the additive structure docs and fingerprint round-trip through save and load (AD-26)`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://s1")
+        val repository = AnalysisRepository(database)
+        val result = AnalysisResult(
+            analysisVersion = AnalysisResult.CURRENT_VERSION,
+            bpm = 174f,
+            musicalKey = "11A",
+            beatGrid = BeatGrid(startFrame = 0L, intervalFrames = 16_552L),
+            beatGridDoc = listOf<Byte>(1, 2, 3, 4),
+            outroAnatomyDoc = listOf<Byte>(5, 6),
+            phraseMapDoc = listOf<Byte>(7, 8, 9),
+            structureFingerprint = "structure/spectral-flux-v1",
+        )
+
+        repository.saveAnalysis(trackId, result)
+        val loaded = repository.loadAnalysis(trackId)
+
+        // Structural (List) equality is the point of the doc type choice — a ByteArray would compare
+        // by reference and every persisted doc would look "lost" after a reload (the 5-3 precedent).
+        assertEquals(result, loaded)
+        assertEquals(listOf<Byte>(1, 2, 3, 4), loaded?.beatGridDoc)
+        assertEquals(listOf<Byte>(5, 6), loaded?.outroAnatomyDoc)
+        assertEquals(listOf<Byte>(7, 8, 9), loaded?.phraseMapDoc)
+        assertEquals("structure/spectral-flux-v1", loaded?.structureFingerprint)
+    }
+
+    @Test
+    fun `Story 6_1 - a fast-path save with null structure preserves previously stored docs and fingerprint (merges, never nulls)`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://s2")
+        val repository = AnalysisRepository(database)
+
+        // A structure-capable capture pass first — it stored the derived docs + fingerprint.
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 174f,
+                musicalKey = "11A",
+                beatGrid = BeatGrid.fromBpm(174f, 48_000),
+                beatGridDoc = listOf<Byte>(10, 11),
+                structureFingerprint = "structure/spectral-flux-v1",
+            ),
+        )
+        // Then a tag/sidecar fast-path save re-runs WITHOUT a structure pass — all null again.
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(analysisVersion = AnalysisResult.CURRENT_VERSION, bpm = 174f, musicalKey = "11A", beatGrid = null),
+        )
+
+        val loaded = repository.loadAnalysis(trackId)
+        assertEquals(listOf<Byte>(10, 11), loaded?.beatGridDoc, "the stored structure doc must survive a null-carrying fast-path save")
+        assertEquals("structure/spectral-flux-v1", loaded?.structureFingerprint, "the stored fingerprint must survive a null-carrying fast-path save")
+        assertEquals(null, loaded?.beatGrid, "the fast-path save's own fields still replace theirs")
+    }
+
+    @Test
+    fun `Story 6_1 - a fresh structure capture overwrites the stored docs - merge-preserve is incoming-null-only`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://s3")
+        val repository = AnalysisRepository(database)
+
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 174f,
+                musicalKey = "11A",
+                beatGrid = BeatGrid.fromBpm(174f, 48_000),
+                phraseMapDoc = listOf<Byte>(1, 1),
+            ),
+        )
+        // A genuine re-capture carries a fresh doc — the incoming value must win.
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 174f,
+                musicalKey = "11A",
+                beatGrid = BeatGrid.fromBpm(174f, 48_000),
+                phraseMapDoc = listOf<Byte>(2, 2, 2),
+            ),
+        )
+
+        assertEquals(listOf<Byte>(2, 2, 2), repository.loadAnalysis(trackId)?.phraseMapDoc)
+    }
+
+    @Test
+    fun `Story 6_1 - a blank or oversized fingerprint is rejected to null (hostile input fails closed)`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://s4")
+        val repository = AnalysisRepository(database)
+
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 174f,
+                musicalKey = "11A",
+                beatGrid = BeatGrid.fromBpm(174f, 48_000),
+                structureFingerprint = "x".repeat(200),
+            ),
+        )
+        assertNull(repository.loadAnalysis(trackId)?.structureFingerprint, "an oversized fingerprint must not be persisted")
+
+        // A blank fingerprint is equally not a derivation marker.
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 174f,
+                musicalKey = "11A",
+                beatGrid = BeatGrid.fromBpm(174f, 48_000),
+                structureFingerprint = "   ",
+            ),
+        )
+        assertNull(repository.loadAnalysis(trackId)?.structureFingerprint, "a blank fingerprint must not be persisted")
+    }
+
+    private fun promotable() = AnalysisResult(
+        analysisVersion = AnalysisResult.CURRENT_VERSION, bpm = 128f, musicalKey = "8A",
+        beatGrid = BeatGrid(0L, 22_500L), rawBpm = 128f, waveformOverview = listOf(0.25f, 0.75f),
+        decodedTotalFrames = 9_600_000L, beatGridDoc = listOf(1, 2, 3),
+    )
+
+    @Test
+    fun `Story 7_3 - promotion replaces grid docs and fingerprint atomically and leaves MVP fields untouched`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://p")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, promotable())
+        val expected = repository.loadAnalysis(trackId)!!
+
+        val promoted = repository.promoteMeasuredStructureIfUnchanged(
+            trackId, expected, BeatGrid(7_200L, 22_500L),
+            gridDoc = listOf(9), phrase = listOf(8), outro = listOf(7), fingerprint = "structure/x",
+        )
+
+        assertEquals(true, promoted)
+        assertEquals(
+            expected.copy(beatGrid = BeatGrid(7_200L, 22_500L), beatGridDoc = listOf(9), phraseMapDoc = listOf(8),
+                outroAnatomyDoc = listOf(7), structureFingerprint = "structure/x"),
+            repository.loadAnalysis(trackId),
+        )
+    }
+
+    @Test
+    fun `Story 7_3 - a stale expected row discards promotion and writes nothing`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://q")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, promotable())
+        val expected = repository.loadAnalysis(trackId)!!
+        val newer = promotable().copy(bpm = 140f, rawBpm = 140f, beatGrid = BeatGrid(100L, 20_571L))
+        repository.saveAnalysis(trackId, newer)
+        val before = repository.loadAnalysis(trackId)
+
+        val promoted = repository.promoteMeasuredStructureIfUnchanged(
+            trackId, expected, BeatGrid(7_200L, 22_500L), listOf(9), listOf(8), listOf(7), "structure/x",
+        )
+
+        assertEquals(false, promoted)
+        assertEquals(before, repository.loadAnalysis(trackId))
+    }
+
+    @Test
+    fun `Story 7_3 - promotion refuses a stale-version or waveform-less expected row`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://r")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, promotable().copy(waveformOverview = null))
+        val expected = repository.loadAnalysis(trackId)!!
+
+        assertEquals(false, repository.promoteMeasuredStructureIfUnchanged(
+            trackId, expected, BeatGrid(7_200L, 22_500L), listOf(9), listOf(8), null, "structure/x"))
+        assertEquals(expected, repository.loadAnalysis(trackId))
     }
 }

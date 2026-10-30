@@ -46,13 +46,25 @@ kotlin {
                 implementation(kotlin("test"))
             }
         }
+        val desktopTest by getting {
+            kotlin.srcDir("src/diagnosticTest/kotlin")
+            dependencies {
+                implementation(libs.sqldelight.sqlite.driver)
+                implementation(libs.kotlinx.coroutines.core)
+                implementation(libs.kotlinx.serialization.json)
+            }
+        }
         // Story 2.17 (Prep H): instrumented tests running on real ART + the real ocbp_audio
         // native library via connectedAndroidTest - the only mechanism that can exercise the
         // Oboe/JNI path (Robolectric shadows the Android framework but never loads real
         // native code). KGP auto-creates this source set for any androidTarget(); `by getting`
         // resolves it directly, matching the existing commonMain/androidMain/desktopMain style.
         val androidInstrumentedTest by getting {
+            kotlin.srcDir("src/diagnosticTest/kotlin")
             dependencies {
+                implementation(libs.sqldelight.android.driver)
+                implementation(libs.kotlinx.coroutines.core)
+                implementation(libs.kotlinx.serialization.json)
                 implementation(libs.androidx.test.runner)
                 implementation(libs.androidx.test.ext.junit)
                 // Deliberately no kotlin("test") here - this suite is written entirely against

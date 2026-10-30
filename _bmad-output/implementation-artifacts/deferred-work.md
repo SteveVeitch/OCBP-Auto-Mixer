@@ -1,5 +1,110 @@
 # Deferred Work
 
+## Deferred from: batch code review of 2-28..2-30, 3-11, 3-12, 5-1, 5-2, 5-9, 5-14 (2026-10-28)
+
+- **3-12** No Android test for HELD-deck `hasResumableSession`/`onPlay`/`onStop` in `MediaPlaybackService.kt:479` (pre-existing Android-only-service test gap).
+- **3-12** Mid-HELD session restore disengages auto-DJ instead of re-arming (`SessionEpochMapper.kt:76`) — owner-accepted, already tested.
+- **3-11** AC-8 suspected ~4× audio-clock-vs-wall-clock root cause never instrumented; needs a live on-device run.
+- **3-11** No dedicated test for two racing loop continuations (covered indirectly by the mid-fade requestMixCycle test).
+- **3-11** On-device verification (3× rapid skip; ≥3 unattended cycles) still outstanding.
+- **2-29** Last non-zero master volume not persisted; a session restored at 0 double-taps to 10.0 (`MasterVolumeKnob.kt:151`).
+- **2-30** Out-of-range sync tempo silently clamped; circle stays red with no explanation (`MixerReducer.kt:113`).
+- **2-30** Half/double-time BPM pairs (87 vs 174) show red although they mix (`DeckColumn.kt:402`).
+- **5-1** Desktop engine clears the ring from the control thread while the audio thread may read it (`DesktopAudioEngine.kt:648`).
+- **5-1** Android native seek path never device-verified (`OboeEngine.cpp`).
+- **5-1** No UI test mapping a progress-line tap/drag to a seek frame (`DeckColumn.kt:1151`).
+- **5-2** No scan cancel (35–40 s/track) — deliberately out of scope.
+- **5-2** `runCatching` around scan detection/verify swallows cancellation (`MixerController.kt:1898`).
+- **5-2** Story `baseline_commit: NO_VCS` although the repo is git (bookkeeping).
+- **5-9** Carbon Black selected chip `#F4F4F4` on `#EE5396` ≈3.0:1 < 4.5:1 (`UiTokens.kt:107`) — same class as the existing Dark-chip contrast item.
+- **5-14** Same producer-counter reset race exists in the pause-release reset (`DesktopAudioEngine.kt:631`); fix together with the 5-14 patch.
+
+## Deferred from: code review of 7-3-measured-grid-promotion-library-warm-up (2026-10-28)
+
+- **Scan promotes inline**: `onScanLibrary` awaits a full capture per eligible track; scans get longer and warm-up's nearest-to-play order is suspended meanwhile.
+- **Lock held over DB write**: `publishIfInactive` runs the guarded transaction under `activationLock`; a UI-thread `markTrackActive` can wait one short transaction.
+- **Low-risk test/infra items**: per-process warm-up attempt cap; module-global `REQUIRED_ANALYSIS_IN_FLIGHT`; `Thread.sleep` negative checks; opt-in Fold7 cost test asserts no budget.
+- **Repository stale-row coverage**: only one combined stale variant tested (no docs-only / stale-version case).
+
+## Deferred from: Story 7.3 dev (2026-10-28)
+
+- **Story 7.1 prompt-bass-swap test race** (`MixerControllerTest.kt:2522`): the test reads
+  `lastPublishedSnapshot.envelopes` as soon as the scheduled plan is recorded, but the controller
+  records the plan (`recordScheduledPlan`, ~L2655) before publishing envelopes (~L2666/2671). Failed
+  once in the 7.3 full gate (`Key DECK_1 is missing`), passed on re-run. Fix: wait for the envelopes.
+
+## Deferred from: code review of 7-2-graceful-degradation-picker-unchanged (2026-10-28)
+
+- **CUE press-and-hold test race** (`MixerControllerTest.kt:1390`): asserts `deck.positionFrames == 0` after waiting for PLAYING; decode-ahead can advance first (observed 12288). Failed both 7.2 full-gate runs; passes in isolation. Pre-existing, documented in Story 6.2.
+- **Corrupt MEASURED grid doc relabelled BPM_FALLBACK** by 7.2 marker repair — spec-mandated, but loses AD-27 provenance on corruption.
+- **Partial-structure ranking coverage**: `rankedPoolAndCommit` never pits an unstructured better candidate against phrase-only/outro-only structured ones.
+- **Oversized optional doc retry loop**: `encodeDoc` failure inside `updateOptionalStructureIfUnchanged` is swallowed and retried every encounter.
+
+## Deferred from: Story 7.2 optional structure maintenance (2026-10-27)
+
+- **Automatic measured-grid promotion for legacy cached tracks.** Story 7.2 replaces mandatory
+  structure-only re-detection with instant cached resolution and optional enrichment. Legacy grid
+  provenance is repaired as BPM_FALLBACK while the existing playback grid stays stable; adopting a
+  different measured grid remains part of a genuine required-analysis pass. Automatic promotion on
+  a future encounter needs an explicit inactive-track/lifecycle boundary and compatibility policy
+  for dependent phrase/outro documents. Reload/scan does not currently guarantee that promotion.
+  Separate from the existing armed-transition refresh/replan deferral; no implicit pending-grid
+  schema was introduced. See `7-2-graceful-degradation-picker-unchanged.md`, Tasks 1–2 and Dev Notes.
+  **→ Scheduled 2026-10-28 as Story 7.3** (`sprint-change-proposal-2026-10-28.md`). Implemented in
+  Story 7.3 (review); closes when 7.3 is done. **Closed 2026-10-28 — Story 7.3 done.**
+
+## Deferred from: code review of 5-15-android-stretch-feed-pacing-and-callback-budget (2026-10-27)
+
+- **5.15-W1 — Feed cap is per `stretchRead` call, not per callback** (`OboeEngine.cpp:580-586`, `:686`, `:854`; `OboeEngine.h:346-354`). `kStretchFeedBurstFrames` is documented as a per-callback ceiling, but the jog path (`refillJogTape`, the drain tail) calls `stretchRead` ~3× per callback with `maxFrames = 256`, so the real per-callback ceiling is 2–3× and nothing bounds the refill count. Pre-existing jog-path shape; fix with the jog/prime unification.
+- **5.15-W2 — Prime mute trims the deck's head on Android only, and advances audible position over unheard frames** (`OboeEngine.cpp:1011-1023`; `OboeEngine.h:354-359`). The mute keeps `tapeAdvance = produced` while emitting zeros — justified in-story as a trim, but `AudioEnginePort` ("real silence is not simulated track progress") reads it as position advancing through discarded audio, and desktop has no counterpart because it stretches off-thread into a post-stretch ring. Folds into the deferred Android producer-thread + post-stretch-ring move, which removes the mute entirely.
+- **5.15-W3 — `resetDeckStretcher` writes six plain RT fields from the control thread on a live deck** (`OboeEngine.cpp:494-510`, reached from `:287`, `:330`, `:350`). A seek on a sounding deck now yields a torn ledger (`fed = 0` with `produced = 5 000 000`) whose effect is an instantly silenced or ballooned deck. Needs a render-thread-owned reset-pending flag. Pre-existing TOCTOU class, widened by Story 5.15.
+- **5.15-W4 — A jog inside the prime window can emit the un-primed tail** (`OboeEngine.cpp:683-688`, `:851-856`). Both jog paths pass "never hidden here" and `stretchRead` never consults it for the mute decision, so the first-beep click Story 5.15 fixes returns whenever a jog beats the prime. Narrow race; fold into 5.15-W1.
+- **5.15-W5 — The "decoder falling behind" early warning was removed** (`OboeEngine.cpp:616-621`). `ringDryOut = ringShort && produced < maxFrames` is the honest audible-gap count (AC-6, intentional), but the raw short-read signal now surfaces nowhere, so a starved decoder is invisible until the lookahead is fully burned. Observability follow-up: expose short-read events separately from audible gaps.
+- **5.15-W6 — `stub` naming and the triplicated xRun query** (`OboeEngine.cpp:873-896`). `mStubUnderrunCount` is an engine-side starvation count, not a stub, and the name is now propagated into two public APIs and the harness JSON; the stream xRun query body is repeated three times. Naming/cleanup follow-up.
+
+## Deferred from: code review of 7-1-structure-aware-transition-scheduling-phrase-start-mix-out-point-exit (2026-10-24)
+
+- **W1 — Tempo-history/source-origin mapping** (`BarPhaseMath.kt:32–36`, `MixerController.kt:3427–3428`). Pre-existing counters accumulate produced post-stretch tape across live tempo changes; source/current-tempo is not the historical absolute mapping. At 60 s unity then 0.95, source exit 120 s occurs at audible 123.158 s, not 126.316 s. Requires a coordinated source/audible tempo-epoch contract; new structure ceilings expose the error.
+- **W2 — Jog per-sample gain coordinate mismatch** (`DesktopAudioEngine.kt:776–796`, `OboeEngine.cpp:883–899`). Pre-existing render loop evaluates gain at unity-step sample positions despite rate-bent tape consumption. Positive jog can leak beyond a source exit within a chunk; independent deck tape clocks also affect incoming phase/gain alignment during active bend. Fix in the audio-coordinate follow-up on both targets.
+- **W3 — Optional structure completion does not notify an already-armed cycle** (`MixerController.kt:1138–1146`). Pre-existing analysis refresh only writes sidecar, so newly found phrase/earlier Mix-Out data is ignored by an armed MVP plan until another arm. Needs event-driven safe pre-boundary re-anchor policy.
+- **W4 — Existing UI marker mismatch confirmed** (`DeckColumn.kt:1037–1048`). Same visualization follow-up as Story 6.4 W4; structure-aware playback does not match the MVP start preview/EOF end marker.
+- **W5 — Session save omits active plan/history** (`MixerController.kt:712–727`). Pre-existing buildSnapshot populates only mixerState/epochProgress; SQL MixPlan enrichment survives in DB but not as a carried session plan. New nullable field round-trip is not end-to-end session preservation.
+
+## Implementation updates: Story 7.1 (2026-10-24, pending code review)
+
+- **Resolved in implementation:** Story 6.3 W2 / Story 6.4 W3 absolute-end double count; Story 6.3 W3 earliest compressed fallback; Story 6.3 W4 missing prompt exit; Story 6.4 W5 missing MixPlan schedule provenance. Planner, controller, serialization and repository regression checks pass. Historical review entries below retain the original evidence; these resolutions await Story 7.1 code review.
+- **Still open:** Story 6.4 W4 visualization markers use the MVP preview/EOF rather than structure-aware committed timing. This requires a separate visualization follow-up and is not included in Story 7.1's engine-facing task list.
+
+## Deferred from: code review of 6-4-phrase-analysis-labelled-arrangement-map (2026-10-24)
+
+- **W1 — Captured-prefix completion cannot be distinguished from whole-track completion** (`TrackAnalysisResolver.kt:664–685`). Pre-existing decoder-exception-as-EOF policy and capture-only path can permanently cache premature Outro/weak phrase outputs. Review whether optional structure capture must preserve completeness/retry provenance without regressing the shipped verified-length truncation behavior.
+- **W2 — Missing structure on re-detection can retain an old trusted outro** (`TrackAnalysisResolver.kt:459–461`, `AnalysisRepository.saveAnalysis`). Pre-existing Story 6.3 merge-preserve issue: the explicit weak phrase marker fixes phrase invalidation, but null outro still retains the old exit. Related to the existing general invalidation entry below.
+- **W3 — Absolute scheduler end double-count** (`StructureAwareTransitionPlanner.kt:96`). Duplicate confirmation of Story 6.3 W2, assigned to Story 7.1. Compare outgoing end directly against ceiling.
+- **W4 — Structure-aware playback and UI marker previews diverge** (`DeckColumn.kt:1037–1048`, `MixerController.kt:2445–2455`). Pre-existing Story 7.1 wiring. Start preview remains MVP-only and end marker remains EOF even when a phrase/Mix-Out ceiling changes the actual envelope. Align predictions/committed markers during scheduling integration.
+- **W5 — Structure scheduling decisions are not persisted in MixPlan** (`MixerController.kt:2445–2466`, `MixPlan.kt:71–100`). Pre-existing Story 7.1 missing task under AD-28: add chosen start, exit and signal provenance with serialization compatibility so decisions are inspectable/replayable.
+
+## Deferred from: code review of 6-3-outro-anatomy-classification-mix-out-point (2026-10-24)
+
+- **W1: low-confidence reanalysis retains an old confident phrase map — RESOLVED by Story 6.4 implementation, 2026-10-24 (pending code review).** Completed detections now supply an explicit confidence-zero phrase document instead of null; optional refresh uses a column-only update and similarly persists a weak-analysis marker. A regression seeds a confident map, performs weak reanalysis, and proves the stored result is untrusted and not pending. The separate generic repository merge/TOCTOU issue below remains open.
+- **W2: scheduler adds start to an already absolute end** (`StructureAwareTransitionPlanner.kt:96`). Pre-existing Story 7.1 carry-over. Grid interval 1000, tempo 1, now 5000, 8-bar window and ceiling 200000 permit 168000..200000, but the guard compares 368000 to 200000, rejects it, and mixes at 12000..28000. Compare outgoing end directly to ceiling; test outro-only scheduling.
+- **W3: compressed bar fallback is earliest/minimum-only** (`StructureAwareTransitionPlanner.kt:104–109`). Pre-existing Story 7.1 carry-over. At interval 1000, now 5000 and ceiling 36000, requested 8 bars returns 12000..28000 instead of a latest viable compressed exit. Search latest viable starts while preserving default-duration precedence.
+- **W4: passed/imminent ceiling returns null instead of prompt shortened exit** (`StructureAwareTransitionPlanner.kt:100–112`, `MixerController.kt:2437–2441`). Pre-existing Story 7.1 carry-over. With now 5000 and confident Mix-Out 4000, or runway below the four-bar floor, every candidate fails and the controller degrades to immediate play. Implement AD-28's envelope-preserving prompt exit and test past/sub-floor ceilings.
+
+## Deferred from: code review of 6-1-structure-detector-build-spike-raw-signal-port-extension (2026-10-19)
+
+- **Structure capture is unreachable for already-analyzed / tag-fast-path rows — no backfill escalation** (`TrackAnalysisResolver.resolve()` `:137-217`). `resolve()` returns `Instant` for every `CURRENT_VERSION` + waveform-bearing row and only escalates for the Story 5-3 waveform backfill; the tag fast-path (FR-1.4 writes BPM/key to tags) means most future loads never reach `detectAndPersist`, so `structure_fingerprint` stays `null` forever and Epic 6/7 does nothing for the normal population. Story 6.2 MUST add a `structure_fingerprint == null` escalation gate (the Story 5-3 pattern) when it starts deriving. *Reason: belongs to 6.2.*
+- **Merge-preserve read-modify-write is non-transactional and stored docs can never be invalidated** (`AnalysisRepository.saveAnalysis` `:27-52`). A concurrent fast-path save (tap thread) racing a structure save (analysis lane) for the same `trackId` can resurrect a stale merge and erase a fresh multi-minute capture; a re-capture under a new fingerprint forwards docs as `null` (merge-preserved), so stale structure survives under a new fingerprint with no path to clear it. Pre-existing pattern (waveform/`decodedTotalFrames` share the shape); blast radius widened by this story. *Reason: pre-existing; revisit when 6.2 writes docs.*
+- **A flat, constant-nonzero novelty envelope yields a spurious last-cell beat/downbeat** (`StructureDetector.kt:128-135`). The `value <= 0f` guard rejects an all-zero stream, but an all-equal positive envelope has `std == 0`, so the threshold equals the mean and the `i == size-1` local-max short-circuit admits exactly one false onset — contradicting the inline guard comment. Near-unreachable for real audio. *Reason: low-impact.*
+- **A trailing partial analysis frame is silently discarded at `finish()`** (`StructureDetector.kt:82-95`). Up to one 10 ms frame of the final samples is never analyzed; untested. *Reason: low-impact.*
+- **The public port method takes an unguarded `sampleRate`** (`StructureDetector.kt:56-63`). A huge positive value drives `fftSize` toward 2^25 (×4 `DoubleArray`s → OOM) inside a "never throws" method; `0` wastes a 2-point FFT per sample then returns `EMPTY`. Unreachable from the shipped 48 kHz lane. *Reason: low-impact; guard both ends.*
+- **The desktop "legacy v6" test fixture is not a faithful v6 DB** (`DesktopDatabaseDriverFactoryTest.kt:231-267`). It omits the v4 `pool_state`/`mix_plans` tables a real v6 DB has, so the test passes only because `detectLegacyVersion` happens not to probe them. *Reason: test-fidelity.*
+- **The stated ~144 KB memory bound understates the actual transient** (`StructureDetector.kt:67-68` + `StructureSignals` KDoc). The envelope is materialized as a boxed `List<Float>` (~4–6× the primitive bound) and no test asserts the per-pass allocation; matters only once docs are persisted. *Reason: low-impact.*
+- **The drain loop adds a fresh `stereoToMono` allocation per chunk solely to feed the capture** (`TrackAnalysisResolver.kt:524-527`). New GC churn on the MIN_PRIORITY lane; negligible vs the 50 ms pacing but avoidable with a reused scratch buffer. *Reason: low-impact.*
+
+## Deferred from: Story 6-1 (structure detector build spike + raw-signal port extension, 2026-10-19)
+
+- **AC-3's Fold7 whole-track wall-clock budget is unmeasured — device-gated.** Story 6-1's AC-3 requires measuring the whole-track structure-capture pass's per-track wall-clock **on the physical Fold7**, fixing the increment's ENH NFR-C budget (replacing the increment PRD's `[ASSUMPTION: a few seconds/track on the Fold7]`). No Fold7/emulator with an audio path was available this session, so the story records a **pacing model** instead: the structure capture rides the existing `sampleForAnalysis` paced side decode (`TrackAnalysisResolver.kt` — 4 096-frame chunks, `Thread.sleep(chunkPacingMs = 50)` per chunk), which **already drains the whole stream** to count `decodedTotalFrames` — so the MVP analysis pass already pays whole-track wall-clock, pacing-dominated (~105 s for a 3-min track, ~211 s for a 6-min track at 48 kHz). The capture adds only per-chunk DSP (one 512-pt FFT + spectral flux per ~10 ms frame), negligible vs. the sleep, so the increment adds ~nothing over MVP; the PRD's "a few seconds/track" is materially optimistic vs. the model. Needs an on-device Fold7 pass (`connectedDebugAndroidTest` or the manual `adb`/`uiautomator` audio-story technique used by 2-17/4-4) to record the real figure, then back-fill the story's Dev Agent Record + the increment PRD assumption. Not a code blocker — Story 6-1's code/tests are complete and green; the story sits at `review` with this flagged. (`sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/analysis/TrackAnalysisResolver.kt`; 6-1-structure-detector-build-spike-raw-signal-port-extension.md — Completion Notes, AC-3)
+
 ## Deferred from: analysis-window design review (2026-10-01) — the 60s head-only analysis window
 
 Owner decision 2026-10-01: **test as-is**. `TARGET_SECONDS = 60` stays; none of the below is
@@ -418,3 +523,57 @@ Review of the Task 7.1 tempo-reset patch (`DeckTrackLoaded` writes `tempo = 1.0f
 
 - **`interruptArmedTransition`'s HELD-candidate release is asynchronous (a launched `completeStopDeckCore`) while a manual load's `loadTrack` clears the freed deck's decoded source synchronously — the two can interleave with no ordering guarantee** (defer). PRE-EXISTING (Story 3.12), not introduced by this spec. The new load-stopped HELD branch tolerates the *observable* effect (a stale HELD projection is waited out, bounded by `transitionMaxStalledPolls`, before classifying) so a mid-release tap degrades gracefully rather than miscategorizing — but the underlying race (the release's `DeckStopped` landing on a deck a fresh `clearDecodedTrackSource`/`useDecodedTrackSource` cycle just re-armed) is untouched. A proper fix needs a single serialized owner of per-deck load/release transitions, beyond this spec's scope. (MixerController.kt `interruptArmedTransition` / `loadTrack` / `handleManualLoadWhileEngaged`)
 - **The force-track branch in `runCycle` still upserts the no-repeat pool for the forced track** (defer). PRE-EXISTING sibling of the manual-override path this spec cleaned up (the review patch removed the equivalent upsert from `manualOverrideOutcome`); `onForceTrack` routes through `onTrackTap` only in the engaged no-playing fallback, so the force path's own pool bookkeeping now diverges from the manual path. Out of scope — the spec's Never list forbids picker/commit changes. (MixCycleEngine.kt force-track block, `manualOverrideOutcome`)
+
+## Deferred from: code review of 6-2-beat-grid-derivation-beatgridding (2026-10-19)
+
+- **Whole-library one-time whole-track structure backfill latency vs AD-8's bounded commit wait.** The new `structure_fingerprint == null` escalation gate makes every pre-increment (waveform-bearing, fingerprint-less) row run a full `detectAndPersist` → whole-track paced side decode (≈2–3 min per track at `CHUNK_PACING_MS = 50`) the first time the picker/loader encounters it. During a live set that one-time backfill can exceed Story 3.3's bounded commit wait, forcing AD-7 stepwise softening; the resolver comment reasons about convergence but not this first-pass latency cliff. This is the increment's ENH NFR-C tension (Story 6-1 AC-3 fixed the budget ~105 s / 3-min track) — whether to stage the backfill (precompute via Scan Library, raise the commit wait, or accept degradation) is an increment-level decision, out of Story 6.2's derivation scope. (TrackAnalysisResolver.kt:190-192, `CHUNK_PACING_MS`)
+- **AD-26's derivation-fingerprint (staleness-vs-absence) is not implemented; `FINGERPRINT` is the 6-1 capture fingerprint.** The escalation gate only tests `structure_fingerprint == null`; nothing ever compares a stored fingerprint to the current one, so changing the 6.2 derivation maths can never invalidate a stored doc (and `BeatGridDoc` carries no version). The `BeatGridDoc` KDoc ("a derivation is covered by `StructureSignals.FINGERPRINT` presence") states the unimplemented policy as fact. PRE-EXISTING (Story 6-1 established the constant/gate; no derivation changes have shipped). (BeatGridDoc.kt:12; StructureSignals.kt:44; TrackAnalysisResolver.kt:190)
+- **`signals.sampleRate` is trusted raw.** `derive` computes `intervalFrames` in whatever rate the port reports and the resolver copies it into `BeatGrid` with no normalization, so a non-48 kHz capture would commit a grid in the wrong coordinate space (AD-28 fixes 48 kHz). Unreachable today — the shipped port always passes `OUTPUT_SAMPLE_RATE` (48000) and `EMPTY` has `sampleRate = 0` (guarded). Contract robustness only. (BeatGridDerivation.kt:58)
+- **Tag fast-path can overwrite a stored MEASURED doc/grid when `loadAnalysis` throws.** `cached = runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()` conflates "no row" with "read failed"; the tag arm then persists a non-null `BPM_FALLBACK` doc that merge-preserve does not guard (merge-preserve only keeps the stored value when the incoming one is null). Effectively unreachable — `loadAnalysis` reads SQLite and its codecs fail closed without throwing — but the "a tag hit can never clobber a stored measured doc" comment is not strictly true. (TrackAnalysisResolver.kt:136,319-326)
+- **`GridSource` enum forward-compat.** `BeatGridDoc.decode` uses `ignoreUnknownKeys`, which covers extra JSON fields but not an unknown enum literal: a future `GridSource` value makes the whole doc decode to `null`, so `isMeasuredGrid` returns false and a subsequent Settings range switch would silently replace a measured grid with a `BeatGrid.fromBpm` grid (the orphaned doc keeps saying MEASURED). Not reachable until a future enum value ships. (BeatGridDoc.kt:64)
+
+## Deferred from: 6-5-beat-grid-interval-fit-precision (2026-10-30)
+
+- **Resolved by this story:** the 6-2 deferred item "AD-26's derivation-fingerprint
+  (staleness-vs-absence) is not implemented; `FINGERPRINT` is the 6-1 capture fingerprint" — Story
+  6.5 adds `BeatGridDoc.derivationFingerprint` (`"beat-grid/robust-interval-fit-v2"`), presence-checks
+  it in `decode` and requires it in `hasValidInvariants`, so a derivation change now invalidates
+  stored docs without touching `AnalysisResult.CURRENT_VERSION` or `StructureSignals.FINGERPRINT`.
+- **Half/double pulse lock survives the fit.** The comb search sweeps only
+  `coarse × (1 ± 5 %)` (`INTERVAL_SEARCH_RATIO`), so when the coarse median of the quantised onset
+  gaps lands on a subdivision (≈2×) or a half-time pulse (≈½×) the true beat is outside the window and
+  `agreesWithExpectedBpm` rejects the implied tempo — the row stays `LOW_CONFIDENCE` and retains its
+  committed grid. Deliberate scope boundary (widening to sub-multiples would need the octave gate to
+  become a lattice search). The library's nonzero stored documents are dominated by 16 320/16 800;
+  its 28 zero-interval documents do not reveal whether the coarse gate rejected a subdivision, so
+  the number of tracks affected by this separate pulse-lock limitation has not been measured.
+  (BeatGridDerivation.kt, `fitGrid`/`INTERVAL_SEARCH_RATIO`)
+- **One investigated track still completes `LOW_CONFIDENCE`.** Obsolete VIP fits 16 349 frames
+  (fine-scan reference 16 352) but scores 0.40 under the preserved observed-onset/Downbeat anchor
+  policy. `MIN_CONFIDENCE = 0.6` was not tuned. Further onset/phase-confidence investigation is
+  separate; this is not established to be a detector-only problem. BOMBOCLAT DUB's initial 0.24
+  was instead an anchor bug fixed in this story: requiring the observed steady anchor to agree with
+  the fitted phase raises confidence to 0.78 (`MEASURED`). See
+  `_bmad-output/test-artifacts/story-6-5-verification-2026-10-30.md`.
+- **A weak re-derivation retains even a bad legacy committed grid.** Story 6.5 AC-7 and the existing
+  promotion contract keep the committed grid on `LOW_CONFIDENCE`, then mark the attempt completed.
+  If a pre-fix `MEASURED` row committed 16 320, a weak new fit does not revert that column to the BPM
+  grid and is not retried endlessly. The fresh-detection probe's BPM fallback must not be mistaken
+  for proof that every stale measured row will be repaired. Changing this retention policy needs a
+  separate decision; no such change was made here.
+- **Library-wide re-derivation is queued, not done.** Every stored doc predates the fingerprint, so all
+  264 analysed rows are promotion-eligible and converge through the Story 7.3 warm-up at ≈118 s per
+  180 s track on the Fold7 (hours of low-priority work). Expected and intended; recorded so a future
+  "why is the grid still 16 320 on this track?" report has an answer.
+
+## Deferred from: code review of 6-5-beat-grid-interval-fit-precision (2026-10-30)
+
+- **Measured-grid adoption does not drive the tempo lock (W1, HIGH, pre-existing).**
+  `MixerController.kt:2555-2559` still locks using reported BPM only. Two adopted measured periods
+  16,540 and 16,444 with the same 174.6-BPM label therefore receive tempo ratio 1.0 and diverge
+  approximately 1.49 beats over a 64-bar blend. This consumer inconsistency predates 6.5 (measured
+  grids were first adopted in 6.2); more reliable promotion makes it easier to encounter, but no
+  new audio regression was demonstrated by the derivation/parity gates. A separate story should
+  reconcile measured-grid rate with BPM lock/sync while preserving picker scoring, tags and the
+  one-source/frame-space invariants. It is not patched within this derivation-only story (AC-9).
+  Evidence: `_bmad-output/test-artifacts/story-6-5-review-2026-10-30.md`.

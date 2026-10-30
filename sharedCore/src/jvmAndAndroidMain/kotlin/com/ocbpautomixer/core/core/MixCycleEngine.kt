@@ -153,6 +153,30 @@ class MixCycleEngine(
          *  what is REALLY playing; null keeps the raw-value behavior. Never touches the recorded
          *  [MixPlan.playingBpm], which stays the raw analyzed value. */
         playingEffectiveBpm: Float? = null,
+    ): MixCycleOutcome = try {
+        runCycleBody(sessionId, activeFilter, playingDeckId, freedDeckId, playingTrackId, playingBpm, autoplay,
+            onEvent, forceTrackId, playingEffectiveBpm)
+    } finally {
+        inFlightCandidateTrackId = null
+    }
+
+    /** Story 7.3 (AD-27 amendment): the candidate this engine's commit walk is evaluating/loading
+     * right now — treated as active by measured-grid promotion until the controller marks it. */
+    @Volatile
+    var inFlightCandidateTrackId: Long? = null
+        private set
+
+    private suspend fun runCycleBody(
+        sessionId: String,
+        activeFilter: LibraryFilter,
+        playingDeckId: DeckId,
+        freedDeckId: DeckId,
+        playingTrackId: Long?,
+        playingBpm: Float?,
+        autoplay: Boolean,
+        onEvent: (MixCycleEvent) -> Unit,
+        forceTrackId: Long?,
+        playingEffectiveBpm: Float?,
     ): MixCycleOutcome {
         val freedDeck = decks[freedDeckId] ?: return MixCycleOutcome.Refused
         // Story 5.10 review (decision 2026-10-10): the freed deck is re-armable while STOPPED OR
@@ -172,6 +196,7 @@ class MixCycleEngine(
         // the specified track with MatchType.OVERRIDE. The normal commit mechanics (clear → load →
         // use → plan → no-repeat) are unchanged.
         if (forceTrackId != null) {
+            inFlightCandidateTrackId = forceTrackId
             val decisionFrame = audioEnginePort.currentFrame()
             val forcedTrack = libraryRepository.getById(forceTrackId)
                 ?: return MixCycleOutcome.Refused
@@ -251,6 +276,7 @@ class MixCycleEngine(
 
         val failedTrackIds = mutableSetOf<Long>()
         for (candidate in ranked.ordered) {
+            inFlightCandidateTrackId = candidate.track.id
             val source = audioSourceFor(candidate.track.uri)
             var bpm = candidate.bpm
             var landedKey: String? = null
@@ -428,6 +454,21 @@ class MixCycleEngine(
      * the bound had elapsed (code review 2026-08-21 — pure frame-clock discipline, no wall-clock
      * scheduling: the stall counter is a liveness guard, not a timing source).
      */
+    /** Controller enriches the same picker plan after schedule-time conversion (AD-6/28). */
+    fun recordScheduledPlan(plan: MixPlan) { mixPlanRepository.updateScheduledPlan(plan) }
+
+    /** Story 7.3: nearest-to-play order for library warm-up — the picker's side-effect-free ranking
+     * (records no MixPlan), so warm-up never forks a second ranking implementation. */
+    fun rankForWarmUp(
+        sessionId: String,
+        activeFilter: LibraryFilter,
+        playingTrackId: Long,
+        playingBpm: Float?,
+        playingEffectiveBpm: Float?,
+    ): List<Long> = picker.rankCandidates(
+        sessionId, audioEnginePort.currentFrame(), activeFilter, playingTrackId, playingBpm, playingEffectiveBpm,
+    ).ordered.map { it.track.id }
+
     private suspend fun awaitAnalysis(trackId: Long, source: AudioSource): AnalysisResult? {
         // Fast path first: sidecar hit or plausible tag hit — resolve() never decodes.
         val fast = withContext(Dispatchers.IO) {
@@ -450,8 +491,10 @@ class MixCycleEngine(
             // shared module-level ANALYSIS_DISPATCHER lane (dedicated Thread.MIN_PRIORITY), never
             // Dispatchers.IO — engine-kicked detection must not compete at parity with the
             // real-time writer like the onTrackTap path did before sprint-change 2026-09-08.
-            withContext(ANALYSIS_DISPATCHER) {
-                runCatching { trackAnalysisResolver.detectAndPersist(trackId, source) }
+            trackRequiredAnalysis {
+                withContext(ANALYSIS_DISPATCHER) {
+                    runCatching { trackAnalysisResolver.detectAndPersist(trackId, source) }
+                }
             }
         }
         try {
