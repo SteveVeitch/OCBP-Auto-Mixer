@@ -1,111 +1,208 @@
 # OCBP Auto Mixer
 
-A hands-free auto-DJ app for Android and Windows 11. Grant it a folder of MP3s/WAVs and it beat-matches, key-matches (Camelot), and crossfades between tracks indefinitely — while leaving you full DJ control whenever you want to take over.
+A local-file, hands-free auto-DJ app for **Android (Fold7)** and **Windows 11**. It combines BPM/Camelot-key track selection, two-deck mixing, tempo control and automated transitions with manual DJ controls.
 
 One Kotlin Multiplatform + Compose Multiplatform codebase runs on both targets with a single shared decision core and shared UI.
 
-## Features
+> **Position as of 30 October 2026:** active development and testing, not a claim of production-ready or glitch-free playback. The advanced-mixology branch has been merged into the GitHub default branch, **`master`**. Structure-aware analysis and scheduling are implemented; some earlier control/UI stories and their review findings remain open.
 
-- **Library** — grant a folder (Android SAF tree picker / Windows folder dialog), ingest, browse, and filter by Genre / Artist / Album / Year, plus an "include all" mode. Reads and writes real MP3 tags (jaudiotagger).
-- **Decks & control surface** — two decks with per-deck 3-band EQ, master volume, crossfader, CDJ-style tempo slider with ±0.1 speed-bump buttons, phase-only jog, and a sync/BPM indicator. Every control is bidirectional true-state: whoever moves it — you or the automation — the surface agrees.
-- **Auto-mix engine** — on-load BPM/key detection (written back to the MP3 tag so repeat loads are instant), beat-grid and bar-phase scheduling, harmonic next-track picking (±8–10% BPM + Camelot wheel, no-repeat pool), bar-aligned transitions with smooth per-deck gain envelopes, a live-adjustable mix window (16/32/64 bars), skip/force-track overrides, and a continuous two-deck loop with no dead air.
-- **Sessions** — the whole session (MixerState + decision timeline) serializes and restores across kill/restart, resuming at the same musical point (epoch re-anchor).
-- **Android Auto** — registers as a media app with its own icon and projects the same state (now-playing, progress, play/pause/skip/stop) through the same command pipeline — no second engine.
-- **Folded/unfolded** — two-deck view unfolded; single-deck, finger-sized landscape controls when the Fold7 is folded (Windows offers both view states for parity).
+## Current status
+
+| Area | Current position |
+| --- | --- |
+| Original MVP — library, decks, auto-DJ, sessions and Android Auto | Delivered through the original Epic 4 cross-target parity gate. Later follow-up work remains in progress. |
+| Post-MVP controls and presentation | Waveforms, beat/mix markers, AUTO MIX/manual control modes, audible jog and Android stretch-pacing fixes are implemented. Several seek, scan, transport, theme and desktop-stretch stories remain in `review`. |
+| Structure analysis — Stories 6.1–6.5 | `done`: raw-signal capture, measured beat grids, outro anatomy, phrase maps and robust interval-fit precision, including the 6.5 review fixes. |
+| Structure-aware auto-mix — Stories 7.1–7.3 | `done`: phrase/mix-out scheduling, graceful degradation, guarded measured-grid promotion and background library warm-up. |
+
+Story 6.5 closed after **two owner decisions and ten verified review patches**. Implemented does not mean every review issue in the application is closed: Stories **2.28, 2.29, 2.30, 3.11, 3.12, 5.1, 5.2, 5.9 and 5.14** remain in `review` in the [sprint tracker](_bmad-output/implementation-artifacts/sprint-status.yaml). Epic-level closure/retrospective status is also tracked there.
+
+## Available features
+
+- **Local library** — Android SAF folder grant or Windows folder dialog; indexed browsing and Genre/Artist/Album/Year filters, plus include-all. MP3 + WAV is the declared cross-target format baseline.
+- **Decks and manual controls** — two decks, 3-band EQ and gain per deck, master-volume knob, crossfader, tempo sliders, speed bumps, phase-only audible jog and sync/BPM indicators. Shared state reflects both user and automation changes.
+- **AUTO MIX and transport** — automatic track selection/alternation, per-deck gain envelopes, multiple transition patterns, 16/32/64-bar windows and skip/force-track overrides. With AUTO MIX disabled, per-deck START/STOP and press-and-hold CUE provide manual operation. The AUTO MIX toggle is in the unfolded toolbar.
+- **Waveform display** — waveform overview, beat-grid ticks and mix-window markers. Engine phrase maps are available; this is not yet a full labelled arrangement-map UI.
+- **Structure-aware timing** — confident phrase maps and outro Mix-Out Points inform transition starts/exits; absent or weak structure data falls back to the existing MVP timing rather than blocking the picker or shrinking its pool.
+- **Sessions and Android Auto** — serialized session/decision-timeline restore with frame-epoch re-anchoring; background media service and car transport project the same mixer state and command pipeline.
+- **Layouts and appearance** — shared unfolded/two-deck and folded/single-deck landscape states; Windows can select either. Dark, Light, system-following Auto and Carbon Black themes are implemented, with outstanding review/accessibility items noted below.
+
+## Analysis, upgrades and Scan Library
+
+### Two kinds of analysis
+
+1. **MVP playback/picker analysis:** BPM/key resolution and existing analysis-completeness data. Detection runs when required data is missing/outdated; BPM/key results are cached and written back to MP3 tags where supported. An unavailable key retains the picker's BPM-only fallback; new structure documents do not extend the required-analysis gate.
+2. **Optional structure enhancement:** a separate, paced whole-track capture supplies raw beat/anchor and energy/novelty signals. Shared core logic derives the measured grid, phrase map and outro anatomy. These documents are stored **only in the local analysis sidecar**, with confidence/provenance and derivation fingerprints—not in MP3 tags.
+
+The latest grid fit removes the 10 ms onset-gap median artefact, checks precision and BPM agreement before adoption, and evaluates confidence on the rounded grid actually stored. Insufficient quantised evidence completes as `LOW_CONFIDENCE`; it does not add an analysis wait. A weak result retains the committed grid, so not every track is guaranteed to become `MEASURED`.
+
+### Updating an existing library
+
+**No manual folder re-ingest or Scan Library press is needed just because the app was updated.** Old grid documents are recognized as stale and eligible tracks are refreshed automatically by background warm-up.
+
+That does **not** mean there is no processing left to do:
+
+- Warm-up works on inactive tracks; loaded, committed/armed and in-flight tracks are protected from grid changes underneath playback.
+- Required analysis takes priority. The queue is paced and deduplicated with other structure jobs; completed measured/weak outcomes are not retried endlessly.
+- Windows and Android have **separate local caches**. Completing an upgrade on one does not complete the other, even with the same music collection.
+- Whole-track capture can take minutes per file and hours for hundreds of tracks. A recorded Fold7 example took about **118 seconds for a 180-second synthetic track** at production pacing. Actual MP3 times vary.
+- The millisecond interval-fit benchmark below measures only the calculation **after capture**, not the complete per-track upgrade.
+
+### What the Scan Library button means
+
+**Scan Library is an action, not an “analysis required” indicator.** It walks all indexed tracks and can:
+
+- detect missing/outdated required analysis;
+- verify a decoded length that has not been measured;
+- promote an eligible inactive grid and refresh its structure documents.
+
+`Scanning 2 / 264` means **two entries have been processed out of 264**, whether or not each needed work. On the first post-upgrade pass, waiting for paced structure captures can make this progress slow. The scan does not force BPM/key detection for every valid cached track.
+
+Keep playback paused while a manual scan runs. There is currently no user-facing cancel-scan control. The completion message counts BPM/key analysis and length verification, **not structure promotions**, so it can say “already analyzed” after significant structure work; that feedback is a known limitation.
+
+Scan Library checks the **indexed library**. It is not a folder/file-watch service or a replacement for the folder-ingest flow when adding music.
 
 ## Stack
 
-- Kotlin 2.4.10, Compose Multiplatform 1.11.1
-- SQLDelight 2.3.2 — one shared schema (tracks, tags, analysis, session, no-repeat pool) compiled for Android + Desktop
-- Oboe 1.10.0 — low-latency audio on Android (OpenSL ES fallback on 23–26)
-- JavaSound + JLayer — desktop decoding (mp3 + wav, platform parity)
-- SoundTouch 2.4.1 — per-deck time-stretch/pitch and BPM estimation
-- MediaCodec/MediaExtractor — Android decoding, resolving `content://` URIs natively
-- kotlinx.serialization — all persistence, pinned to the Kotlin 2.4.10 lockstep
-- Android minSdk 23, media foreground service (`mediaPlayback`)
+- Kotlin **2.4.10**, Compose Multiplatform **1.11.1**, JVM/toolchain **17**.
+- SQLDelight **2.3.2**, kotlinx.serialization **1.11.0**, kotlinx.coroutines **1.9.0**.
+- Android SDK/target **36**, minSdk **23**; NDK **27.2.12479018**, CMake **3.22.1**.
+- Oboe **1.10.0** and MediaCodec/MediaExtractor on Android; JavaSound + JLayer on desktop.
+- SoundTouch **2.4.1** for per-deck live time-stretch/pitch. BPM/key detection and structure-signal capture use the shared Kotlin kernels in `platformAudio`.
+- jaudiotagger **3.0.1** for MP3 tags; AndroidX media-session/service adapters for Android Auto and background playback.
+
+Pinned dependencies are in [the version catalog](gradle/libs.versions.toml) and module/native build files. Android packaging currently emits non-blocking D8 Kotlin-metadata warnings; the latest debug build and selected ART tests passed with the existing pins.
 
 ## Architecture
 
-Three modules with a hard dependency rule — no module reaches across its level:
+Three modules keep shared decisions separate from platform audio and UI:
 
 | Module | Responsibility |
 | --- | --- |
-| `sharedCore` | Pure decision core: MixerState + command pipeline/reducer, auto-DJ picker/scheduler, analysis resolver, sidecar + session persistence. Zero platform dependencies. |
-| `platformAudio` | Thin platform sinks: decoders (MediaCodec / JavaSound+JLayer), analysis kernels + detection port, per-target audio engines (Oboe native / fixed-buffer desktop). |
-| `composeApp` | Shared Compose UI that reads state and emits commands; thin Android / Windows roots. |
+| `sharedCore` | Pure common decision/grid/scheduling logic and ports, plus shared analysis orchestration, sidecar and session persistence. |
+| `platformAudio` | Decoders, raw detection kernels/port and Android/native or desktop audio sinks. |
+| `composeApp` | Shared Compose UI that reads state/emits commands, with thin Android and Windows roots. |
 
-The design invariants that keep both targets identical:
+Key invariants:
 
-- **One authoritative MixerState.** All user input and automation flow as commands through one pipeline; a single reducer applies them; the UI is a pure projection.
-- **Lock-free audio discipline.** A single real-time callback pulls committed snapshots and pre-decoded ring buffers — it never blocks, allocates, calls platform APIs, or originates a target. A master frame clock drives all scheduling; the control thread is event-driven, never polling.
-- **Analysis is shared and lazy.** BPM/key detection runs in shared `BpmDetector`/`KeyDetector` kernels over an identical 48 kHz stereo float contract on both targets (spectral-flux onset, octave disambiguation, 60 s window); results write back to the MP3 tag with derived data in a versioned sidecar cache.
+- **One authoritative MixerState:** user input and automation use the same commands/reducer; controls project state rather than keeping a second mixer model.
+- **Audio-frame timing:** musical targets, gain ramps and jog bends use the master frame clock and committed source/audible coordinate conversions, not wall-clock musical scheduling.
+- **Realtime separation:** decoding/capture/persistence stay outside the render callback; the audio side consumes predecoded buffers and committed targets.
+- **Additive structure data:** confidence-gated sidecar documents and fingerprints separate missing/stale/weak structure from required MVP analysis. Promotion is guarded against both activation and concurrent row changes.
 
 ## Repository layout
 
-```
-composeApp/      shared UI + desktop/Android roots
-sharedCore/      pure decision core (shared)
-platformAudio/   decoders, analysis, per-target audio engines
-_bmad-output/    BMad spec-driven artifacts (PRDs, epics, stories, tests, run logs)
-build-all.bat    one-shot build for both targets
-```
-
-## Building
-
-Requirements: **JDK 17** and the **Android SDK** (Android target only).
-
-`build-all.bat` builds both targets (Windows desktop app + Android debug APK):
-
-```bat
-build-all.bat
+```text
+composeApp/                  shared UI and Android/desktop roots
+sharedCore/                  state, decisions, analysis orchestration and persistence
+platformAudio/               decode, detection kernels and audio engines
+tools/auto-mix-diagnostics/  cross-target timing/capture diagnostics
+_bmad-output/                planning, stories, verification and run logs
+run-windows-client.bat       build/run the Windows client from source
+build-all.bat                desktop distribution + Android debug APK
 ```
 
-Equivalent Gradle invocation (PowerShell):
+## Build and run
+
+Use the **Gradle-provisioned JDK 17**, not JDK 21 or a newer JVM from PATH. Ensure the provisioned toolchain exists and set it explicitly in PowerShell before ad hoc Gradle commands:
 
 ```powershell
-$env:JAVA_HOME = "C:\path\to\jdk-17"
+$env:JAVA_HOME = "$env:USERPROFILE\.gradle\jdks\eclipse_adoptium-17-amd64-windows.2"
+```
+
+The Android SDK must be configured for APK builds; the native versions above are pinned by the project. A desktop SoundTouch JNI DLL is included in resources. Rebuilding that DLL requires the CMake/MSVC setup described by `buildDesktopSoundTouch` in [platformAudio's build](platformAudio/build.gradle.kts).
+
+### Windows client from source
+
+```powershell
+.\run-windows-client.bat
+```
+
+The launcher builds/runs `:composeApp:run`; closing the app ends the launcher. Set `JAVA_HOME` as above rather than relying on a newer installed Java.
+
+### Android test APK
+
+```powershell
+.\gradlew.bat :composeApp:assembleDebug
+```
+
+Output: `composeApp\build\outputs\apk\debug\composeApp-debug.apk`.
+
+The latest verified APK is a **debug development build**, version `0.1.0` / versionCode `1`, package `com.ocbpautomixer.app`; signature and Fold7-compatible ARM64 audio libraries were checked. Generated APKs are git-ignored build outputs, not GitHub source files or automatically uploaded Release assets.
+
+With Android platform-tools/USB debugging configured:
+
+```powershell
+adb devices
+adb -s "<device-serial>" install -r composeApp\build\outputs\apk\debug\composeApp-debug.apk
+```
+
+Use an update install to retain app data; uninstalling or clearing app data removes that device's local index/cache and requires normal setup again.
+
+### Both targets / packaged desktop app
+
+```powershell
+.\build-all.bat
+# Equivalent:
 .\gradlew.bat :composeApp:createDistributable :composeApp:assembleDebug
 ```
 
-Artifacts:
-
-- **Windows app:** `composeApp\build\compose\binaries\main\app\composeApp\app`
-- **Android APK:** `composeApp\build\outputs\apk\debug\composeApp-debug.apk`
-
-Install the APK on a device (USB debugging or wireless debugging):
-
-```
-adb install -r composeApp\build\outputs\apk\debug\composeApp-debug.apk
-```
+The desktop distribution is under `composeApp\build\compose\binaries\main\app\composeApp\`. Close a running packaged copy before rebuilding its distribution to avoid locked files.
 
 ## Testing
 
-Desktop is the primary automated test surface — all shared behavior is covered there and runs in CI-like fashion locally:
+Desktop JVM suites are the primary automated regression surface. Use the same JDK 17 setup:
 
 ```powershell
-.\gradlew.bat :sharedCore:jvmTest          # core: deck, reducer, engine, picker, analysis
-.\gradlew.bat :platformAudio:desktopTest   # desktop render graph, decode, detection
-.\gradlew.bat :composeApp:desktopTest      # shared UI
+$env:JAVA_HOME = "$env:USERPROFILE\.gradle\jdks\eclipse_adoptium-17-amd64-windows.2"
+.\gradlew.bat :sharedCore:jvmTest :platformAudio:desktopTest :composeApp:desktopTest
 ```
 
-Android instrumented tests on a connected device/emulator:
+Android instrumented suites on a connected device/emulator:
 
 ```powershell
+$env:JAVA_HOME = "$env:USERPROFILE\.gradle\jdks\eclipse_adoptium-17-amd64-windows.2"
+$env:ANDROID_SERIAL = "<device-serial>"
 .\gradlew.bat :platformAudio:connectedDebugAndroidTest
 .\gradlew.bat :composeApp:connectedDebugAndroidTest
 ```
 
-## Status
+Real-library probes are opt-in and need local, git-ignored MP3 fixtures:
 
-All four epics are complete and code-reviewed; both targets pass the cross-target parity gate:
+```powershell
+$env:JAVA_HOME = "$env:USERPROFILE\.gradle\jdks\eclipse_adoptium-17-amd64-windows.2"
+$env:OCBP_GRID_PROBE = "1"
+.\gradlew.bat :platformAudio:desktopTest --tests '*RealLibraryBeatGridProbeTest'
+$env:OCBP_GRID_PROBE = $null
+```
 
-- **Epic 1 — Music Library & Filtering** — folder grant, ingest, browse, tag filtering, folder config ✅
-- **Epic 2 — Decks & DJ Control Surface** — frame clock, analysis lane, decks, EQ/master/crossfader/tempo/jog, layout parity ✅
-- **Epic 3 — Hands-Free Auto-Mix Engine** — picker, beat-grid scheduling, commit gating, transitions, continuous loop, overrides, serialization contract ✅
-- **Epic 4 — Sessions, Android Auto & Parity** — session restore, foreground service, Android Auto projection, cross-target parity gate ✅
+### Latest recorded verification — 30 October 2026
 
-Deferred to post-MVP: YT Music third-deck companion (accessibility bridge + handoff), musical phrase/structure detection and phrase markers, device-adaptive latency tuning, bundled-ffmpeg format coverage, library re-scan/file-watch, FLAC on desktop, CI pipeline / code signing / crash reporting.
+| Gate | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| sharedCore JVM | 720 | 0 | 0 |
+| platformAudio desktop | 149 | 0 | 3 opt-in |
+| Compose desktop | 97 | 0 | 0 |
+| Selected Fold7 structure promotion/degradation suites | 19 | 0 | 1 unrelated cost case |
+
+**966 desktop passes**, plus all three Android Kotlin compiles. The Fold7 run included committed grid-fit cost assertions. Four six-minute synthetic-period warmed fit medians were **4.27–8.24 ms on Fold7** and **2.24–4.32 ms on desktop**; first-use costs and whole-track capture are separate and are not represented by these figures.
+
+A separate focused/real-file run passed **115 cases** (overlapping the suites above); the independent-fixture-cohort control passed with only its absent numbered cohort skipped. The three preserved numbered fixtures promoted to measured grids with phrase maps. This is recorded evidence, **not** a new full car/UI/listening parity gate or a guarantee of underrun-free live playback.
+
+See the [Story 6.5 review and final evidence](_bmad-output/test-artifacts/story-6-5-review-2026-10-30.md) and [APK build record](_bmad-output/routines/logs/fold7-apk-build-2026-10-30.md) for reproduction commands and limits.
+
+## Known limitations and remaining work
+
+- **Measured-grid rate versus BPM lock:** tempo locking still uses reported BPM, which can differ from an adopted measured period. Long blends can drift even with a good grid; this pre-existing integration follow-up was not fixed by Story 6.5.
+- **Not all grids can be promoted:** noisy/insufficient evidence, half/double-pulse locks and BPM disagreement can leave a completed weak result. Weak promotion keeps the existing committed grid, including a bad legacy grid; it does not promise to repair every track.
+- **Open review findings:** transport/HELD handling, synchronous/failed seeks, scan concurrency/cancellation/feedback, desktop stretch-producer races and some visual/accessibility behaviour remain recorded. Their presence on `master` does not mean those findings were fixed.
+- **Live audio still needs validation:** the recent approximately 12-minute Windows run exited normally but logged 20 underruns. Automated passes do not erase that observation or establish its cause.
+- **Still deferred:** YT Music companion/handoff, adaptive device latency, bundled-ffmpeg/full-format coverage, desktop FLAC, full folder re-scan/file watching, CI, production release signing and crash reporting. Phrase/outro **engine analysis is implemented**, not part of this deferred list.
+
+The [deferred-work ledger](_bmad-output/implementation-artifacts/deferred-work.md) and per-story review records contain the detailed findings and accepted scope boundaries.
 
 ## Development workflow
 
-This project is developed under BMad spec-driven development: PRDs, architecture, epics, per-story specs, test designs, and session run logs all live under `_bmad-output/` and are the source of truth for how each feature was planned, built, and verified.
+Development follows BMad spec-driven workflows: PRD → epics/stories → spec/story context → implementation → independent code review. Planning, stories, verification and run logs live under `_bmad-output/`; the [epic breakdown](_bmad-output/planning-artifacts/epics.md), [sprint tracker](_bmad-output/implementation-artifacts/sprint-status.yaml) and [agent instructions](AGENTS.md) are the detailed sources of truth.
+
+The feature branch is retained for history. `master` contains its merged application code; open findings remain explicitly tracked rather than silently presented as completed fixes.
