@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import com.ocbpautomixer.audio.detect.KotlinDetectionPort
+import com.ocbpautomixer.audio.diagnostics.BeatGridIntervalFitParityCases
 import com.ocbpautomixer.audio.diagnostics.StructurePromotionPolicyCases
 import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.Analyzer
@@ -24,6 +25,24 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class StructurePromotionParityInstrumentedTest {
+    @Test fun shortAndLongQuantisedFitsDegradeHonestly() {
+        BeatGridIntervalFitParityCases.shortAndLongQuantisedFitsDegradeHonestly()
+    }
+    /** Review P5: same warmed six-minute budget as the desktop probe; first-call cost is logged. */
+    @Test fun sixMinuteGridFitCost() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("ocbpGridFitCost") == "1")
+        for (cost in BeatGridIntervalFitParityCases.sixMinuteFitCosts()) {
+            android.util.Log.i("OcbpGridFitCost", "period=${cost.period} beats=${cost.beats} " +
+                "firstMs=${cost.firstNanos / 1e6} medianMs=${cost.medianNanos / 1e6} p95Ms=${cost.p95Nanos / 1e6}")
+            check(cost.medianNanos < 10_000_000L) { "AC-2: warmed fit median is ${cost.medianNanos / 1e6} ms" }
+        }
+    }
+    @Test fun quantisedFitPreservesSteadyPhaseAndFingerprint() {
+        BeatGridIntervalFitParityCases.quantisedFitPreservesSteadyPhaseAndFingerprint()
+    }
+    @Test fun staleRowsRepairPromoteAndConvergeWithoutRequiredAnalysis() = withDatabase {
+        BeatGridIntervalFitParityCases.staleRowsRepairPromoteAndConvergeWithoutRequiredAnalysis(it)
+    }
     @Test fun warmUpPromotesInRankOrderAndNeverTheLoadedTrack() = withDatabase {
         StructurePromotionPolicyCases.warmUpPromotesInRankOrderAndNeverTheLoadedTrack(it)
     }

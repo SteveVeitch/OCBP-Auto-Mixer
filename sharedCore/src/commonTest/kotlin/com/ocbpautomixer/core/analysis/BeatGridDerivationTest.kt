@@ -1,5 +1,6 @@
 package com.ocbpautomixer.core.analysis
 
+import kotlin.math.abs
 import kotlin.math.round
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -20,6 +21,28 @@ class BeatGridDerivationTest {
     private fun steady(bpm: Double, count: Int, startFrame: Long = 0L): StructureSignals {
         val interval = round(60.0 / bpm * sampleRate).toLong()
         val beats = (0 until count).map { startFrame + it * interval }
+        return StructureSignals(
+            sampleRate = sampleRate,
+            envelopeRateHz = 100,
+            energyEnvelope = List(count) { 1f },
+            beatPositions = beats,
+            downbeatCandidates = emptyList(),
+        )
+    }
+
+    /**
+     * Story 6.5 — a steady train whose true period is NOT a multiple of the 10 ms analysis cell,
+     * quantised exactly the way `StructureDetector` emits onsets (`index * frameSize`, i.e.
+     * `floor(frame / cell) * cell`). This is the artefact the real library shows: the per-interval
+     * median collapses to 16 320 (a cell multiple) while the true period is ~16 540.
+     */
+    private fun quantisedSteady(
+        trueIntervalFrames: Long,
+        count: Int,
+        startFrame: Long = 0L,
+        cellFrames: Long = 480L,
+    ): StructureSignals {
+        val beats = (0 until count).map { (startFrame + it.toLong() * trueIntervalFrames) / cellFrames * cellFrames }
         return StructureSignals(
             sampleRate = sampleRate,
             envelopeRateHz = 100,
@@ -93,7 +116,13 @@ class BeatGridDerivationTest {
 
         // An exact and a within-tolerance reference keep the grid MEASURED.
         assertEquals(BeatGridDoc.GridSource.MEASURED, BeatGridDerivation.derive(measured, expectedBpm = 128f).source)
-        assertEquals(BeatGridDoc.GridSource.MEASURED, BeatGridDerivation.derive(measured, expectedBpm = 131f).source)
+        // Story 6.5: the adoption guard tightened the acceptance band from 5 % to 2 %, so a
+        // reference 2.34 % away (131 vs 128) is now recorded as a measured-but-unadopted grid
+        // instead of being committed. The octave gate above is unchanged.
+        assertEquals(BeatGridDoc.GridSource.MEASURED, BeatGridDerivation.derive(measured, expectedBpm = 129f).source)
+        val nearMiss = BeatGridDerivation.derive(measured, expectedBpm = 131f)
+        assertEquals(BeatGridDoc.GridSource.LOW_CONFIDENCE, nearMiss.source)
+        assertEquals(22_500L, nearMiss.intervalFrames, "the fitted interval is still recorded")
 
         // No reference BPM => the gate is inert (legacy callers unchanged).
         assertEquals(BeatGridDoc.GridSource.MEASURED, BeatGridDerivation.derive(measured).source)
@@ -151,6 +180,13 @@ class BeatGridDerivationTest {
         )
         assertEquals(BeatGridDoc.GridSource.LOW_CONFIDENCE, duplicates.source)
         assertEquals(0L, duplicates.intervalFrames)
+
+        // Review P5 removed a per-onset clamp using the non-negative phase invariant. Extreme
+        // Long frame positions must still remain finite/in-bounds, not overflow a histogram bin.
+        val extreme = BeatGridDerivation.derive(steady(128.0, 8).copy(
+            beatPositions = listOf(0L, 22_500L, 45_000L, Long.MAX_VALUE - 22_500L, Long.MAX_VALUE),
+        ))
+        assertTrue(extreme.confidence.isFinite() && extreme.confidence in 0f..1f)
     }
 
     @Test
@@ -161,5 +197,194 @@ class BeatGridDerivationTest {
 
         assertNull(BeatGridDoc.decode(null))
         assertNull(BeatGridDoc.decode(listOf<Byte>(1, 2, 3, 4, 5)), "hostile bytes must fail closed")
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Story 6.5 — robust sub-frame interval fit
+    // ---------------------------------------------------------------------------------------
+
+    @Test
+    fun `Story 6_5 AC-1 - a cell-quantised steady train fits the true interval, not the 10 ms cell`() {
+        // 16 540 frames ≈ 174.12 BPM — the MONSTA probe figure. Per-interval diffs are 16 320 or
+        // 16 800 (a 10 ms cell apart), so the old median locks to 16 320 (176.47 BPM).
+        val doc = BeatGridDerivation.derive(quantisedSteady(trueIntervalFrames = 16_540L, count = 300))
+
+        assertEquals(BeatGridDoc.GridSource.MEASURED, doc.source, "the fitted grid must be adopted: $doc")
+        assertTrue(
+            abs(doc.intervalFrames - 16_540L) <= 4L,
+            "fitted interval ${doc.intervalFrames} must be within 4 frames of the true 16 540",
+        )
+        assertTrue(doc.confidence >= BeatGridDerivation.MIN_CONFIDENCE, "confidence ${doc.confidence}")
+        assertNotEquals(16_320L, doc.intervalFrames, "the quantisation artefact must not survive")
+        assertEquals(0L, doc.startFrame, "a train starting at frame 0 anchors at frame 0")
+    }
+
+    @Test
+    fun `Story 6_5 AC-1 - the PAY ATTENTION period 16 444 is fitted, not 16 320`() {
+        val doc = BeatGridDerivation.derive(quantisedSteady(trueIntervalFrames = 16_444L, count = 300))
+
+        assertEquals(BeatGridDoc.GridSource.MEASURED, doc.source, "the fitted grid must be adopted: $doc")
+        assertTrue(
+            abs(doc.intervalFrames - 16_444L) <= 4L,
+            "fitted interval ${doc.intervalFrames} must be within 4 frames of the true 16 444",
+        )
+    }
+
+    @Test
+    fun `Story 6_5 AC-2 - a long quantised train keeps a steady region spanning the whole track`() {
+        // Before the fix the 16 320 grid drifted a full beat every ~83 beats, so only ~47 beats
+        // were ever "steady" and confidence plateaued at 0.5. A 300-beat train must now be whole.
+        val doc = BeatGridDerivation.derive(quantisedSteady(trueIntervalFrames = 16_540L, count = 300))
+
+        assertEquals(BeatGridDoc.GridSource.MEASURED, doc.source)
+        assertTrue(doc.confidence >= 0.95f, "the whole train must be on grid: ${doc.confidence}")
+        assertEquals(0L, doc.startFrame, "the steady region starts at the first beat, not beat ~47")
+    }
+
+    @Test
+    fun `Story 6_5 AC-2 - off-beat onsets do not drag the fit off the beat`() {
+        // ~15 % of the onsets are half-beat ghosts (the observed real-library onset mix). The fit
+        // must reject them as outliers and keep the beat period.
+        val trueInterval = 16_540L
+        val base = quantisedSteady(trueIntervalFrames = trueInterval, count = 300)
+        val withGhosts = ArrayList<Long>(base.beatPositions.size)
+        base.beatPositions.forEachIndexed { index, beat ->
+            withGhosts.add(beat)
+            if (index % 7 == 3) withGhosts.add(beat + trueInterval / 2)
+        }
+        val signals = base.copy(beatPositions = withGhosts)
+
+        val doc = BeatGridDerivation.derive(signals)
+
+        assertEquals(BeatGridDoc.GridSource.MEASURED, doc.source, "the ghost onsets must be rejected: $doc")
+        assertTrue(
+            abs(doc.intervalFrames - trueInterval) <= 4L,
+            "fitted interval ${doc.intervalFrames} must stay on the beat, not the half-beat",
+        )
+    }
+
+    @Test
+    fun `Story 6_5 AC-3 - a locally regular pickup cannot re-anchor the fitted steady grid`() {
+        // A short, locally regular pickup is half a beat away from the long steady section.
+        // Checking only two neighbouring gaps would call frame zero "steady", then discard the
+        // fitted phase and mark almost the entire correctly fitted track as off-grid.
+        val start = 206_400L
+        val steady = quantisedSteady(trueIntervalFrames = 16_540L, count = 300, startFrame = start)
+        val signals = steady.copy(
+            beatPositions = listOf(0L, 16_320L, 32_640L) + steady.beatPositions,
+            downbeatCandidates = listOf(0L, start),
+        )
+
+        val doc = BeatGridDerivation.derive(signals)
+
+        assertEquals(start, doc.startFrame, "bar 1 must belong to the fitted steady grid, not the pickup")
+        assertEquals(BeatGridDoc.GridSource.MEASURED, doc.source)
+        assertTrue(abs(doc.intervalFrames - 16_540L) <= 4L)
+        assertTrue(doc.confidence >= 0.95f, "the long steady region must retain its fitted phase: $doc")
+    }
+
+    @Test
+    fun `Story 6_5 AC-5 - adoption requires agreement within 2 percent of the reference BPM`() {
+        val signals = quantisedSteady(trueIntervalFrames = 16_540L, count = 300)
+        val impliedBpm = 60.0 * sampleRate / 16_540.0 // ≈174.12
+
+        // Within 2 % of the reference (174.6 is 0.28 % away) → adopted as MEASURED.
+        val adopted = BeatGridDerivation.derive(signals, expectedBpm = impliedBpm.toFloat())
+        assertEquals(BeatGridDoc.GridSource.MEASURED, adopted.source)
+
+        // A reference 3.4 % away passes the 5 % octave gate but fails the 2 % adoption guard: the
+        // fitted values are still recorded, never zeroed, and the committed grid is left alone.
+        val rejected = BeatGridDerivation.derive(signals, expectedBpm = 180f)
+        assertEquals(BeatGridDoc.GridSource.LOW_CONFIDENCE, rejected.source)
+        assertTrue(abs(rejected.intervalFrames - 16_540L) <= 4L, "the fitted interval is still recorded: $rejected")
+        assertTrue(rejected.confidence >= BeatGridDerivation.MIN_CONFIDENCE, "confidence is still measured: $rejected")
+
+        // No reference BPM ⇒ the guard is inert (existing callers unchanged).
+        assertEquals(BeatGridDoc.GridSource.MEASURED, BeatGridDerivation.derive(signals).source)
+    }
+
+    @Test
+    fun `Story 6_5 AC-6 - a doc without the derivation fingerprint decodes as stale`() {
+        val legacyJson = """{"startFrame":563520,"intervalFrames":16320,"confidence":0.48125,"source":"LOW_CONFIDENCE"}"""
+        assertNull(
+            BeatGridDoc.decode(legacyJson.encodeToByteArray().toList()),
+            "a pre-6.5 doc must decode as absent so the warm-up re-derives it",
+        )
+
+        val current = BeatGridDoc(0L, 16_540L, 0.9f, BeatGridDoc.GridSource.MEASURED)
+        assertEquals(BeatGridDoc.FINGERPRINT, current.derivationFingerprint)
+        assertEquals(current, BeatGridDoc.decode(BeatGridDoc.encode(current)))
+        assertNull(
+            BeatGridDoc.decode(BeatGridDoc.encode(current.copy(derivationFingerprint = "beat-grid/superseded"))),
+            "a present but superseded derivation fingerprint is stale too",
+        )
+    }
+
+    @Test
+    fun `Story 6_5 review D2 - four quantised beats cannot claim four-frame precision`() {
+        val doc = BeatGridDerivation.derive(quantisedSteady(16_540L, 4), expectedBpm = 174.6f)
+        assertEquals(BeatGridDoc.GridSource.LOW_CONFIDENCE, doc.source)
+        assertTrue(doc.intervalFrames > 0L, "record the fit even when evidence is insufficient")
+        assertTrue(doc.confidence >= BeatGridDerivation.MIN_CONFIDENCE, "phase support is not the precision guard")
+    }
+
+    @Test
+    fun `Story 6_5 review D2 - quantisation precision also budgets the final rounding error`() {
+        val signals = quantisedSteady(16_540L, 200).copy(
+            beatPositions = List(200) { it.toLong() * 33_081L / 960L * 480L },
+        )
+        val doc = BeatGridDerivation.derive(signals, expectedBpm = (2_880_000.0 / 16_540.5).toFloat())
+        assertEquals(BeatGridDoc.GridSource.LOW_CONFIDENCE, doc.source)
+        assertTrue(doc.intervalFrames > 0L)
+    }
+
+    @Test
+    fun `Story 6_5 review P3 - fitting cannot escape the plausible tempo band`() {
+        val doc = BeatGridDerivation.derive(quantisedSteady(144_200L, 300), expectedBpm = 20f)
+        assertEquals(BeatGridDoc.GridSource.LOW_CONFIDENCE, doc.source, "19_972 BPM must not become measured")
+    }
+
+    @Test
+    fun `Story 6_5 review P4 - confidence describes the rounded stored grid even on a long track`() {
+        val signals = quantisedSteady(16_540L, 20_000).copy(
+            beatPositions = List(20_000) { it.toLong() * 33_081L / 960L * 480L },
+        )
+        val doc = BeatGridDerivation.derive(signals, expectedBpm = (2_880_000.0 / 16_540.5).toFloat())
+        val period = doc.intervalFrames.toDouble()
+        val considered = signals.beatPositions.filter { it >= doc.startFrame }
+        val support = considered.count {
+            val k = round((it - doc.startFrame) / period)
+            abs(it - (doc.startFrame + k * period)) <= period * BeatGridDerivation.INTERVAL_TOLERANCE_RATIO
+        }.toFloat() / considered.size
+        assertEquals(support, doc.confidence, "never persist confidence for an unpersisted fractional period")
+        assertEquals(BeatGridDoc.GridSource.LOW_CONFIDENCE, doc.source)
+    }
+
+    @Test
+    fun `Story 6_5 review P6 - quantised fixtures include a non-cell-aligned source start`() {
+        val signals = quantisedSteady(16_540L, 300, startFrame = 50_000L)
+        assertEquals(49_920L, signals.beatPositions.first(), "quantise the absolute source frame")
+        val doc = BeatGridDerivation.derive(signals, expectedBpm = 174.6f)
+        assertEquals(49_920L, doc.startFrame)
+        assertEquals(BeatGridDoc.GridSource.MEASURED, doc.source)
+        assertTrue(abs(doc.intervalFrames - 16_540L) <= 4L)
+    }
+
+    @Test
+    fun `Story 6_5 review P2 - measured commit provenance round-trips without granting stale quality`() {
+        val grid = BeatGrid(45_120L, 22_560L)
+        val legacy = """{"startFrame":45120,"intervalFrames":22560,"confidence":0.9,"source":"MEASURED"}"""
+            .encodeToByteArray().toList()
+        assertNull(BeatGridDoc.decode(legacy))
+        assertEquals(grid, BeatGridDoc.committedMeasuredGrid(legacy))
+        val repaired = BeatGridDoc(grid.startFrame, grid.intervalFrames, 0f, BeatGridDoc.GridSource.BPM_FALLBACK,
+            retainedMeasuredGrid = grid)
+        val decoded = BeatGridDoc.decode(BeatGridDoc.encode(repaired))
+        assertEquals(repaired, decoded)
+        assertEquals(BeatGridDoc.GridSource.BPM_FALLBACK, decoded?.source)
+        assertEquals(grid, BeatGridDoc.committedMeasuredGrid(BeatGridDoc.encode(repaired)))
+        val hostile = BeatGridDoc.encode(repaired.copy(retainedMeasuredGrid = BeatGrid(0L, 0L)))
+        assertNull(BeatGridDoc.decode(hostile))
+        assertNull(BeatGridDoc.committedMeasuredGrid(hostile))
     }
 }

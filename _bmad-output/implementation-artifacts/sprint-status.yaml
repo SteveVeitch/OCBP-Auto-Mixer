@@ -1,5 +1,5 @@
 # generated: 2026-08-13
-# last_updated: 2026-10-28
+# last_updated: 2026-10-30
 # project: OCBP Auto Mixer
 # project_key: NOKEY
 # tracking_system: file-system
@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-10-28
+last_updated: 2026-10-30
 #   5-5 D1 (decision): initial 0.90/1.10 widening still clipped the band's slow-BPM edge (lock is
 #   reference/candidate, strict band admits 1/0.9 ~= 1.1112) — RESOLVED to reciprocal bounds
 #   TEMPO_MIN = 1f/1.10f ~= 0.9091 / TEMPO_MAX = 1f/0.90f ~= 1.1112; regression tests rebuilt to pin both
@@ -544,6 +544,19 @@ development_status:
   # Review patches P1-P5 verified 2026-10-24: grid provenance/validation, yielding optional capture,
   # coherent dependent outro refresh and EMPTY invalidation; desktop suites + Android compiles green.
   6-4-phrase-analysis-labelled-arrangement-map: done
+  # Filed ready-for-dev 2026-10-30 (bmad-create-story, from the 2026-10-30 live-run root cause):
+  # Beat Grid interval precision — robust sub-frame tempo fit (comb-supported interval search +
+  # least-squares refinement over 10 ms-quantised onsets), a 2% adoption guard against the precise
+  # BPM grid, and a BeatGridDoc derivation fingerprint so the 264 stale rows re-derive through the
+  # Story 7.3 warm-up. No CURRENT_VERSION bump, no raw-signal/detector/tag change.
+  # Implemented 2026-10-30: robust period/phase fit, 2% adoption guard, grid derivation fingerprint.
+  # Desktop 711 + 149 (2 opt-in skipped) + 97; Android compiles green. Fold7 RFCY71NTX8Y:
+  # 17 passed + 1 opt-in skipped, including new shared quantisation/promotion cases. Status -> review.
+  # Review closed 2026-10-30: both owner decisions + all 8 patch findings applied (10 items).
+  # Full desktop 720 + 152 (3 opt-in skipped) + 97; Android compiles green. Fold7 RFCY71NTX8Y:
+  # 19 passed + 1 promotion-cost skip, committed grid-fit cost enabled (<10 ms warmed in 4 bands).
+  # One pre-existing tempo-lock integration follow-up deferred; 2 dismissed. No commit/push.
+  6-5-beat-grid-interval-fit-precision: done
   epic-6-retrospective: optional
 
   epic-7: in-progress

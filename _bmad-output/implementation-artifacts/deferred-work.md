@@ -1,5 +1,24 @@
 # Deferred Work
 
+## Deferred from: batch code review of 2-28..2-30, 3-11, 3-12, 5-1, 5-2, 5-9, 5-14 (2026-10-28)
+
+- **3-12** No Android test for HELD-deck `hasResumableSession`/`onPlay`/`onStop` in `MediaPlaybackService.kt:479` (pre-existing Android-only-service test gap).
+- **3-12** Mid-HELD session restore disengages auto-DJ instead of re-arming (`SessionEpochMapper.kt:76`) — owner-accepted, already tested.
+- **3-11** AC-8 suspected ~4× audio-clock-vs-wall-clock root cause never instrumented; needs a live on-device run.
+- **3-11** No dedicated test for two racing loop continuations (covered indirectly by the mid-fade requestMixCycle test).
+- **3-11** On-device verification (3× rapid skip; ≥3 unattended cycles) still outstanding.
+- **2-29** Last non-zero master volume not persisted; a session restored at 0 double-taps to 10.0 (`MasterVolumeKnob.kt:151`).
+- **2-30** Out-of-range sync tempo silently clamped; circle stays red with no explanation (`MixerReducer.kt:113`).
+- **2-30** Half/double-time BPM pairs (87 vs 174) show red although they mix (`DeckColumn.kt:402`).
+- **5-1** Desktop engine clears the ring from the control thread while the audio thread may read it (`DesktopAudioEngine.kt:648`).
+- **5-1** Android native seek path never device-verified (`OboeEngine.cpp`).
+- **5-1** No UI test mapping a progress-line tap/drag to a seek frame (`DeckColumn.kt:1151`).
+- **5-2** No scan cancel (35–40 s/track) — deliberately out of scope.
+- **5-2** `runCatching` around scan detection/verify swallows cancellation (`MixerController.kt:1898`).
+- **5-2** Story `baseline_commit: NO_VCS` although the repo is git (bookkeeping).
+- **5-9** Carbon Black selected chip `#F4F4F4` on `#EE5396` ≈3.0:1 < 4.5:1 (`UiTokens.kt:107`) — same class as the existing Dark-chip contrast item.
+- **5-14** Same producer-counter reset race exists in the pause-release reset (`DesktopAudioEngine.kt:631`); fix together with the 5-14 patch.
+
 ## Deferred from: code review of 7-3-measured-grid-promotion-library-warm-up (2026-10-28)
 
 - **Scan promotes inline**: `onScanLibrary` awaits a full capture per eligible track; scans get longer and warm-up's nearest-to-play order is suspended meanwhile.
@@ -512,3 +531,49 @@ Review of the Task 7.1 tempo-reset patch (`DeckTrackLoaded` writes `tempo = 1.0f
 - **`signals.sampleRate` is trusted raw.** `derive` computes `intervalFrames` in whatever rate the port reports and the resolver copies it into `BeatGrid` with no normalization, so a non-48 kHz capture would commit a grid in the wrong coordinate space (AD-28 fixes 48 kHz). Unreachable today — the shipped port always passes `OUTPUT_SAMPLE_RATE` (48000) and `EMPTY` has `sampleRate = 0` (guarded). Contract robustness only. (BeatGridDerivation.kt:58)
 - **Tag fast-path can overwrite a stored MEASURED doc/grid when `loadAnalysis` throws.** `cached = runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()` conflates "no row" with "read failed"; the tag arm then persists a non-null `BPM_FALLBACK` doc that merge-preserve does not guard (merge-preserve only keeps the stored value when the incoming one is null). Effectively unreachable — `loadAnalysis` reads SQLite and its codecs fail closed without throwing — but the "a tag hit can never clobber a stored measured doc" comment is not strictly true. (TrackAnalysisResolver.kt:136,319-326)
 - **`GridSource` enum forward-compat.** `BeatGridDoc.decode` uses `ignoreUnknownKeys`, which covers extra JSON fields but not an unknown enum literal: a future `GridSource` value makes the whole doc decode to `null`, so `isMeasuredGrid` returns false and a subsequent Settings range switch would silently replace a measured grid with a `BeatGrid.fromBpm` grid (the orphaned doc keeps saying MEASURED). Not reachable until a future enum value ships. (BeatGridDoc.kt:64)
+
+## Deferred from: 6-5-beat-grid-interval-fit-precision (2026-10-30)
+
+- **Resolved by this story:** the 6-2 deferred item "AD-26's derivation-fingerprint
+  (staleness-vs-absence) is not implemented; `FINGERPRINT` is the 6-1 capture fingerprint" — Story
+  6.5 adds `BeatGridDoc.derivationFingerprint` (`"beat-grid/robust-interval-fit-v2"`), presence-checks
+  it in `decode` and requires it in `hasValidInvariants`, so a derivation change now invalidates
+  stored docs without touching `AnalysisResult.CURRENT_VERSION` or `StructureSignals.FINGERPRINT`.
+- **Half/double pulse lock survives the fit.** The comb search sweeps only
+  `coarse × (1 ± 5 %)` (`INTERVAL_SEARCH_RATIO`), so when the coarse median of the quantised onset
+  gaps lands on a subdivision (≈2×) or a half-time pulse (≈½×) the true beat is outside the window and
+  `agreesWithExpectedBpm` rejects the implied tempo — the row stays `LOW_CONFIDENCE` and retains its
+  committed grid. Deliberate scope boundary (widening to sub-multiples would need the octave gate to
+  become a lattice search). The library's nonzero stored documents are dominated by 16 320/16 800;
+  its 28 zero-interval documents do not reveal whether the coarse gate rejected a subdivision, so
+  the number of tracks affected by this separate pulse-lock limitation has not been measured.
+  (BeatGridDerivation.kt, `fitGrid`/`INTERVAL_SEARCH_RATIO`)
+- **One investigated track still completes `LOW_CONFIDENCE`.** Obsolete VIP fits 16 349 frames
+  (fine-scan reference 16 352) but scores 0.40 under the preserved observed-onset/Downbeat anchor
+  policy. `MIN_CONFIDENCE = 0.6` was not tuned. Further onset/phase-confidence investigation is
+  separate; this is not established to be a detector-only problem. BOMBOCLAT DUB's initial 0.24
+  was instead an anchor bug fixed in this story: requiring the observed steady anchor to agree with
+  the fitted phase raises confidence to 0.78 (`MEASURED`). See
+  `_bmad-output/test-artifacts/story-6-5-verification-2026-10-30.md`.
+- **A weak re-derivation retains even a bad legacy committed grid.** Story 6.5 AC-7 and the existing
+  promotion contract keep the committed grid on `LOW_CONFIDENCE`, then mark the attempt completed.
+  If a pre-fix `MEASURED` row committed 16 320, a weak new fit does not revert that column to the BPM
+  grid and is not retried endlessly. The fresh-detection probe's BPM fallback must not be mistaken
+  for proof that every stale measured row will be repaired. Changing this retention policy needs a
+  separate decision; no such change was made here.
+- **Library-wide re-derivation is queued, not done.** Every stored doc predates the fingerprint, so all
+  264 analysed rows are promotion-eligible and converge through the Story 7.3 warm-up at ≈118 s per
+  180 s track on the Fold7 (hours of low-priority work). Expected and intended; recorded so a future
+  "why is the grid still 16 320 on this track?" report has an answer.
+
+## Deferred from: code review of 6-5-beat-grid-interval-fit-precision (2026-10-30)
+
+- **Measured-grid adoption does not drive the tempo lock (W1, HIGH, pre-existing).**
+  `MixerController.kt:2555-2559` still locks using reported BPM only. Two adopted measured periods
+  16,540 and 16,444 with the same 174.6-BPM label therefore receive tempo ratio 1.0 and diverge
+  approximately 1.49 beats over a 64-bar blend. This consumer inconsistency predates 6.5 (measured
+  grids were first adopted in 6.2); more reliable promotion makes it easier to encounter, but no
+  new audio regression was demonstrated by the derivation/parity gates. A separate story should
+  reconcile measured-grid rate with BPM lock/sync while preserving picker scoring, tags and the
+  one-source/frame-space invariants. It is not patched within this derivation-only story (AC-9).
+  Evidence: `_bmad-output/test-artifacts/story-6-5-review-2026-10-30.md`.

@@ -4,6 +4,7 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.ocbpautomixer.core.audio.DecodePort
 import com.ocbpautomixer.core.audio.TrackDecoder
 import com.ocbpautomixer.core.metadata.AnalysisRepository
+import com.ocbpautomixer.core.metadata.AnalysisRange
 import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.TagExtractor
 import com.ocbpautomixer.core.metadata.TagReadResult
@@ -176,14 +177,14 @@ class StructureDegradationResolverTest {
 
     private val offGridBase = AnalysisResult(
         AnalysisResult.CURRENT_VERSION, 120f, "8A", BeatGrid(0L, 24_000L),
-        rawBpm = 120f, decodedTotalFrames = 1_968_000L, waveformOverview = listOf(0.2f, 0.8f),
+        rawBpm = 120f, decodedTotalFrames = 7_296_000L, waveformOverview = listOf(0.2f, 0.8f),
         beatGridDoc = BeatGridDoc.encode(BeatGridDoc(0L, 24_000L, 0f, BeatGridDoc.GridSource.BPM_FALLBACK)),
     )
 
-    /** Off-Grid Intro: two seconds of non-beat audio, then a steady 120 BPM grid from frame 48 000. */
+    /** Review D2: enough quantised observations to establish +/-4-frame precision, still anchored after the intro. */
     private val offGridSignals = StructureSignals(48_000, 100,
-        List(4100) { if (it % 50 == 0) { if (it < 2400) 1f else 0.1f } else 0f },
-        (0 until 80).map { 48_000L + it * 24_000L }, listOf(48_000L))
+        List(15_200) { if (it % 50 == 0) { if (it < 7_200) 1f else 0.1f } else 0f },
+        (0 until 300).map { 48_000L + it * 24_000L }, listOf(48_000L))
 
     @Test
     fun `Story 7_3 - an inactive fallback track promotes grid phrase and outro from one capture`() = runBlocking {
@@ -277,6 +278,168 @@ class StructureDegradationResolverTest {
         }
     }
 
+    /**
+     * Story 6.5: the JSON a pre-fix build wrote — no `derivationFingerprint`, so [BeatGridDoc.decode]
+     * treats it as stale (absent), exactly like a corrupt column.
+     */
+    private fun legacyDoc(startFrame: Long, intervalFrames: Long, confidence: Float, source: String): List<Byte> =
+        """{"startFrame":$startFrame,"intervalFrames":$intervalFrames,"confidence":$confidence,"source":"$source"}"""
+            .encodeToByteArray().toList()
+
+    @Test
+    fun `Story 6_5 - a legacy measured doc is stale, so the row is promotion-eligible again`() = runBlocking {
+        val legacyMeasured = offGridBase.copy(
+            beatGridDoc = legacyDoc(0L, 24_000L, 0.9f, "MEASURED"),
+            structureFingerprint = StructureSignals.FINGERPRINT,
+        )
+        Fixture(legacyMeasured).use { fx ->
+            assertNull(BeatGridDoc.decode(legacyMeasured.beatGridDoc), "a pre-6.5 doc decodes as stale")
+            val instant = assertIs<TrackAnalysisResolver.Resolution.Instant>(fx.resolver.resolve(fx.id, source))
+            assertTrue(instant.gridRefreshNeeded, "a stale grid doc requests optional maintenance, not required analysis")
+            assertEquals(legacyMeasured.beatGrid, instant.result.beatGrid, "decoding a stale doc never moves the committed grid")
+            assertTrue(
+                fx.resolver.isPromotionEligible(legacyMeasured),
+                "a stale MEASURED row must be re-derived, not short-circuited as completed",
+            )
+            fx.captureSignals = offGridSignals
+            assertEquals(TrackAnalysisResolver.PromotionOutcome.Promoted, fx.resolver.promoteIfEligible(fx.id, source))
+            val saved = assertNotNull(fx.repository.loadAnalysis(fx.id))
+            assertEquals(BeatGrid(48_000L, 24_000L), saved.beatGrid)
+            assertEquals(BeatGridDoc.GridSource.MEASURED, BeatGridDoc.decode(saved.beatGridDoc)?.source)
+            assertNotNull(PhraseMapDoc.decode(saved.phraseMapDoc, saved.beatGrid), "phrase map promoted with the grid")
+            assertNotNull(OutroAnatomyDoc.decode(saved.outroAnatomyDoc), "outro promoted with the grid")
+            assertFalse(fx.resolver.isPromotionEligible(saved), "a completed re-derivation leaves the queue")
+            fx.assertNoRequiredWork()
+        }
+    }
+
+    @Test
+    fun `Story 6_5 - a stale measured marker repairs without a capture or a committed grid change`() = runBlocking {
+        val oldGrid = assertNotNull(offGridBase.beatGrid)
+        val stale = offGridBase.copy(
+            beatGridDoc = legacyDoc(oldGrid.startFrame, oldGrid.intervalFrames, 0.9f, "MEASURED"),
+            structureFingerprint = StructureSignals.FINGERPRINT,
+            phraseMapDoc = PhraseMapDoc.encode(PhraseMapDoc(emptyList(), 0f)),
+            outroAnatomyDoc = OutroAnatomyDoc.encode(OutroAnatomyDoc(
+                OutroAnatomyDoc.OutroClassification.UNEVEN, 0L, 0f,
+            )),
+        )
+        Fixture(stale).use { fx ->
+            assertTrue(fx.resolver.refreshStructureIfNeeded(fx.id, source))
+            val saved = assertNotNull(fx.repository.loadAnalysis(fx.id))
+            val marker = assertNotNull(BeatGridDoc.decode(saved.beatGridDoc))
+            assertEquals(BeatGridDoc.GridSource.BPM_FALLBACK, marker.source)
+            assertEquals(oldGrid, saved.beatGrid)
+            assertEquals(stale.copy(beatGridDoc = saved.beatGridDoc), saved, "only the stale provenance marker is repaired")
+            assertTrue(fx.resolver.isPromotionEligible(saved), "marker repair must not falsely complete re-derivation")
+            assertFalse(fx.resolver.refreshStructureIfNeeded(fx.id, source), "marker repair converges")
+            assertEquals(0, fx.decoderOpens.get(), "valid dependent docs make marker repair capture-free")
+            fx.assertNoRequiredWork()
+        }
+    }
+
+    @Test
+    fun `Story 6_5 - a guard-rejected fit keeps the committed grid and records the fitted marker`() = runBlocking {
+        Fixture(offGridBase).use { fx ->
+            // 23 400 frames ≈ 123.08 BPM against the row's 120 BPM: 2.56 % apart. That clears the
+            // 5 % octave gate but fails the 2 % adoption guard, so the fit is recorded and never
+            // committed — the row keeps its BPM-downsampled grid.
+            fx.captureSignals = StructureSignals(
+                48_000, 100, List(4100) { 0.1f },
+                (0 until 80).map { 48_000L + it * 23_400L }, listOf(48_000L),
+            )
+            assertEquals(TrackAnalysisResolver.PromotionOutcome.LowConfidence, fx.resolver.promoteIfEligible(fx.id, source))
+            val saved = assertNotNull(fx.repository.loadAnalysis(fx.id))
+            assertEquals(offGridBase.beatGrid, saved.beatGrid, "the committed grid is kept")
+            val marker = assertNotNull(BeatGridDoc.decode(saved.beatGridDoc))
+            assertEquals(BeatGridDoc.GridSource.LOW_CONFIDENCE, marker.source)
+            assertEquals(23_400L, marker.intervalFrames, "the fitted interval is recorded, never zeroed")
+            assertTrue(assertNotNull(PhraseMapDoc.decode(saved.phraseMapDoc)).boundaries.isEmpty(), "no map on an unadopted grid")
+            assertFalse(fx.resolver.isPromotionEligible(saved), "low confidence is a completed outcome")
+            assertEquals(TrackAnalysisResolver.PromotionOutcome.NotEligible, fx.resolver.promoteIfEligible(fx.id, source))
+            assertEquals(1, fx.decoderOpens.get(), "completed weak fits must not be captured again")
+            fx.assertNoRequiredWork()
+        }
+    }
+
+    @Test
+    fun `Story 6_5 review P2 - legacy measured range protection survives marker repair and persistence`() = runBlocking {
+        val oldGrid = BeatGrid(45_120L, 22_560L)
+        val legacy = base.copy(
+            beatGrid = oldGrid,
+            beatGridDoc = legacyDoc(oldGrid.startFrame, oldGrid.intervalFrames, 0.9f, "MEASURED"),
+            phraseMapDoc = PhraseMapDoc.encode(PhraseMapDoc(emptyList(), 0f)),
+            outroAnatomyDoc = OutroAnatomyDoc.encode(OutroAnatomyDoc(OutroAnatomyDoc.OutroClassification.UNEVEN, 0L, 0f)),
+        )
+        for (repairFirst in listOf(false, true)) {
+            Fixture(legacy).use { fx ->
+                if (repairFirst) {
+                    assertTrue(fx.resolver.refreshStructureIfNeeded(fx.id, source))
+                    assertEquals(0, fx.decoderOpens.get())
+                }
+                fx.range = AnalysisRange.RANGE_0_100
+                val resolved = assertIs<TrackAnalysisResolver.Resolution.Instant>(fx.resolver.resolve(fx.id, source))
+                assertEquals(64f, resolved.result.bpm)
+                assertEquals(oldGrid, resolved.result.beatGrid, "a stale measured grid never rescales before promotion")
+                assertEquals(oldGrid, fx.repository.loadAnalysis(fx.id)?.beatGrid)
+                assertTrue(fx.resolver.isPromotionEligible(resolved.result), "provenance is not permission to trust/complete a stale fit")
+                fx.range = AnalysisRange.RANGE_80_180
+                val restored = assertIs<TrackAnalysisResolver.Resolution.Instant>(fx.resolver.resolve(fx.id, source))
+                assertEquals(oldGrid, restored.result.beatGrid, "range toggles must not compound phase/interval changes")
+            }
+        }
+    }
+
+    @Test
+    fun `Story 6_5 review P1 - a rejected legacy measured fit clears trusted phrase and outro documents`() = runBlocking {
+        val grid = BeatGrid(0L, 16_320L)
+        val phrase = PhraseMapDoc(listOf(
+            PhraseMapDoc.PhraseBoundary(0L, 4, PhraseMapDoc.PhraseLabel.INTRO),
+            PhraseMapDoc.PhraseBoundary(16L * grid.intervalFrames, 4, PhraseMapDoc.PhraseLabel.OUTRO),
+        ), 0.8f, gridStartFrame = 0L, gridIntervalFrames = grid.intervalFrames)
+        val legacy = offGridBase.copy(
+            bpm = 180f, rawBpm = 180f, beatGrid = grid,
+            beatGridDoc = legacyDoc(0L, grid.intervalFrames, 0.9f, "MEASURED"),
+            phraseMapDoc = PhraseMapDoc.encode(phrase),
+            outroAnatomyDoc = OutroAnatomyDoc.encode(OutroAnatomyDoc(
+                OutroAnatomyDoc.OutroClassification.DJ_FRIENDLY, 1_500_000L, 0.9f,
+            )),
+            structureFingerprint = StructureSignals.FINGERPRINT,
+        )
+        for (repairFirst in listOf(false, true)) {
+            Fixture(legacy).use { fx ->
+                if (repairFirst) assertTrue(fx.resolver.refreshStructureIfNeeded(fx.id, source))
+                fx.captureSignals = StructureSignals(48_000, 100, List(12_000) { 0.1f },
+                    List(300) { it * 16_540L / 480L * 480L }, emptyList())
+                assertEquals(TrackAnalysisResolver.PromotionOutcome.LowConfidence, fx.resolver.promoteIfEligible(fx.id, source))
+                val saved = assertNotNull(fx.repository.loadAnalysis(fx.id))
+                assertEquals(grid, saved.beatGrid)
+                assertEquals(BeatGridDoc.GridSource.LOW_CONFIDENCE, BeatGridDoc.decode(saved.beatGridDoc)?.source)
+                assertTrue(assertNotNull(PhraseMapDoc.decode(saved.phraseMapDoc, grid)).boundaries.isEmpty())
+                assertTrue(assertNotNull(OutroAnatomyDoc.decode(saved.outroAnatomyDoc)).confidence < OutroDerivation.MIN_CONFIDENCE)
+                assertFalse(fx.resolver.isPromotionEligible(saved))
+                fx.assertNoRequiredWork()
+            }
+        }
+    }
+
+    @Test
+    fun `Story 6_5 review D2 - insufficient quantised precision is a completed nonblocking fallback`() = runBlocking {
+        Fixture(offGridBase).use { fx ->
+            fx.captureSignals = StructureSignals(48_000, 100, List(100) { 0.1f },
+                listOf(0L, 16_320L, 32_640L, 49_440L), emptyList())
+            // Same-period reference makes this precision-only, not an adoption/octave rejection.
+            val before = assertNotNull(fx.repository.loadAnalysis(fx.id)).copy(bpm = 174.6f, rawBpm = 174.6f)
+            fx.repository.saveAnalysis(fx.id, before)
+            assertEquals(TrackAnalysisResolver.PromotionOutcome.LowConfidence, fx.resolver.promoteIfEligible(fx.id, source))
+            val saved = assertNotNull(fx.repository.loadAnalysis(fx.id))
+            assertEquals(before.beatGrid, saved.beatGrid)
+            assertFalse(fx.resolver.isPromotionEligible(saved))
+            assertIs<TrackAnalysisResolver.Resolution.Instant>(fx.resolver.resolve(fx.id, source))
+            fx.assertNoRequiredWork()
+        }
+    }
+
     private inner class Fixture(row: AnalysisResult, private val decodable: Boolean = true) : AutoCloseable {
         private val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         val database = AppDatabase(driver)
@@ -291,6 +454,7 @@ class StructureDegradationResolverTest {
         val resolver: TrackAnalysisResolver
         var captureSignals: StructureSignals? = null
         var onCaptureFinish: () -> Unit = {}
+        var range = AnalysisRange.RANGE_80_180
 
         init {
             AppDatabase.Schema.create(driver)
@@ -352,7 +516,8 @@ class StructureDegradationResolverTest {
                     return true
                 }
             }
-            resolver = TrackAnalysisResolver(decode, Analyzer(detector), repository, tags, writer, chunkPacingMs = 0L)
+            resolver = TrackAnalysisResolver(decode, Analyzer(detector), repository, tags, writer,
+                analysisRangeProvider = { range }, chunkPacingMs = 0L)
         }
 
         fun assertNoRequiredWork() {

@@ -362,3 +362,8 @@ big-pickle (opencode)
   mid-stream backlog-preserving re-anchor in `publish()`; two deterministic tests (red pre-fix,
   green post-fix); Android parity noted; spine/memlog gap closed. All suites green; story moved to
   `review`.
+
+### Review Findings (2026-10-28)
+
+- [ ] [Review][Patch] Mid-stream re-anchor races the producer thread: `publish()` (control thread) rewrites `stretchProducerConsumedInput`/`stretchProducerEngagedNanos` while `stretchProducerStep` does a non-atomic `consumedInput += got` after `tryRead`; a step in flight during a tempo change overwrites the rebased value (new anchor + old large consumed) and re-creates the exact stall-into-silence this story fixes (also: producer may pair the new target with the old anchor for one chunk). Hand the re-base to the producer thread (pending-rebase flag/sequence applied at the top of the step) and fix the now-false "Producer-thread-owned" KDoc [platformAudio/src/desktopMain/kotlin/com/ocbpautomixer/audio/DesktopAudioEngine.kt:536]
+- [x] [Review][Defer] Pause-release re-base in `setDecodedSourcePaused` has the same cross-thread write vs. producer `+=` race [platformAudio/src/desktopMain/kotlin/com/ocbpautomixer/audio/DesktopAudioEngine.kt:631] — deferred, pre-existing (2026-09-27), resolve with the same producer-side re-base mechanism

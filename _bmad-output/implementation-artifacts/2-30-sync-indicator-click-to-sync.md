@@ -214,3 +214,11 @@ Key design choices made while implementing (Dev Notes left these open):
   `App.kt` threaded `otherState`/`onSyncToPlaying` end-to-end on both fold states. 8 new tests
   (4 `MixerReducerTest`, 4 `SyncAccuracyTest`); `:sharedCore:jvmTest` +
   `:composeApp:desktopTest` fresh and green. Status → review. No commit made.
+
+### Review Findings (2026-10-28)
+
+- [ ] [Review][Patch] SyncToPlaying syncs to a non-playing reference deck [sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/MixerReducer.kt:106] — The guard only rejects a target that is PLAYING. It never checks that the other deck is actually playing. With both decks stopped or paused, a tap on either SYNC label re-tempos that deck to the idle deck, which goes against AC-3/AC-4's "playing deck is the reference". Add `playing.transportState != PLAYING` to noOp and add a reducer test.
+- [ ] [Review][Decision] Tap-to-sync fires regardless of circle colour — AC-2 scopes the tap to a red circle on the freed deck. HEAD dispatches on every tap, and an accurate deck can still be re-locked. The tap also always engages TEMPO automation, overriding a manual tempo the user is holding. Decide whether to gate the tap on RED.
+- [x] [Review][Defer] Clamped sync leaves the circle red with no feedback [sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/core/MixerReducer.kt:113] — deferred, lockedTempo past TEMPO_MIN/MAX is silently clamped and the deck stays inaccurate. Rare inside DJ BPM tolerance.
+- [x] [Review][Defer] Half/double-time pairs read as red [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/DeckColumn.kt:402] — deferred, a raw effective-BPM diff flags an 87/174 pairing as inaccurate. Octave-aware comparison is out of this story's scope.
+- Dismissed: 1 (the decorative circle has no semantics; the merged clickable is fine).

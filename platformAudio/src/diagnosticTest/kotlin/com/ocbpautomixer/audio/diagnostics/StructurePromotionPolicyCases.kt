@@ -25,13 +25,13 @@ import kotlinx.coroutines.withTimeout
  * and ART. Ports are bounded fakes; this suite makes no claim about physical audio timing. */
 object StructurePromotionPolicyCases {
     private const val SESSION = "structure-promotion-policy"
-    private const val TOTAL_FRAMES = 48_000L * 60
+    private const val TOTAL_FRAMES = 48_000L * 180
     private const val INTERVAL = 24_000L
 
-    /** Off-Grid Intro at 120 BPM: two seconds before the steady grid starts at frame 48 000. */
+    /** Review D2: a full quantised capture supports the precision promise, unlike the old 80-beat toy. */
     val offGridSignals = StructureSignals(48_000, 100,
-        List(4100) { if (it % 50 == 0) { if (it < 2400) 1f else 0.1f } else 0f },
-        (0 until 80).map { 48_000L + it * INTERVAL }, listOf(48_000L))
+        List(18_000) { if (it % 50 == 0) { if (it < 7_200) 1f else 0.1f } else 0f },
+        (0 until 300).map { 48_000L + it * INTERVAL }, listOf(48_000L))
 
     /** AC-1/2/6/8: inactive tracks promote nearest-to-play first; the loaded track never does. */
     fun warmUpPromotesInRankOrderAndNeverTheLoadedTrack(database: AppDatabase) {
@@ -146,8 +146,11 @@ object StructurePromotionPolicyCases {
             fx.ports.signalsByName["e-empty"] = StructureSignals.EMPTY
             val controller = fx.controller()
             controller.start()
-            await("good promoted", 20_000L) { completed(fx, good) }
-            await("empty attempted to the cap", 20_000L) { fx.ports.captureOrder.count { it.contains("e-empty") } >= 2 }
+            // Review D2 tripled this synthetic track to provide enough quantised precision
+            // evidence. Scale only the harness's paced-decode allowance, not the retry cap or
+            // any production deadline; a full capture still yields between every chunk.
+            await("good promoted", 60_000L) { completed(fx, good) }
+            await("empty attempted to the cap", 60_000L) { fx.ports.captureOrder.count { it.contains("e-empty") } >= 2 }
             Thread.sleep(500L)
             val settled = fx.ports.captureOrder.size
             Thread.sleep(500L)

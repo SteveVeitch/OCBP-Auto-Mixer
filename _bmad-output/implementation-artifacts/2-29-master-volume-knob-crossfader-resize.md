@@ -235,3 +235,9 @@ themselves) in two places, matching this project's own established precedent (St
   prioritized consistent endpoints + uniform rotation feel instead — see Dev Agent Record). 10 new
   tests (`MasterVolumeKnobTest.kt` ×6, `FaderTapToSetTest.kt` +4/-2). `:composeApp:desktopTest` +
   `:sharedCore:jvmTest` fresh (`--rerun-tasks`) and green. Status → review. No commit made.
+
+### Review Findings (2026-10-28)
+
+- [ ] [Review][Decision] AC-2 12 o'clock midpoint is not met — The uniform 270° sweep reaches 12 o'clock at value ≈0.667, not 0.5 as AC-2 states (this deviation is disclosed). The owner needs to accept the deviation and amend the AC, or ask for a piecewise mapping.
+- [x] [Review][Defer] Double-tap after a restored 0 volume jumps to full volume [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/MasterVolumeKnob.kt:151] — deferred, matches AC-4 as written ("1.0f initially"). lastNonZero is not persisted, so after a restore at 0 the first toggle goes to 10.0 at full volume.
+- Dismissed: AC-7 crossfader 60dp height was later superseded by Story 5.7 (30dp drawn band); AC-1/3/4/5/6/8 were verified at HEAD.

@@ -245,3 +245,7 @@ were found). Deviations from the Dev Notes' suggested approach, with rationale:
   Master label removed. New tests: `EqDoubleTapToggleTest.kt` (3), `FaderTapToSetTest.kt` (+6
   double-tap cases, -3 removed tap-to-set cases). `:sharedCore:jvmTest` +
   `:composeApp:desktopTest` fresh (`--rerun-tasks`) and green. Status → review. No commit made.
+
+### Review Findings (2026-10-28)
+
+No actionable findings at HEAD. Transport glyphs, "$bars" chip labels, EQ/gain double-tap toggle (with pure-fn + gesture tests), LF/MF/HF/G labels, the "--||--" crossfader label and the Master-label removal (file since deleted by 2.29) all verified. Dismissed: 1 (the double-tap applying to the gain fader too is disclosed and tested).

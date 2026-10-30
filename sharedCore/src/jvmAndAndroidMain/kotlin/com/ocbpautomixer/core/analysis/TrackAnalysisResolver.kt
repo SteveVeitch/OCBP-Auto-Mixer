@@ -156,13 +156,13 @@ class TrackAnalysisResolver(
     }
 
     /**
-     * Story 6.2 (AD-26/AD-27): whether the row's committed grid is a MEASURED structure grid (its
-     * `beat_grid_doc` decodes to [BeatGridDoc.GridSource.MEASURED]) — the guard that stops a range
-     * correction from regenerating the grid over ground-truth measured spacing (see
-     * [rescaleGridPhase]'s call site). A missing/corrupt/absent doc is not measured (fail-closed).
+     * Coordinate provenance is separate from current derivation trust (review P2). Protect a
+     * previously measured commit from range rescaling even while its doc is stale or repaired to
+     * fallback/weak. The decoded coordinates must match the row; corrupt/mismatched provenance
+     * cannot claim this protection. This does not mark a stale derivation current or completed.
      */
-    private fun isMeasuredGrid(row: AnalysisResult): Boolean =
-        BeatGridDoc.decode(row.beatGridDoc)?.source == BeatGridDoc.GridSource.MEASURED
+    private fun committedMeasuredGrid(row: AnalysisResult): BeatGrid? =
+        BeatGridDoc.committedMeasuredGrid(row.beatGridDoc)?.takeIf { it == row.beatGrid }
 
     /**
      * Fast, synchronous path (AC-1/AC-4) — safe to call inline (no decode, no background thread
@@ -237,7 +237,7 @@ class TrackAnalysisResolver(
                     // the range correction). Keep it verbatim rather than regenerating from the BPM.
                     cached.copy(
                         bpm = corrected,
-                        beatGrid = if (isMeasuredGrid(cached)) {
+                        beatGrid = if (committedMeasuredGrid(cached) != null) {
                             cached.beatGrid
                         } else {
                             cached.beatGrid?.let { rescaleGridPhase(it, corrected) }
@@ -524,15 +524,25 @@ class TrackAnalysisResolver(
         var markerRepaired = false
         if (BeatGridDoc.decode(cached.beatGridDoc) == null) {
             val committed = cached.beatGrid
+            val retainedMeasured = committedMeasuredGrid(cached)
             val marker = if (committed != null && committed.startFrame >= 0L && committed.intervalFrames > 0L) {
-                BeatGridDoc(committed.startFrame, committed.intervalFrames, 0f, BeatGridDoc.GridSource.BPM_FALLBACK)
+                BeatGridDoc(committed.startFrame, committed.intervalFrames, 0f, BeatGridDoc.GridSource.BPM_FALLBACK,
+                    retainedMeasuredGrid = retainedMeasured)
             } else {
                 BeatGridDoc(0L, 0L, 0f, BeatGridDoc.GridSource.LOW_CONFIDENCE)
             }
             val document = BeatGridDoc.encode(marker)
-            if (!analysisRepository.updateOptionalStructureIfUnchanged(trackId, cached, grid = document)) return false
+            // Stale measured coordinates remain committed, but their old dependent timing must
+            // lose authority until this derivation revalidates it. Explicit weak docs also make
+            // repair cheap: no capture is needed inline, and the inactive warm-up can promote.
+            val phrase = if (retainedMeasured != null) PhraseMapDoc.encode(PhraseMapDoc(emptyList(), 0f)) else cached.phraseMapDoc
+            val outro = if (retainedMeasured != null) OutroAnatomyDoc.encode(
+                OutroAnatomyDoc(OutroAnatomyDoc.OutroClassification.UNEVEN, 0L, 0f),
+            ) else cached.outroAnatomyDoc
+            if (!analysisRepository.updateOptionalStructureIfUnchanged(trackId, cached, grid = document,
+                    phrase = phrase, outro = outro)) return false
             // This repaired snapshot is the baseline for any later, suspendable capture publication.
-            cached = cached.copy(beatGridDoc = document)
+            cached = cached.copy(beatGridDoc = document, phraseMapDoc = phrase, outroAnatomyDoc = outro)
             markerRepaired = true
         }
         val needsPhrase = PhraseMapDoc.decode(cached.phraseMapDoc, cached.beatGrid) == null
@@ -611,10 +621,17 @@ class TrackAnalysisResolver(
             } else {
                 // AC-4: the committed grid stays; no boundaries derived from a sub-threshold grid are
                 // persisted. A still-valid existing map/outro on the committed grid is kept.
+                val retainedMeasured = committedMeasuredGrid(cached)
                 val weak = BeatGridDoc(gridDoc.startFrame, gridDoc.intervalFrames, gridDoc.confidence,
-                    BeatGridDoc.GridSource.LOW_CONFIDENCE)
-                val keptPhrase = cached.phraseMapDoc?.takeIf { PhraseMapDoc.decode(it, cached.beatGrid) != null }
-                val keptOutro = cached.outroAnatomyDoc?.takeIf { OutroAnatomyDoc.decode(it) != null }
+                    BeatGridDoc.GridSource.LOW_CONFIDENCE, retainedMeasuredGrid = retainedMeasured)
+                // Rejected legacy measured timing is not a still-valid dependent derivation.
+                // Preserve trusted MVP-grid docs only when no stale measured commit is retained.
+                val keptPhrase = cached.phraseMapDoc?.takeIf {
+                    retainedMeasured == null && PhraseMapDoc.decode(it, cached.beatGrid) != null
+                }
+                val keptOutro = cached.outroAnatomyDoc?.takeIf {
+                    retainedMeasured == null && OutroAnatomyDoc.decode(it) != null
+                }
                 analysisRepository.updateOptionalStructureIfUnchanged(
                     trackId, cached,
                     grid = BeatGridDoc.encode(weak),

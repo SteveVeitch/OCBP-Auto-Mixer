@@ -14,6 +14,7 @@ import com.ocbpautomixer.core.metadata.TrackTags
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.launch
@@ -275,6 +276,40 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
             BeatGridDoc.GridSource.MEASURED,
             BeatGridDoc.decode(analysisRepository.loadAnalysis(trackId)?.beatGridDoc)?.source,
         )
+    }
+
+    @Test
+    fun `Story 6_5 - a fitted grid more than 2 percent from the detected BPM keeps the committed grid`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, source.uri)
+        val analysisRepository = AnalysisRepository(database)
+        // A steady train at 23 400 frames ≈ 123.08 BPM against a detected 120 BPM: 2.56 % apart, so
+        // it clears the 5 % octave gate but fails the tighter 2 % adoption guard (AC-5). The call
+        // sites need no change — `derive` returns the fitted values as LOW_CONFIDENCE and both
+        // `detectAndPersist` and `promoteIfEligible` already branch on `source == MEASURED`.
+        val interval = 23_400L
+        val beats = (0 until 8).map { it * interval }
+        val port = SteadyStructureDetectionPort(bpm = 120f, key = "8A", beatPositions = beats, downbeatCandidates = emptyList())
+        val resolver = TrackAnalysisResolver(
+            decodePort = FakeDecodePort(),
+            analyzer = Analyzer(port),
+            analysisRepository = analysisRepository,
+            tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
+            tagWriter = FakeTagWriter(),
+        )
+
+        val resolution = resolver.detectAndPersist(trackId, source)
+
+        assertTrue(resolution is TrackAnalysisResolver.Resolution.Detected)
+        assertEquals(
+            BeatGrid(startFrame = 0L, intervalFrames = 1_000L),
+            resolution.result.beatGrid,
+            "a guard-rejected fit must keep the committed BPM-downsampled grid",
+        )
+        val doc = assertNotNull(BeatGridDoc.decode(resolution.result.beatGridDoc))
+        assertEquals(BeatGridDoc.GridSource.LOW_CONFIDENCE, doc.source)
+        assertEquals(interval, doc.intervalFrames, "the fitted interval is still recorded, never zeroed")
+        assertEquals(BeatGridDoc.GridSource.LOW_CONFIDENCE, BeatGridDoc.decode(analysisRepository.loadAnalysis(trackId)?.beatGridDoc)?.source)
     }
 
     @Test
@@ -631,13 +666,13 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val repository = AnalysisRepository(database)
         val grid = BeatGrid(0L, 24_000L)
         val prior = AnalysisResult(AnalysisResult.CURRENT_VERSION, 120f, "8A", grid,
-            waveformOverview = listOf(0.5f), decodedTotalFrames = 1_968_000L,
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 5_856_000L,
             beatGridDoc = fallbackDoc(0L, 24_000L), structureFingerprint = StructureSignals.FINGERPRINT)
         repository.saveAnalysis(id, prior)
-        val beats = (0 until 80).map { 48_000L + it * 24_000L }
+        val beats = (0 until 240).map { 48_000L + it * 24_000L }
         val port = SteadyStructureDetectionPort(120f, "8A", beats, listOf(48_000L),
-            List(4100) { if (it % 50 == 0) { if (it < 2400) 1f else 0.1f } else 0f })
-        val resolver = TrackAnalysisResolver(FakeDecodePort(41 * 48_000), Analyzer(port), repository,
+            List(12_200) { if (it % 50 == 0) { if (it < 7_200) 1f else 0.1f } else 0f })
+        val resolver = TrackAnalysisResolver(FakeDecodePort(122 * 48_000), Analyzer(port), repository,
             FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L)
         assertTrue(resolver.refreshStructureIfNeeded(id, source))
         val saved = repository.loadAnalysis(id)!!
@@ -759,17 +794,17 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
             val repository = AnalysisRepository(database)
             val prior = AnalysisResult(
                 AnalysisResult.CURRENT_VERSION, 120f, "8A", BeatGrid.fromBpm(120f, 48_000),
-                waveformOverview = listOf(0.2f), rawBpm = 120f, decodedTotalFrames = 1_920_000L,
+                waveformOverview = listOf(0.2f), rawBpm = 120f, decodedTotalFrames = 5_760_000L,
                 structureFingerprint = StructureSignals.FINGERPRINT, beatGridDoc = fallbackDoc(0L, 24_000L),
                 outroAnatomyDoc = oldDoc,
             )
             repository.saveAnalysis(trackId, prior)
-            val beats = (0 until 80).map { it * 24_000L }
+            val beats = (0 until 240).map { it * 24_000L }
             val port = SteadyStructureDetectionPort(999f, "1A", beats, beats.filterIndexed { i, _ -> i % 4 == 0 },
-                List(4000) { if (it % 50 == 0) { if (it < 2400) 1f else 0.1f } else 0f })
+                List(12_000) { if (it % 50 == 0) { if (it < 7_200) 1f else 0.1f } else 0f })
             val writer = FakeTagWriter()
             val extractor = FakeTagExtractor(TagReadResult.Ok(null))
-            val decode = FakeDecodePort(40 * 48_000)
+            val decode = FakeDecodePort(120 * 48_000)
             val resolver = TrackAnalysisResolver(decode, Analyzer(port), repository, extractor, writer, chunkPacingMs = 0L)
             val instant = resolver.resolve(trackId, source)
             assertTrue(instant is TrackAnalysisResolver.Resolution.Instant)
@@ -779,7 +814,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
             assertTrue(resolver.refreshOutroIfNeeded(trackId, source))
             val saved = repository.loadAnalysis(trackId)!!
             val doc = OutroAnatomyDoc.decode(saved.outroAnatomyDoc)!!
-            assertEquals(24L * 48_000L, doc.mixOutPointFrame)
+            assertEquals(72L * 48_000L, doc.mixOutPointFrame, "same 60%-body/40%-stripped shape with enough precision evidence")
             assertEquals(prior.copy(outroAnatomyDoc = saved.outroAnatomyDoc), saved)
             assertTrue(writer.writes.isEmpty())
             assertTrue(writer.clears.isEmpty())
@@ -796,12 +831,12 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val trackId = insertTrack(database, source.uri)
         val repository = AnalysisRepository(database)
         val writer = FakeTagWriter()
-        val beats = (0 until 80).map { it * 24_000L }
+        val beats = (0 until 240).map { it * 24_000L }
         val resolver = TrackAnalysisResolver(
-            decodePort = FakeDecodePort(totalFrames = 40 * 48_000),
+            decodePort = FakeDecodePort(totalFrames = 120 * 48_000),
             analyzer = Analyzer(SteadyStructureDetectionPort(
                 120f, "8A", beats, beats.filterIndexed { i, _ -> i % 4 == 0 },
-                List(4000) { if (it < 2400) 1f else 0.1f },
+                List(12_000) { if (it < 7_200) 1f else 0.1f },
             )),
             analysisRepository = repository,
             tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)),
@@ -813,7 +848,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val saved = repository.loadAnalysis(trackId)!!
         val outro = OutroAnatomyDoc.decode(saved.outroAnatomyDoc)!!
         assertEquals(OutroAnatomyDoc.OutroClassification.DJ_FRIENDLY, outro.classification)
-        assertEquals(24L * 48_000L, outro.mixOutPointFrame)
+        assertEquals(72L * 48_000L, outro.mixOutPointFrame, "source-frame exit on the scaled, sufficiently long fixture")
         assertEquals(OutroAnatomyDoc.FINGERPRINT, outro.derivationFingerprint)
         assertEquals(AnalysisResult.CURRENT_VERSION, saved.analysisVersion)
         assertEquals(120f, saved.bpm)

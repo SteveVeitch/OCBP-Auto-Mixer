@@ -1,11 +1,21 @@
 package com.ocbpautomixer.audio
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.ocbpautomixer.audio.diagnostics.BeatGridIntervalFitParityCases
 import com.ocbpautomixer.audio.diagnostics.StructurePromotionPolicyCases
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 import kotlin.test.Test
 
 class StructurePromotionParityTest {
+    @Test fun shortAndLongQuantisedFitsDegradeHonestly() {
+        BeatGridIntervalFitParityCases.shortAndLongQuantisedFitsDegradeHonestly()
+    }
+    @Test fun quantisedFitPreservesSteadyPhaseAndFingerprint() {
+        BeatGridIntervalFitParityCases.quantisedFitPreservesSteadyPhaseAndFingerprint()
+    }
+    @Test fun staleRowsRepairPromoteAndConvergeWithoutRequiredAnalysis() = withDatabase {
+        BeatGridIntervalFitParityCases.staleRowsRepairPromoteAndConvergeWithoutRequiredAnalysis(it)
+    }
     @Test fun warmUpPromotesInRankOrderAndNeverTheLoadedTrack() = withDatabase {
         StructurePromotionPolicyCases.warmUpPromotesInRankOrderAndNeverTheLoadedTrack(it)
     }

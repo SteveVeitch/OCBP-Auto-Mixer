@@ -35,8 +35,10 @@ class LibraryWarmUpControllerTest {
         rawBpm = 120f, waveformOverview = listOf(0.5f), decodedTotalFrames = 480_000L,
         beatGridDoc = BeatGridDoc.encode(BeatGridDoc(0L, 24_000L, 0f, BeatGridDoc.GridSource.BPM_FALLBACK)),
     )
-    private val signals = StructureSignals(48_000, 100, List(4100) { if (it % 50 == 0) 1f else 0f },
-        (0 until 80).map { 48_000L + it * 24_000L }, listOf(48_000L))
+    // Review D2: a measured outcome needs sufficient quantised evidence; this remains a fake
+    // capture independent of the short decoder used to test worker yielding, not physical DSP.
+    private val signals = StructureSignals(48_000, 100, List(15_200) { if (it % 50 == 0) 1f else 0f },
+        (0 until 300).map { 48_000L + it * 24_000L }, listOf(48_000L))
 
     @Test
     fun `Story 7_3 - warm-up starts no capture while required analysis is in flight and resumes after`() {

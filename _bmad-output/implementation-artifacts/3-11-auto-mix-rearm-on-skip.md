@@ -459,3 +459,10 @@ decision record exactly.
     No commit was made this session (git policy: only commit on explicit request); a future commit
     of this story's work must stage only the Story-3.11-related hunks (e.g. via `git add -p`), not
     the whole files.
+
+### Review Findings (2026-10-28)
+
+- [ ] [Review][Patch] Continuation stall detector measures `totalFrames` (constant for a loaded track), so it is a fixed ~3s timeout, not stall detection — a slow freed-deck STOPPED projection drops the loop into dead air with no retry [sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt:3387]
+- [x] [Review][Defer] AC-8 clock-integrity root cause never instrumented/fixed and no frame-vs-wall-clock assert exists [sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt:2366] — deferred, needs a live on-device instrumentation pass (disclosed by dev)
+- [x] [Review][Defer] No dedicated two-continuations race test for the generation-keyed guard [sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixerControllerTest.kt:1] — deferred, guard is covered indirectly by the windowed-no-op test
+- [x] [Review][Defer] On-device verification (Skip 3x; ≥3 unattended cycles) still not performed [_bmad-output/implementation-artifacts/3-11-auto-mix-rearm-on-skip.md:196] — deferred, human close-out step

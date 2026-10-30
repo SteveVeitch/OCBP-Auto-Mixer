@@ -169,4 +169,8 @@ Code review 2026-10-10 (full, spec-loaded; baseline `39e56ad`). Layers: Blind Hu
 
 - Carbon Black `ControlCap #DDE1FF` provenance ("Carbon Blue 10") — value matches the pinned spec table; a cosmetic provenance note, not a code defect.
 - ThemeChip has no disabled-while-saving visual — matches the existing `AnalysisRangeChip` convention; no functional issue.
-- `isSystemInDarkTheme()` evaluated unconditionally even for non-AUTO preferences — negligible; not a defect.
+- `isSystemInDarkTheme()` evaluated unconditionally even for non-AUTO preferences - negligible; not a defect.
+
+### Review Findings (2026-10-28)
+
+- [x] [Review][Defer] Carbon Black selected-chip text `InkPrimary #F4F4F4` on `AccentBrand #EE5396` is ~3.0:1 (fails UX-DR23 AA 4.5:1), same class as the already-deferred Dark selected-chip item [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/ui/UiTokens.kt:107] — deferred, fold into the existing selected-chip contrast deferral (shared ThemeChip/AnalysisRangeChip pattern)
