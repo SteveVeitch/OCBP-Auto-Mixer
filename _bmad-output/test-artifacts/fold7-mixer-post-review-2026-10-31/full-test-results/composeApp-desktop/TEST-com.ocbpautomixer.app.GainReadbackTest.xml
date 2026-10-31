@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.app.GainReadbackTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:01.524Z" hostname="RIP-ROGPC" time="0.003">
+  <properties/>
+  <testcase name="gainReadback shows the raw held gain while automation is NOT engaged[desktop]" classname="com.ocbpautomixer.app.GainReadbackTest" time="0.001"/>
+  <testcase name="gainReadback resolves the live envelope value at the deck's position while automation is engaged[desktop]" classname="com.ocbpautomixer.app.GainReadbackTest" time="0.002"/>
+  <testcase name="gainReadback coerces an out-of-range held gain (defensive - the reducer already clamps)[desktop]" classname="com.ocbpautomixer.app.GainReadbackTest" time="0.0"/>
+  <testcase name="gainReadback falls back to identity when engaged but no envelope is mirrored yet[desktop]" classname="com.ocbpautomixer.app.GainReadbackTest" time="0.0"/>
+  <testcase name="gainReadback holds the envelope start value before its start frame (pre-roll semantics)[desktop]" classname="com.ocbpautomixer.app.GainReadbackTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

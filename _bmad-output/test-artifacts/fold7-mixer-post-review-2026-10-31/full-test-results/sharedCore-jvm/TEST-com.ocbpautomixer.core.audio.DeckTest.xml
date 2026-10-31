@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.audio.DeckTest" tests="19" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:10:14.207Z" hostname="RIP-ROGPC" time="1.717">
+  <properties/>
+  <testcase name="seekTo is a no-op when nothing is loaded (Story 5_1)[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.054"/>
+  <testcase name="seekTo clamps the target to totalFrames minus one (Story 5_1)[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.004"/>
+  <testcase name="stop resets positionFrames to 0 without touching totalFrames[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.051"/>
+  <testcase name="a timed-out load's late-arriving success never clobbers a subsequent different load (Story 2_12, AC-3)[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.221"/>
+  <testcase name="canLoad reflects the decode port's decodability check (AC-5)[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.0"/>
+  <testcase name="a full ring buffer backs off instead of dropping frames[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.26"/>
+  <testcase name="stop closes the decoder[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.066"/>
+  <testcase name="reaching end of stream stops the deck on its own[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.016"/>
+  <testcase name="a primed deck fills the decode ring while HELD and play reuses the running thread (Story 3_12 HELD state)[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.016"/>
+  <testcase name="pause stops pushing frames without losing the loaded track[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.326"/>
+  <testcase name="stop clears the HELD state so a held deck stops filling the ring[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.173"/>
+  <testcase name="playing through a fixture increments positionFrames by the cumulative accepted-frame counts[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.17"/>
+  <testcase name="decode-ahead runs at MIN_PRIORITY so it never time-slices the real-time writer (sprint-change 2026-09-09)[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.001"/>
+  <testcase name="load never blocks longer than loadTimeoutMs even when openDecoder hangs (Story 2_12, AC-1)[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.078"/>
+  <testcase name="load resets positionFrames to 0 and sets totalFrames from the decoder (Story 2_9, AC-3)[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.001"/>
+  <testcase name="play starts the decode-ahead loop and pushes frames until stopped[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.014"/>
+  <testcase name="an explicit stop() after a timeout also supersedes the late-arriving attempt (Story 2_12, AC-3)[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.218"/>
+  <testcase name="seekTo stays paused when the deck was paused (Story 5_1)[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.031"/>
+  <testcase name="seekTo repositions the decoder and resumes playback when the deck was playing (Story 5_1)[jvm]" classname="com.ocbpautomixer.core.audio.DeckTest" time="0.017"/>
+  <system-out><![CDATA[[OCBP-MIX] deck decode-ahead CLEAN END OF STREAM (no exception)
+[OCBP-MIX] deck decode-ahead CLEAN END OF STREAM (no exception)
+[OCBP-MIX] deck decode-ahead CLEAN END OF STREAM (no exception)
+[OCBP-MIX] deck decode-ahead CLEAN END OF STREAM (no exception)
+[OCBP-MIX] deck decode-ahead CLEAN END OF STREAM (no exception)
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

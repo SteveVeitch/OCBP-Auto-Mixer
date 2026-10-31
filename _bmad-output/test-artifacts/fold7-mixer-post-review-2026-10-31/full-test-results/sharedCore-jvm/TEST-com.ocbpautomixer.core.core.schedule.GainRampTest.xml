@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.core.schedule.GainRampTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.123Z" hostname="RIP-ROGPC" time="0.001">
+  <properties/>
+  <testcase name="shiftedBy moves both endpoints later and preserves the ramp[jvm]" classname="com.ocbpautomixer.core.core.schedule.GainRampTest" time="0.0"/>
+  <testcase name="gainAt holds startGain below startFrame[jvm]" classname="com.ocbpautomixer.core.core.schedule.GainRampTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

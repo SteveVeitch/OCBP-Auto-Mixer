@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.audio.detect.WaveformOverviewTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:09:13.416Z" hostname="RIP-ROGPC" time="0.045">
+  <properties/>
+  <testcase name="oversized buffers do not overflow the bin-slice math - no crash (Story 5_3 code review)[desktop]" classname="com.ocbpautomixer.audio.detect.WaveformOverviewTest" time="0.042"/>
+  <testcase name="constant-amplitude audio normalizes every bin to the global peak[desktop]" classname="com.ocbpautomixer.audio.detect.WaveformOverviewTest" time="0.001"/>
+  <testcase name="a single loud sample lands in exactly its bin - the bin boundaries are explicit[desktop]" classname="com.ocbpautomixer.audio.detect.WaveformOverviewTest" time="0.0"/>
+  <testcase name="output is deterministic for identical input[desktop]" classname="com.ocbpautomixer.audio.detect.WaveformOverviewTest" time="0.001"/>
+  <testcase name="non-finite input is ignored - never a NaN or Infinity peak, never a crash[desktop]" classname="com.ocbpautomixer.audio.detect.WaveformOverviewTest" time="0.001"/>
+  <testcase name="empty input yields an empty overview - fail-closed, never throws[desktop]" classname="com.ocbpautomixer.audio.detect.WaveformOverviewTest" time="0.0"/>
+  <testcase name="undersized input (fewer samples than bins) yields an empty overview - still non-null[desktop]" classname="com.ocbpautomixer.audio.detect.WaveformOverviewTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

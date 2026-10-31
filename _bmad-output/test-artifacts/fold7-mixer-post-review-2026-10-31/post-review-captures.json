@@ -1,0 +1,622 @@
+﻿[
+    {
+        "Name":  "boundary-P01-552x800-unfolded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  34645,
+        "SHA256":  "6449AA7214010143A10BF9A74B959D998F30BE32617286645E8B98438264B81B"
+    },
+    {
+        "Name":  "boundary-P01-552x800-unfolded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  35544,
+        "SHA256":  "42E90E3AE8DFDE6123F84B974650DA0AA20FC0694B22D5D4A3797E9636442281"
+    },
+    {
+        "Name":  "boundary-P01-552x800-unfolded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  32237,
+        "SHA256":  "95A35B510F78953D560B9882157C68EEAF66AF20CE0557C65E7F4081257F1DA3"
+    },
+    {
+        "Name":  "boundary-P01-552x800-unfolded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  33147,
+        "SHA256":  "B4DD66F80CA0CF6FFA0E0E97C546888971779B82BC4EC5D70CEBB691B146961D"
+    },
+    {
+        "Name":  "boundary-P01-568x800-unfolded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  34615,
+        "SHA256":  "036E5D8125D2DE28EB3A16C9DFA128723192FFB26FA277653D3965743C828A64"
+    },
+    {
+        "Name":  "boundary-P01-568x800-unfolded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  36964,
+        "SHA256":  "E66CDE949A76E65B889A406EFF9EFED54474280927EB1C165091F04313106341"
+    },
+    {
+        "Name":  "boundary-P01-568x800-unfolded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  32636,
+        "SHA256":  "1F6F8177C365784E92449FD03F42F0A5E28034129BC94B0CBBCD34521250D23F"
+    },
+    {
+        "Name":  "boundary-P01-568x800-unfolded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  34640,
+        "SHA256":  "5A232D10C52AC42234ED1B433890C5F608C9BE3F9D5B6741A9EF0C8C56ACB83F"
+    },
+    {
+        "Name":  "boundary-P01-580x800-unfolded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  34829,
+        "SHA256":  "40B3171F15F1F817E5B5015515AC3F9D0C3D9D4A5FC13711B36058701A7E73E4"
+    },
+    {
+        "Name":  "boundary-P01-580x800-unfolded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  37223,
+        "SHA256":  "5A8F3B32984CB24415A7400F91B16606231060F930225EF0253FBBFC370183F1"
+    },
+    {
+        "Name":  "boundary-P01-580x800-unfolded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  32822,
+        "SHA256":  "571ED3F9668786DA12EA06EC557B251E12153A00B4FC40B9BDC82E42A645D8FE"
+    },
+    {
+        "Name":  "boundary-P01-580x800-unfolded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  34876,
+        "SHA256":  "0EA9A43C046C769E79BEEE5333D941AC3A9450D42BE655DE514EFA360E136470"
+    },
+    {
+        "Name":  "boundary-P01-588x800-unfolded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  34937,
+        "SHA256":  "DE574D0AEAA977151FCF63BFE997D14521A57F01E3FA3CFFF9C036870CBB5684"
+    },
+    {
+        "Name":  "boundary-P01-588x800-unfolded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  37874,
+        "SHA256":  "B7FF90CB64D6AA3124109F010F3FBB6E8A95BA77323D3B9C4148A674AFD3942E"
+    },
+    {
+        "Name":  "boundary-P01-588x800-unfolded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  32961,
+        "SHA256":  "1D1C45A0E2A3DD8DD51C2C0CAB3C143CFB6698B2E0D5A8CB3C0B9D0BFDA236E4"
+    },
+    {
+        "Name":  "boundary-P01-588x800-unfolded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  35533,
+        "SHA256":  "CD1E709501B8AF4BFE6F7A3A71DB1EADA7CFB8CDF3C3B7BD8C9E7A2E53D83588"
+    },
+    {
+        "Name":  "boundary-P01-592x800-unfolded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  34905,
+        "SHA256":  "DEC3A63F659464249FF4E6AE9982B186D275E121A359FC50B38B104281A6212D"
+    },
+    {
+        "Name":  "boundary-P01-592x800-unfolded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  37879,
+        "SHA256":  "EEA29D1D5AB25E7DF9EADE98FCB0E5D28D88007C86150824873D0B600F76FB6B"
+    },
+    {
+        "Name":  "boundary-P01-592x800-unfolded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  32936,
+        "SHA256":  "B6C0966E8E3123D2852471D4942066B426C83724DF15036336D0B93B16954088"
+    },
+    {
+        "Name":  "boundary-P01-592x800-unfolded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  35554,
+        "SHA256":  "BFA64C5BB8BE7D7A1F4B675ADF9B640DF2B619635EE5F94940E005307F65E4BF"
+    },
+    {
+        "Name":  "boundary-P01-596x800-unfolded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  35058,
+        "SHA256":  "99C5272622010D922A18BD934A423CE509E12FC5099C92C10F9D56F2F0CCE4DE"
+    },
+    {
+        "Name":  "boundary-P01-596x800-unfolded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  37481,
+        "SHA256":  "C7374C1EBA288B245A6D53190DB7A7A0E849EAE01E96CCAE16B23F873F30D0B8"
+    },
+    {
+        "Name":  "boundary-P01-596x800-unfolded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  33137,
+        "SHA256":  "5EF480131128BC0441AA36F937F900CCFC3F4DFFD0932B6F2E0F8176949AAF99"
+    },
+    {
+        "Name":  "boundary-P01-596x800-unfolded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  35123,
+        "SHA256":  "CCC315E86B92ABCD883D2DD32594B5D78E31C45AC2CA39A8E3536596B9E46541"
+    },
+    {
+        "Name":  "boundary-P01-600x800-unfolded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  34997,
+        "SHA256":  "DA3C0762490699FDA758B1B17A3030CDAB5624CB8FCEBB41250DFDD124C152EC"
+    },
+    {
+        "Name":  "boundary-P01-600x800-unfolded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  37434,
+        "SHA256":  "1AE0EDC830462FCBCA3863F6E2062930018C2487539B6429595A4775A9DCE5E2"
+    },
+    {
+        "Name":  "boundary-P01-600x800-unfolded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  33062,
+        "SHA256":  "8D4476AE17BC5D688EBEF8512C053C2B835427173EB9C8B851607AFA80908EF7"
+    },
+    {
+        "Name":  "boundary-P01-600x800-unfolded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  35094,
+        "SHA256":  "2EF3770004737A2081F4B332CA4F9AC09507BDC1C7738F3146C4D18C6D25C0B1"
+    },
+    {
+        "Name":  "boundary-P02-736x608-unfolded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  35978,
+        "SHA256":  "61FF02431321C979E5D5941DCC1494823390C562A45FA00C06B8129F470ABBA1"
+    },
+    {
+        "Name":  "boundary-P02-736x608-unfolded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  41365,
+        "SHA256":  "A2D437EF18540C39F5FEA96B532DB14B37CE878DA575C53EAC69ABFE741EEBCC"
+    },
+    {
+        "Name":  "boundary-P02-736x608-unfolded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  33539,
+        "SHA256":  "D6871E7106C26091E45E6CA23076B510793D103C82164ABF515BFEAE30C6E166"
+    },
+    {
+        "Name":  "boundary-P02-736x608-unfolded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  38904,
+        "SHA256":  "21D8F5EA4C73414357117BD9CDD231EAB0A2425EC2088AB60322D35BEF326370"
+    },
+    {
+        "Name":  "boundary-P02-740x608-unfolded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  36016,
+        "SHA256":  "BB622FE93EE40C149CD619BD00656D5ACBAE13A3D80009FC4083C2ECB13401AD"
+    },
+    {
+        "Name":  "boundary-P02-740x608-unfolded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  41699,
+        "SHA256":  "404C2F0DC46F7CA59AB0A67F655B7383D2A450A269B981A5B8E59B2F1CD662F7"
+    },
+    {
+        "Name":  "boundary-P02-740x608-unfolded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  33570,
+        "SHA256":  "3D34BB53A3450F9824267A4A9BEC319B2E4E7F2ED751236FE597FDB856B1C56D"
+    },
+    {
+        "Name":  "boundary-P02-740x608-unfolded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  39231,
+        "SHA256":  "FBF529211E0706ECE5798A6B86212F3AC6C682431F7359178B41B54049A5F7BA"
+    },
+    {
+        "Name":  "boundary-P02-741x608-unfolded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  36006,
+        "SHA256":  "509810EC53696A41C390CFA7377D29F22F6A471D66CDC7944018B7F660E9E47A"
+    },
+    {
+        "Name":  "boundary-P02-741x608-unfolded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  41540,
+        "SHA256":  "D77DCFB926C230B037C998782AC31C4EC23BB66CE1431024718C56791B7AF1FA"
+    },
+    {
+        "Name":  "boundary-P02-741x608-unfolded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  33568,
+        "SHA256":  "E9FBE9520A365AA895A122F455C22EE40FD498C4B46326265D71EC73DA159EFC"
+    },
+    {
+        "Name":  "boundary-P02-741x608-unfolded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  39071,
+        "SHA256":  "67D58ADFBD3E34CCE33E9AC5461C4C9B90A5A5C5F11FD1C4865A633AF89781D8"
+    },
+    {
+        "Name":  "boundary-P02-742x608-unfolded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  35968,
+        "SHA256":  "596AA35D2435128426FBF9CA26D2D1B39059BC3C084629C7443E5967CF42A148"
+    },
+    {
+        "Name":  "boundary-P02-742x608-unfolded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  41370,
+        "SHA256":  "C08355985241DC1C121CF1792E422DA20DB1DE252D003704DFB25F11CE6F86E7"
+    },
+    {
+        "Name":  "boundary-P02-742x608-unfolded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  33527,
+        "SHA256":  "3A9EACA40F752983864D2E0BC9EE61855CB80D9934D9FB9F82F548652D858D12"
+    },
+    {
+        "Name":  "boundary-P02-742x608-unfolded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  38911,
+        "SHA256":  "E8154915585D481D73D627967ADF4CF7EAE61CC4315F928175F1E411EEC04B6E"
+    },
+    {
+        "Name":  "boundary-P02-751x608-unfolded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  36213,
+        "SHA256":  "ACB4F646859B20B02E264BF202A26DC122C91C534D251138D792116FA609913B"
+    },
+    {
+        "Name":  "boundary-P02-751x608-unfolded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  42134,
+        "SHA256":  "347FCBCC916A45A904276192E591F0A7DF8A1E17397978E50B3F7B7202B82A1B"
+    },
+    {
+        "Name":  "boundary-P02-751x608-unfolded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  33761,
+        "SHA256":  "A6B9533DCE5E09A1D816C35171C838A2FB065E588222599E294434F6FAB03B55"
+    },
+    {
+        "Name":  "boundary-P02-751x608-unfolded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  39646,
+        "SHA256":  "374B00EC1B3C5F7D947245E9167A3DD9BF55AEEE74DB72C92F842BF7B55686D3"
+    },
+    {
+        "Name":  "boundary-P02-752x608-unfolded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  36092,
+        "SHA256":  "EFDB02FAA581C507B025550EF7CD1AAAC3DB7D8B7D51A53276376FB62FC8F096"
+    },
+    {
+        "Name":  "boundary-P02-752x608-unfolded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  41364,
+        "SHA256":  "AEB2AC9C4867E62CFDE81EB9AF192A90E98A576ED0F3172FA0FB46093954CB91"
+    },
+    {
+        "Name":  "boundary-P02-752x608-unfolded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  33630,
+        "SHA256":  "C849D5910D4E4262353D412429325E2FEFFC510B18590F584B8C83F4B736F609"
+    },
+    {
+        "Name":  "boundary-P02-752x608-unfolded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  38888,
+        "SHA256":  "72791E4411E5313B0F1C19E450E520F7071C699FCAC478974275105DDEC7E888"
+    },
+    {
+        "Name":  "boundary-P02-756x608-unfolded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  36145,
+        "SHA256":  "16E08F384B02C04CD00A9E06AD396C151E4F631F4FB2660CF928027035185A2C"
+    },
+    {
+        "Name":  "boundary-P02-756x608-unfolded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  42098,
+        "SHA256":  "BCADD6B38C881878B7744AEC9F4F741B75ABEBF5A88812765B245CC7D01DBFDB"
+    },
+    {
+        "Name":  "boundary-P02-756x608-unfolded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  33712,
+        "SHA256":  "8B50DF223335F9E315D2C0F45F47038616928BA364286D1E25CD8F0B74D06E2E"
+    },
+    {
+        "Name":  "boundary-P02-756x608-unfolded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  39647,
+        "SHA256":  "8500EB5A2E4760B32262AF13FC249956CFD498C2EC08A6071D35226C3B9407A6"
+    },
+    {
+        "Name":  "boundary-P03-640x443-folded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  22326,
+        "SHA256":  "ADC90963D70BF6EB4C99F55FFE9ADA18EDE7A1D35512C6492B1B7B53C5EBF3C4"
+    },
+    {
+        "Name":  "boundary-P03-640x443-folded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  23409,
+        "SHA256":  "C0D07A555455F47C85EDA301B90E57B0C184DCC352C618B4279F808AB7CE861A"
+    },
+    {
+        "Name":  "boundary-P03-640x443-folded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  21383,
+        "SHA256":  "54CDCE342FCD1089C191CAB2DF267456C4C18696C02A74421035081541EBEC60"
+    },
+    {
+        "Name":  "boundary-P03-640x443-folded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  22351,
+        "SHA256":  "E1EC32842B191322F382A0459B0F2ACD38387C4F2BE173BF140B9964AEAF7902"
+    },
+    {
+        "Name":  "boundary-P03-700x443-folded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  23159,
+        "SHA256":  "1F744BE464CA64F21409930C377762F38E81C6F5D65C4B0C15E84A9DD3ECF948"
+    },
+    {
+        "Name":  "boundary-P03-700x443-folded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  24632,
+        "SHA256":  "4DF38F4D68D3FC874ED224809E12D148D214B96886CA88B79B001155FD2AA34D"
+    },
+    {
+        "Name":  "boundary-P03-700x443-folded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  22177,
+        "SHA256":  "130DAF3AD30B41453965ECD8A8E9D81FB64BCBA2471EDDA92E02906DDFF9E9BC"
+    },
+    {
+        "Name":  "boundary-P03-700x443-folded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  23466,
+        "SHA256":  "9CD952D43F1889DFEA2533198D33495A7487ED8675BF01C7E44452939F1CFC9F"
+    },
+    {
+        "Name":  "boundary-P03-701x443-folded-auto-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  23157,
+        "SHA256":  "D8B9FD273894F8FAF9F412F8A7E87529D21AFADF9380BFCFC9E2E8418FDDABA9"
+    },
+    {
+        "Name":  "boundary-P03-701x443-folded-auto-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  24531,
+        "SHA256":  "B7C4888DA506E1B7ED614A9BA328FAC5D7AD3C28E3734C0FF909C92A2B3E1710"
+    },
+    {
+        "Name":  "boundary-P03-701x443-folded-manual-font1.3-density1.0-no-selector-null.png",
+        "Bytes":  22176,
+        "SHA256":  "83F67172B6054F432CE1A60C25EE5D992D3BE623B38AB93F7125D34E000E6980"
+    },
+    {
+        "Name":  "boundary-P03-701x443-folded-manual-font1.3-density1.0-no-selector-wave.png",
+        "Bytes":  23380,
+        "SHA256":  "CECDFB1625B43BB5A8DA87B1FF4A23DADB12E51853938672E1AF66C752AA4B05"
+    },
+    {
+        "Name":  "boundary-P03-759x443-folded-auto-font1.3-density1.0-win-null.png",
+        "Bytes":  25418,
+        "SHA256":  "B6AD86C2D7A48B03AE2F96B88DE092B7B6E2704A2123CECF261C8D04247FC16E"
+    },
+    {
+        "Name":  "boundary-P03-759x443-folded-auto-font1.3-density1.0-win-wave.png",
+        "Bytes":  28020,
+        "SHA256":  "70629BCC0C0E9DC88478E7F5D2E8891C446A7A0BF4B6B7B052F82C6F11593867"
+    },
+    {
+        "Name":  "boundary-P03-759x443-folded-manual-font1.3-density1.0-win-null.png",
+        "Bytes":  24294,
+        "SHA256":  "8E6164217F18DADAA024ECB38B8FC15054110F21A27F67175E1EC2C0B173F990"
+    },
+    {
+        "Name":  "boundary-P03-759x443-folded-manual-font1.3-density1.0-win-wave.png",
+        "Bytes":  26849,
+        "SHA256":  "A002B4B434F77229E0A4F01E83DF75F469C5EACFFB049AABB3265C36E4D3DE49"
+    },
+    {
+        "Name":  "boundary-P03-760x443-folded-auto-font1.3-density1.0-win-null.png",
+        "Bytes":  25468,
+        "SHA256":  "E4D198F852F65995F83AD2D246A0E12635BD830A7BACA8FFBE22AC76C05AD2C5"
+    },
+    {
+        "Name":  "boundary-P03-760x443-folded-auto-font1.3-density1.0-win-wave.png",
+        "Bytes":  28320,
+        "SHA256":  "DBAA3DB9A872A27CBD21F16295243F8207DDB60D68B740E37D1FAE5558179077"
+    },
+    {
+        "Name":  "boundary-P03-760x443-folded-manual-font1.3-density1.0-win-null.png",
+        "Bytes":  24335,
+        "SHA256":  "8583BC26C30081899A2091A4C51717B73DEC6A6C7C391333B6420B5FC807E2F5"
+    },
+    {
+        "Name":  "boundary-P03-760x443-folded-manual-font1.3-density1.0-win-wave.png",
+        "Bytes":  27141,
+        "SHA256":  "AC3DA0109FCCB203451C608502FA5F607E35B384E7FD0F6793DE940BC8FF27E3"
+    },
+    {
+        "Name":  "boundary-P03-761x443-folded-auto-font1.3-density1.0-win-null.png",
+        "Bytes":  25499,
+        "SHA256":  "8DBCB8ED22C80273B93509689A723499D0D197F47B2B0DD1341CB26BEAF88EBE"
+    },
+    {
+        "Name":  "boundary-P03-761x443-folded-auto-font1.3-density1.0-win-wave.png",
+        "Bytes":  27686,
+        "SHA256":  "75464E817A2A7AB478C7FC4336FF58B6B8CE4A1BF89E7180A127FC63E477BE24"
+    },
+    {
+        "Name":  "boundary-P03-761x443-folded-manual-font1.3-density1.0-win-null.png",
+        "Bytes":  24343,
+        "SHA256":  "82590873B243158351E84F18760CEADD1DCD6624C480A855F104808CC5E8AC74"
+    },
+    {
+        "Name":  "boundary-P03-761x443-folded-manual-font1.3-density1.0-win-wave.png",
+        "Bytes":  26504,
+        "SHA256":  "819F2C103E79F51399A45D7B8845E731832AD56E6BFF46CE0058856C1F1C84B9"
+    },
+    {
+        "Name":  "boundary-P03-970x443-folded-auto-font1.3-density1.0-win-null.png",
+        "Bytes":  27114,
+        "SHA256":  "58BD677AEB40CA62611D41C2C7A588913922B7D57002505E20DD35F8D9556F21"
+    },
+    {
+        "Name":  "boundary-P03-970x443-folded-auto-font1.3-density1.0-win-wave.png",
+        "Bytes":  32766,
+        "SHA256":  "C3C8FDFC2519A537CAC16DD1A092263C58ED7E53F00C1C3C2B50E758A829E2A9"
+    },
+    {
+        "Name":  "boundary-P03-970x443-folded-manual-font1.3-density1.0-win-null.png",
+        "Bytes":  25809,
+        "SHA256":  "ECF1A5D589E1EA8E5FB4896359422EA647CB0F16C97F05719DF98FFDDF201557"
+    },
+    {
+        "Name":  "boundary-P03-970x443-folded-manual-font1.3-density1.0-win-wave.png",
+        "Bytes":  31553,
+        "SHA256":  "A543A0C459043FC81DD31DF31BBBABAD13A705AEB0BC6CE459F0F1F9E1312A72"
+    },
+    {
+        "Name":  "boundary-P04-600x800-unfolded-auto-font1.3-density2.7-no-selector-null.png",
+        "Bytes":  132618,
+        "SHA256":  "4DF1B62ADF0E2A16DF51216EFCB38E98FBD555A474C5940A60143B8F39A8566D"
+    },
+    {
+        "Name":  "boundary-P04-600x800-unfolded-auto-font1.3-density2.7-no-selector-wave.png",
+        "Bytes":  149350,
+        "SHA256":  "D7552A4E41C1CE1399437673EF8509EBBA4818C07DB767443024A1FFC8F71D6F"
+    },
+    {
+        "Name":  "boundary-P04-600x800-unfolded-manual-font1.3-density2.7-no-selector-null.png",
+        "Bytes":  125504,
+        "SHA256":  "47948ECC7AC90185F04D9463FB32A8EE91232431F0CE7FE9D5CC9F9032C571BA"
+    },
+    {
+        "Name":  "boundary-P04-600x800-unfolded-manual-font1.3-density2.7-no-selector-wave.png",
+        "Bytes":  143040,
+        "SHA256":  "89D1D4035F27C476F86DD3421C2D382BB9519F8F56D6139BB077F78C891E7F1F"
+    },
+    {
+        "Name":  "boundary-P04-721x443-folded-auto-font1.3-density2.7-no-selector-null.png",
+        "Bytes":  88145,
+        "SHA256":  "155183C8549447C1DB07A987160DE6CC3CCD1AAC080B9C7AA1DDED4818CDCC77"
+    },
+    {
+        "Name":  "boundary-P04-721x443-folded-auto-font1.3-density2.7-no-selector-wave.png",
+        "Bytes":  99557,
+        "SHA256":  "882F4D1CDC0B782693F7FAE58E077E77A6F5575022DC7041EF97C663A9E6A3A8"
+    },
+    {
+        "Name":  "boundary-P04-721x443-folded-manual-font1.3-density2.7-no-selector-null.png",
+        "Bytes":  84983,
+        "SHA256":  "4E680D630EEA2E58540F70F26F171B84A75905CA2273C17F290CD1CFF4880697"
+    },
+    {
+        "Name":  "boundary-P04-721x443-folded-manual-font1.3-density2.7-no-selector-wave.png",
+        "Bytes":  95597,
+        "SHA256":  "2A15111BEC4ABA4E2C0385D3363811D102789D0812C32F144A34E78120AD1A0C"
+    },
+    {
+        "Name":  "boundary-P04-722x443-folded-auto-font1.3-density2.7-no-selector-null.png",
+        "Bytes":  88155,
+        "SHA256":  "5AAA75DE5BD03C45185B19C787512388EAE869CDC4D4AF325E100BE1ECBA9CBF"
+    },
+    {
+        "Name":  "boundary-P04-722x443-folded-auto-font1.3-density2.7-no-selector-wave.png",
+        "Bytes":  98028,
+        "SHA256":  "21CDC1F40F858FA751C37339B9BDD319F2739A5E628759E30961A84206E6EE82"
+    },
+    {
+        "Name":  "boundary-P04-722x443-folded-manual-font1.3-density2.7-no-selector-null.png",
+        "Bytes":  84653,
+        "SHA256":  "C2FBBDD10AEBF3629A40DD5AE18433AD392212612CCA5AFD74B18DF84B79B109"
+    },
+    {
+        "Name":  "boundary-P04-722x443-folded-manual-font1.3-density2.7-no-selector-wave.png",
+        "Bytes":  94679,
+        "SHA256":  "614160B7DF2DA040E8A1BC0ADDB64BF6EA5E4745140C266F9B7939F49A726A07"
+    },
+    {
+        "Name":  "boundary-P04-740x608-unfolded-auto-font1.3-density2.7-no-selector-null.png",
+        "Bytes":  137273,
+        "SHA256":  "D02589CD259CAFF4E22F03D2395F2A754BFC7E51F0689E4C727C9574D8BDA2AF"
+    },
+    {
+        "Name":  "boundary-P04-740x608-unfolded-auto-font1.3-density2.7-no-selector-wave.png",
+        "Bytes":  161413,
+        "SHA256":  "2A4DD21100B8171E4EEF5F72F35D743D8E2343AB70035E975E44C1AB29FA7742"
+    },
+    {
+        "Name":  "boundary-P04-740x608-unfolded-manual-font1.3-density2.7-no-selector-null.png",
+        "Bytes":  130042,
+        "SHA256":  "6762CF2D709D0CAEA831A1B7DCBF10E446ACCB91FCC30D0F5E5E5E2E3F6CFD4D"
+    },
+    {
+        "Name":  "boundary-P04-740x608-unfolded-manual-font1.3-density2.7-no-selector-wave.png",
+        "Bytes":  154245,
+        "SHA256":  "18F69A95A4BCFE197EF33BBA8B940030763C023223BA50D6BC7259F6B4AB91C3"
+    },
+    {
+        "Name":  "boundary-P04-852x883-unfolded-auto-font1.3-density2.7-win-null.png",
+        "Bytes":  159012,
+        "SHA256":  "74455FA91DA8DA8F7AF42AB38F3AA9234C46418DDEC4ED79AE710D1EC4E6881C"
+    },
+    {
+        "Name":  "boundary-P04-852x883-unfolded-auto-font1.3-density2.7-win-wave.png",
+        "Bytes":  188623,
+        "SHA256":  "CBD0225DADBC154F53B30C534E4E505FD1F8D480272F54A479FB3E92669EA331"
+    },
+    {
+        "Name":  "boundary-P04-852x883-unfolded-manual-font1.3-density2.7-win-null.png",
+        "Bytes":  151339,
+        "SHA256":  "C63E8C697F78CC2EE589F6CB314295438BA5611E815C80409CCB7851600CB12F"
+    },
+    {
+        "Name":  "boundary-P04-852x883-unfolded-manual-font1.3-density2.7-win-wave.png",
+        "Bytes":  180731,
+        "SHA256":  "CD91A3151E8E9FBC1DEA37A603EAA1B833C6F72B9BBCE07241940A13ED95E722"
+    },
+    {
+        "Name":  "boundary-P04-970x443-folded-auto-font1.3-density2.7-win-null.png",
+        "Bytes":  104199,
+        "SHA256":  "709050FEC4CF21852BD2C79CAABF98D515D35D9F6A52F85A528AA0B6BA940D6D"
+    },
+    {
+        "Name":  "boundary-P04-970x443-folded-auto-font1.3-density2.7-win-wave.png",
+        "Bytes":  127203,
+        "SHA256":  "B794A19D3791DB96AC89C4721B08F7F70CDAE8027884C0FF383B956234DAB9E7"
+    },
+    {
+        "Name":  "boundary-P04-970x443-folded-manual-font1.3-density2.7-win-null.png",
+        "Bytes":  100569,
+        "SHA256":  "3EB1773DF0C2FFC6315205E1FE953B8C7880DA57C90EF227CC0F2AC53896EB22"
+    },
+    {
+        "Name":  "boundary-P04-970x443-folded-manual-font1.3-density2.7-win-wave.png",
+        "Bytes":  123492,
+        "SHA256":  "C800ABEABCB4F5E95B33E8D0A777844120EA86A12C9D72B9E66E0E5FA4AEE36E"
+    },
+    {
+        "Name":  "fold7-mixer-600x800-unfolded-auto-font1.0-density1.0.png",
+        "Bytes":  35532,
+        "SHA256":  "BF71C4497A12462ECDC85ABFAAA54218B271FBD9D57228FC507F7E2FB687CEE8"
+    },
+    {
+        "Name":  "fold7-mixer-600x800-unfolded-auto-font1.0-density1.5.png",
+        "Bytes":  64814,
+        "SHA256":  "00C2CE4672DDC2E66B54D8A63FB8EB8E2F4793875B9D02D1F7806B2BA613F271"
+    },
+    {
+        "Name":  "fold7-mixer-600x800-unfolded-auto-font1.3-density1.0.png",
+        "Bytes":  37434,
+        "SHA256":  "1AE0EDC830462FCBCA3863F6E2062930018C2487539B6429595A4775A9DCE5E2"
+    },
+    {
+        "Name":  "fold7-mixer-600x800-unfolded-auto-font1.3-density1.5.png",
+        "Bytes":  69475,
+        "SHA256":  "D390DACA6F43D5B51863869D56C9DBF25C385064D3D06A5F6336F7D0BDEA74F7"
+    },
+    {
+        "Name":  "fold7-mixer-600x800-unfolded-manual-font1.0-density1.0.png",
+        "Bytes":  33374,
+        "SHA256":  "BF1B0B3D7AB040CF91D0691D9A31B90DB24D6120EC4D07B517164707F7AAA165"
+    },
+    {
+        "Name":  "fold7-mixer-600x800-unfolded-manual-font1.0-density1.5.png",
+        "Bytes":  61391,
+        "SHA256":  "0E331BAD539B786EDADA00B7BB5CB52C8087E6E48097DF34B92619A0252ED675"
+    },
+    {
+        "Name":  "fold7-mixer-600x800-unfolded-manual-font1.3-density1.0.png",
+        "Bytes":  35094,
+        "SHA256":  "2EF3770004737A2081F4B332CA4F9AC09507BDC1C7738F3146C4D18C6D25C0B1"
+    },
+    {
+        "Name":  "fold7-mixer-600x800-unfolded-manual-font1.3-density1.5.png",
+        "Bytes":  65875,
+        "SHA256":  "C8205F60E9EFFDA49503037EBBD153046418BC3AC75458D17639C0DCF48C0FCC"
+    },
+    {
+        "Name":  "fold7-mixer-852x883-unfolded-auto-font1.0-density1.0.png",
+        "Bytes":  48432,
+        "SHA256":  "E164924C0826B2403D0EFFC3147E4AE01966A4F637EDCEA61D6D3C7B2B9C74E0"
+    },
+    {
+        "Name":  "fold7-mixer-852x883-unfolded-auto-font1.3-density1.0.png",
+        "Bytes":  50691,
+        "SHA256":  "C846A45707586FD723B2627603951CCCBEF924DEA7BFC9B2FF861AECD4F1C2D9"
+    },
+    {
+        "Name":  "fold7-mixer-852x883-unfolded-manual-font1.0-density1.0.png",
+        "Bytes":  45956,
+        "SHA256":  "7E4BE3925AE57BD35795954FC3659697735DC4D2CE9D5DCE339A826D695E97B4"
+    },
+    {
+        "Name":  "fold7-mixer-852x883-unfolded-manual-font1.3-density1.0.png",
+        "Bytes":  48149,
+        "SHA256":  "26EA6492F03E4F7A803341DB81D745C2AD9B0FEBF270A9D140D766276BD78D59"
+    },
+    {
+        "Name":  "fold7-mixer-970x443-folded-auto-font1.0-density1.0.png",
+        "Bytes":  29317,
+        "SHA256":  "5E6C33DE6B30052E0431239DBD3983F11AB74E4ACAE58ABBB645C13327A360C6"
+    },
+    {
+        "Name":  "fold7-mixer-970x443-folded-auto-font1.3-density1.0.png",
+        "Bytes":  32766,
+        "SHA256":  "C3C8FDFC2519A537CAC16DD1A092263C58ED7E53F00C1C3C2B50E758A829E2A9"
+    },
+    {
+        "Name":  "fold7-mixer-970x443-folded-manual-font1.0-density1.0.png",
+        "Bytes":  28090,
+        "SHA256":  "A857E6BFCB678B94B8AE6F5923C61959DF44DF519ABB8F5CEA2C19E178F3C180"
+    },
+    {
+        "Name":  "fold7-mixer-970x443-folded-manual-font1.3-density1.0.png",
+        "Bytes":  31553,
+        "SHA256":  "A543A0C459043FC81DD31DF31BBBABAD13A705AEB0BC6CE459F0F1F9E1312A72"
+    }
+]

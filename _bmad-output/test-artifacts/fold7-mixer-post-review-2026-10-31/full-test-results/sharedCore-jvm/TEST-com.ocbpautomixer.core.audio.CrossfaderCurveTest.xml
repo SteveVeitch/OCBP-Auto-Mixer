@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.audio.CrossfaderCurveTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:10:14.167Z" hostname="RIP-ROGPC" time="0.038">
+  <properties/>
+  <testcase name="position 1 is fully Deck 2, silent Deck 1[jvm]" classname="com.ocbpautomixer.core.audio.CrossfaderCurveTest" time="0.035"/>
+  <testcase name="gains are monotonic across the position range - deck1 decreases, deck2 increases[jvm]" classname="com.ocbpautomixer.core.audio.CrossfaderCurveTest" time="0.0"/>
+  <testcase name="a NaN position fails closed to identity gains for both decks[jvm]" classname="com.ocbpautomixer.core.audio.CrossfaderCurveTest" time="0.001"/>
+  <testcase name="out-of-range positions clamp to the valid 0 to 1 range before evaluation[jvm]" classname="com.ocbpautomixer.core.audio.CrossfaderCurveTest" time="0.0"/>
+  <testcase name="position 0-5 (the MixerState default) is the equal-power center, both decks at cos-sin of pi over 4[jvm]" classname="com.ocbpautomixer.core.audio.CrossfaderCurveTest" time="0.0"/>
+  <testcase name="endpoint positions produce a BIT-EXACT silent deck - AC-3 snap, not cos-of-pi-over-2 residue[jvm]" classname="com.ocbpautomixer.core.audio.CrossfaderCurveTest" time="0.001"/>
+  <testcase name="position 0 is fully Deck 1, silent Deck 2[jvm]" classname="com.ocbpautomixer.core.audio.CrossfaderCurveTest" time="0.0"/>
+  <testcase name="always returns an entry for both decks[jvm]" classname="com.ocbpautomixer.core.audio.CrossfaderCurveTest" time="0.0"/>
+  <testcase name="every tested position is equal-power - deck1Gain squared plus deck2Gain squared is approximately 1[jvm]" classname="com.ocbpautomixer.core.audio.CrossfaderCurveTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

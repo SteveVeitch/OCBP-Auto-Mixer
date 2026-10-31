@@ -1,0 +1,116 @@
+﻿> Task :sharedCore:kmpPartiallyResolvedDependenciesChecker
+> Task :sharedCore:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :sharedCore:generateCommonMainAppDatabaseInterface UP-TO-DATE
+> Task :composeApp:checkDesktopMainComposeLibrariesCompatibility
+> Task :sharedCore:compileKotlinJvm UP-TO-DATE
+> Task :sharedCore:compileJvmMainJava NO-SOURCE
+> Task :sharedCore:jvmProcessResources NO-SOURCE
+> Task :sharedCore:processJvmMainResources SKIPPED
+> Task :sharedCore:jvmMainClasses UP-TO-DATE
+> Task :sharedCore:jvmJar UP-TO-DATE
+> Task :platformAudio:kmpPartiallyResolvedDependenciesChecker
+> Task :platformAudio:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :platformAudio:compileKotlinDesktop UP-TO-DATE
+> Task :platformAudio:compileDesktopMainJava NO-SOURCE
+> Task :platformAudio:desktopProcessResources UP-TO-DATE
+> Task :platformAudio:processDesktopMainResources SKIPPED
+> Task :platformAudio:desktopMainClasses UP-TO-DATE
+> Task :platformAudio:desktopJar UP-TO-DATE
+> Task :composeApp:kmpPartiallyResolvedDependenciesChecker
+> Task :composeApp:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :composeApp:convertXmlValueResourcesForCommonMain NO-SOURCE
+> Task :composeApp:copyNonXmlValueResourcesForCommonMain NO-SOURCE
+> Task :composeApp:prepareComposeResourcesTaskForCommonMain NO-SOURCE
+> Task :composeApp:generateResourceAccessorsForCommonMain SKIPPED
+> Task :composeApp:convertXmlValueResourcesForDesktopMain NO-SOURCE
+> Task :composeApp:copyNonXmlValueResourcesForDesktopMain NO-SOURCE
+> Task :composeApp:prepareComposeResourcesTaskForDesktopMain NO-SOURCE
+> Task :composeApp:generateResourceAccessorsForDesktopMain SKIPPED
+> Task :composeApp:generateActualResourceCollectorsForDesktopMain SKIPPED
+> Task :composeApp:generateComposeResClass SKIPPED
+> Task :composeApp:generateExpectResourceCollectorsForCommonMain SKIPPED
+> Task :composeApp:compileKotlinDesktop UP-TO-DATE
+> Task :composeApp:compileDesktopMainJava NO-SOURCE
+> Task :composeApp:checkDesktopTestComposeLibrariesCompatibility
+> Task :composeApp:assembleDesktopMainResources UP-TO-DATE
+> Task :composeApp:desktopProcessResources UP-TO-DATE
+> Task :composeApp:processDesktopMainResources SKIPPED
+> Task :composeApp:desktopMainClasses UP-TO-DATE
+> Task :composeApp:desktopJar UP-TO-DATE
+> Task :composeApp:convertXmlValueResourcesForCommonTest NO-SOURCE
+> Task :composeApp:copyNonXmlValueResourcesForCommonTest NO-SOURCE
+> Task :composeApp:prepareComposeResourcesTaskForCommonTest NO-SOURCE
+> Task :composeApp:generateResourceAccessorsForCommonTest SKIPPED
+> Task :composeApp:convertXmlValueResourcesForDesktopTest NO-SOURCE
+> Task :composeApp:copyNonXmlValueResourcesForDesktopTest NO-SOURCE
+> Task :composeApp:prepareComposeResourcesTaskForDesktopTest NO-SOURCE
+> Task :composeApp:generateResourceAccessorsForDesktopTest SKIPPED
+> Task :composeApp:assembleDesktopTestResources UP-TO-DATE
+> Task :composeApp:desktopTestProcessResources UP-TO-DATE
+> Task :composeApp:processDesktopTestResources SKIPPED
+
+> Task :composeApp:compileTestKotlinDesktop
+w: file:///C:/Users/steve/Documents/OCBP%20Auto%20Mixer/composeApp/src/desktopTest/kotlin/com/ocbpautomixer/app/MixerLayoutTest.kt:92:9 'fun runSkikoComposeUiTest(size: Size = ..., density: Density = ..., effectContext: CoroutineContext = ..., runTestContext: CoroutineContext = ..., testTimeout: Duration = ..., block: suspend SkikoComposeUiTest.() -> Unit): Unit' is deprecated. Use `androidx.compose.ui.test.v2.runSkikoComposeUiTest` instead. The v2 APIs use `StandardTestDispatcher` by default to better simulate production behavior where coroutines are queued rather than executed immediately.
+
+> Task :composeApp:compileDesktopTestJava NO-SOURCE
+> Task :composeApp:desktopTestClasses
+
+> Task :composeApp:desktopTest
+
+MixerLayoutTest[desktop] > rendererRootAndCompleteNormalControlsAreContained[852x883dp-UNFOLDED-Windows-AUTO-font1.3-density1.0][desktop] FAILED
+    java.lang.AssertionError at MixerLayoutTest.kt:797
+        Caused by: java.lang.AssertionError at MixerLayoutTest.kt:797
+
+MixerLayoutTest[desktop] > rendererRootAndCompleteNormalControlsAreContained[600x800dp-UNFOLDED-Android-no-selector-AUTO-font1.3-density1.0][desktop] FAILED
+    java.lang.AssertionError at MixerLayoutTest.kt:797
+        Caused by: java.lang.AssertionError at MixerLayoutTest.kt:797
+
+MixerLayoutTest[desktop] > rendererRootAndCompleteNormalControlsAreContained[970x443dp-FOLDED-Windows-AUTO-font1.3-density1.0][desktop] FAILED
+    java.lang.AssertionError at MixerLayoutTest.kt:797
+        Caused by: java.lang.AssertionError at MixerLayoutTest.kt:797
+
+MixerLayoutTest[desktop] > rendererRootAndCompleteNormalControlsAreContained[600x800dp-UNFOLDED-Android-no-selector-AUTO-font1.3-density1.5][desktop] FAILED
+    java.lang.AssertionError at MixerLayoutTest.kt:797
+        Caused by: java.lang.AssertionError at MixerLayoutTest.kt:797
+
+MixerLayoutTest[desktop] > rendererRootAndCompleteNormalControlsAreContained[852x883dp-UNFOLDED-Windows-manual-font1.3-density1.0][desktop] FAILED
+    java.lang.AssertionError at MixerLayoutTest.kt:797
+        Caused by: java.lang.AssertionError at MixerLayoutTest.kt:797
+
+MixerLayoutTest[desktop] > rendererRootAndCompleteNormalControlsAreContained[600x800dp-UNFOLDED-Android-no-selector-manual-font1.3-density1.0][desktop] FAILED
+    java.lang.AssertionError at MixerLayoutTest.kt:797
+        Caused by: java.lang.AssertionError at MixerLayoutTest.kt:797
+
+MixerLayoutTest[desktop] > rendererRootAndCompleteNormalControlsAreContained[970x443dp-FOLDED-Windows-manual-font1.3-density1.0][desktop] FAILED
+    java.lang.AssertionError at MixerLayoutTest.kt:797
+        Caused by: java.lang.AssertionError at MixerLayoutTest.kt:797
+
+MixerLayoutTest[desktop] > rendererRootAndCompleteNormalControlsAreContained[600x800dp-UNFOLDED-Android-no-selector-manual-font1.3-density1.5][desktop] FAILED
+    java.lang.AssertionError at MixerLayoutTest.kt:797
+        Caused by: java.lang.AssertionError at MixerLayoutTest.kt:797
+.\gradlew.bat : 
+At line:2 char:1
++ .\gradlew.bat :composeApp:desktopTest --tests '*MixerLayoutTest.rende ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+16 tests completed, 8 failed
+
+> Task :composeApp:desktopTest FAILED
+
+
+[Incubating] Problems report is available at: file:///C:/Users/steve/Documents/OCBP%20Auto%20Mixer/build/reports/problems/problems-report.html
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':composeApp:desktopTest'.
+> There were failing tests. See the report at: 
+file:///C:/Users/steve/Documents/OCBP%20Auto%20Mixer/composeApp/build/reports/tests/desktopTest/index.html
+
+* Try:
+> Run with --scan to get full insights.
+
+BUILD FAILED in 6s
+19 actionable tasks: 7 executed, 12 up-to-date
+

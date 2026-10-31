@@ -577,3 +577,15 @@ Review of the Task 7.1 tempo-reset patch (`DeckTrackLoaded` writes `tempo = 1.0f
   reconcile measured-grid rate with BPM lock/sync while preserving picker scoring, tags and the
   one-source/frame-space invariants. It is not patched within this derivation-only story (AC-9).
   Evidence: `_bmad-output/test-artifacts/story-6-5-review-2026-10-30.md`.
+
+## Deferred from: Fold7 mixer control layout quick-dev review (2026-10-31)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-fold7-mixer-control-layout.md`
+  summary: Progress seek ignores movement carried only by the final release event.
+  evidence: Baseline ProgressLine already updates preview only while pressed and commits the stored preview on release; the independent compiled renderer probe pressed at25% and released at75% without a move event, seeking5,556,000 instead of16,668,000 frames in the463-second fixture. Pre-existing, not introduced by the header-timer relayout.
+- source_spec: `_bmad-output/implementation-artifacts/spec-fold7-mixer-control-layout.md`
+  summary: CUE can stay inert after pending analysis becomes ready because its pointer coroutine retains the original disabled state.
+  evidence: Baseline CueButton uses pointerInput(Unit) with captured enabled; a first pending-state tap followed by BPM/grid resolution and an enabled-looking tap emitted zero CUE callbacks in the independent probe. Pre-existing manual-transport state-refresh bug; not changed by the relayout.
+- source_spec: `_bmad-output/implementation-artifacts/spec-fold7-mixer-control-layout.md`
+  summary: Recalled folded crossfader overlays and intercepts the shared transport buttons.
+  evidence: Independent970×443dp/font1.3 probe measured Skip overlapping the crossfader by48×40dp; the baseline overlay and transport are already bottom-centred in the same Box, with an equal or larger collision under the older padding. Pre-existing overlay-placement issue; not fixed in this layout request.

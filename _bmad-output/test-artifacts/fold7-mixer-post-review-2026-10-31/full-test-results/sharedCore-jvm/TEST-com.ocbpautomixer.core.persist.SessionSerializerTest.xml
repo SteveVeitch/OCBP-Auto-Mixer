@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.persist.SessionSerializerTest" tests="18" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.708Z" hostname="RIP-ROGPC" time="0.006">
+  <properties/>
+  <testcase name="EqBand enum round-trips[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.002"/>
+  <testcase name="EqState round-trips[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.0"/>
+  <testcase name="epoch re-anchor fields survive round-trip[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.0"/>
+  <testcase name="DeckState cue fields round-trip with the transient held flag reset (Story 5_11 P-6)[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.0"/>
+  <testcase name="BeatGrid round-trips[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.0"/>
+  <testcase name="DeckTransportState enum round-trips[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.0"/>
+  <testcase name="DeckId enum round-trips[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.0"/>
+  <testcase name="empty string returns null from deserialize and clean default from deserializeOrFallback[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.0"/>
+  <testcase name="MixerState default round-trips[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.001"/>
+  <testcase name="unknown schema version throws via deserialize and falls back via deserializeOrFallback[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.0"/>
+  <testcase name="DeckState round-trips with all fields populated[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.0"/>
+  <testcase name="session with active plan and history round-trips[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.001"/>
+  <testcase name="empty session round-trips[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.0"/>
+  <testcase name="malformed JSON returns null from deserialize and clean default from deserializeOrFallback[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.0"/>
+  <testcase name="mid-transition snapshot round-trips with epoch progress[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.0"/>
+  <testcase name="ControlId enum round-trips[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.0"/>
+  <testcase name="MixerState round-trips with both decks populated[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.0"/>
+  <testcase name="json with unknown fields is forward-compatible[jvm]" classname="com.ocbpautomixer.core.persist.SessionSerializerTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

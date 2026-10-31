@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" tests="21" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:01.488Z" hostname="RIP-ROGPC" time="0.257">
+  <properties/>
+  <testcase name="Story 6_5 AC-6 - a doc without the derivation fingerprint decodes as stale[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.077"/>
+  <testcase name="Story 6_5 review D2 - four quantised beats cannot claim four-frame precision[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.035"/>
+  <testcase name="codec - a doc round-trips and hostile bytes fail closed to null[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.001"/>
+  <testcase name="Story 6_5 AC-1 - a cell-quantised steady train fits the true interval, not the 10 ms cell[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.015"/>
+  <testcase name="code review 2026-10-19 - a Downbeat candidate on the steady grid becomes the anchor[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.001"/>
+  <testcase name="AC-3 - an uneven sparse capture is marked LOW_CONFIDENCE rather than trusted[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.0"/>
+  <testcase name="Story 6_5 AC-2 - off-beat onsets do not drag the fit off the beat[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.003"/>
+  <testcase name="fail-closed - degenerate and undersized inputs are marked, never thrown[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.001"/>
+  <testcase name="Story 6_5 AC-3 - a locally regular pickup cannot re-anchor the fitted steady grid[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.002"/>
+  <testcase name="Story 6_5 review P2 - measured commit provenance round-trips without granting stale quality[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.001"/>
+  <testcase name="AC-1 - derivation is deterministic - identical input yields byte-identical docs[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.002"/>
+  <testcase name="Story 6_5 AC-2 - a long quantised train keeps a steady region spanning the whole track[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.001"/>
+  <testcase name="Story 6_5 review P6 - quantised fixtures include a non-cell-aligned source start[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.002"/>
+  <testcase name="Story 6_5 review P4 - confidence describes the rounded stored grid even on a long track[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.097"/>
+  <testcase name="Story 6_5 review D2 - quantisation precision also budgets the final rounding error[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.002"/>
+  <testcase name="code review 2026-10-19 - a measured interval that disagrees with the reference BPM is flagged, never MEASURED[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.002"/>
+  <testcase name="Story 6_5 AC-1 - the PAY ATTENTION period 16 444 is fitted, not 16 320[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.002"/>
+  <testcase name="AC-2 - an off-grid intro resolves the anchor to the first steady beat, not frame zero[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.0"/>
+  <testcase name="Story 6_5 AC-5 - adoption requires agreement within 2 percent of the reference BPM[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.004"/>
+  <testcase name="Story 6_5 review P3 - fitting cannot escape the plausible tempo band[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.007"/>
+  <testcase name="AC-1 - a steady tempo yields the measured interval and a MEASURED grid[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridDerivationTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

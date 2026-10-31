@@ -1,0 +1,177 @@
+﻿[
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-fader-green-results-2026-10-31.xml",
+        "Bytes":  3373,
+        "SHA256":  "E1FBB8617840EE83F41AE32C206C812209169C70343A89D55CC29DFC20452564"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-fader-red-results-2026-10-31.xml",
+        "Bytes":  25866,
+        "SHA256":  "60A5A2551F565465403BBA36A9964D99E36C3BE7DD85A90DEE983C9C1CFF40A4"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-600x800-unfolded-auto-font1.0-density1.0.png",
+        "Bytes":  35532,
+        "SHA256":  "BF71C4497A12462ECDC85ABFAAA54218B271FBD9D57228FC507F7E2FB687CEE8"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-600x800-unfolded-auto-font1.0-density1.5.png",
+        "Bytes":  64814,
+        "SHA256":  "00C2CE4672DDC2E66B54D8A63FB8EB8E2F4793875B9D02D1F7806B2BA613F271"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-600x800-unfolded-auto-font1.3-density1.0.png",
+        "Bytes":  37434,
+        "SHA256":  "1AE0EDC830462FCBCA3863F6E2062930018C2487539B6429595A4775A9DCE5E2"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-600x800-unfolded-auto-font1.3-density1.5.png",
+        "Bytes":  69475,
+        "SHA256":  "D390DACA6F43D5B51863869D56C9DBF25C385064D3D06A5F6336F7D0BDEA74F7"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-600x800-unfolded-manual-font1.0-density1.0.png",
+        "Bytes":  33374,
+        "SHA256":  "BF1B0B3D7AB040CF91D0691D9A31B90DB24D6120EC4D07B517164707F7AAA165"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-600x800-unfolded-manual-font1.0-density1.5.png",
+        "Bytes":  61391,
+        "SHA256":  "0E331BAD539B786EDADA00B7BB5CB52C8087E6E48097DF34B92619A0252ED675"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-600x800-unfolded-manual-font1.3-density1.0.png",
+        "Bytes":  35094,
+        "SHA256":  "2EF3770004737A2081F4B332CA4F9AC09507BDC1C7738F3146C4D18C6D25C0B1"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-600x800-unfolded-manual-font1.3-density1.5.png",
+        "Bytes":  65875,
+        "SHA256":  "C8205F60E9EFFDA49503037EBBD153046418BC3AC75458D17639C0DCF48C0FCC"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-852x883-unfolded-auto-font1.0-density1.0.png",
+        "Bytes":  48432,
+        "SHA256":  "E164924C0826B2403D0EFFC3147E4AE01966A4F637EDCEA61D6D3C7B2B9C74E0"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-852x883-unfolded-auto-font1.3-density1.0.png",
+        "Bytes":  50691,
+        "SHA256":  "C846A45707586FD723B2627603951CCCBEF924DEA7BFC9B2FF861AECD4F1C2D9"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-852x883-unfolded-manual-font1.0-density1.0.png",
+        "Bytes":  45956,
+        "SHA256":  "7E4BE3925AE57BD35795954FC3659697735DC4D2CE9D5DCE339A826D695E97B4"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-852x883-unfolded-manual-font1.3-density1.0.png",
+        "Bytes":  48149,
+        "SHA256":  "26EA6492F03E4F7A803341DB81D745C2AD9B0FEBF270A9D140D766276BD78D59"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-970x443-folded-auto-font1.0-density1.0.png",
+        "Bytes":  29317,
+        "SHA256":  "5E6C33DE6B30052E0431239DBD3983F11AB74E4ACAE58ABBB645C13327A360C6"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-970x443-folded-auto-font1.3-density1.0.png",
+        "Bytes":  32766,
+        "SHA256":  "C3C8FDFC2519A537CAC16DD1A092263C58ED7E53F00C1C3C2B50E758A829E2A9"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-970x443-folded-manual-font1.0-density1.0.png",
+        "Bytes":  28090,
+        "SHA256":  "A857E6BFCB678B94B8AE6F5923C61959DF44DF519ABB8F5CEA2C19E178F3C180"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-970x443-folded-manual-font1.3-density1.0.png",
+        "Bytes":  31553,
+        "SHA256":  "A543A0C459043FC81DD31DF31BBBABAD13A705AEB0BC6CE459F0F1F9E1312A72"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-full-verification-2026-10-31.log",
+        "Bytes":  293292,
+        "SHA256":  "F15A6F2453881348E65715AD2FE6238D85B20A4D15E0100D57CF8D5E0B0C87FE"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-jdk17-gradle-2026-10-31.log",
+        "Bytes":  584,
+        "SHA256":  "FDDDD26F1CAD173709FEB6C987B2063E06B7505F222860E71CB32A22150F45F9"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-layout-green-2026-10-31.log",
+        "Bytes":  3274,
+        "SHA256":  "20148A8118D2F6D9E71B1235615D3EE3263C775CEFD45C82DEC3F6925FB825A6"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-layout-green-results-2026-10-31.xml",
+        "Bytes":  65016,
+        "SHA256":  "1B09F1D56F96C3F5DE5569471C5DEB93996E03B1AEC4D042AEBC33323C58F087"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-layout-red-2026-10-31.log",
+        "Bytes":  23319,
+        "SHA256":  "FF04474E553224A52D9DE8ABC90E3F0C865C0F37F415CCDCFF15432E8C56B3C6"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-layout-red-results-2026-10-31.xml",
+        "Bytes":  754149,
+        "SHA256":  "22D55CA43B239122347D98D11356E6EB8C4281DEF67D1B212400CA273B696239"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-suite-summary-2026-10-31.json",
+        "Bytes":  622,
+        "SHA256":  "755F08546AF33F23A1FBA9AC198899464D53323D362A465F1A5EF58830228699"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-mixer-viewport-bounds-2026-10-31.csv",
+        "Bytes":  2936,
+        "SHA256":  "B7752837C9AF918128B8ED04D310F8F75516D6CBD6ADA8C1DBA18BCCA9893DB8"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-tempo-label-red-2026-10-31.log",
+        "Bytes":  7019,
+        "SHA256":  "E4DFBE31F80494C77F7641458D14D1163A39148F1A4E16BA30490F1526CF4163"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-tempo-label-red-results-2026-10-31.xml",
+        "Bytes":  101730,
+        "SHA256":  "52C66BB3385AFFBEFA266EC7004124F8B49C46760EF68CC887C23175673FFC1A"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-tempo-t-label-red-2026-10-31.log",
+        "Bytes":  9272,
+        "SHA256":  "26BC10F46E25532C58BDEA6A38E821A0246BAD3F72A45E00B459B89929CDC562"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\test-artifacts\\fold7-tempo-t-label-red-results-2026-10-31.xml",
+        "Bytes":  208368,
+        "SHA256":  "F3051AC1ED63D29228FC8B93FB26D1C89B9E7782E2A76106365871D507D78F39"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\implementation-artifacts\\deferred-work.md",
+        "Bytes":  133915,
+        "SHA256":  "6C8922FC3963DB9D59931ECF27AD763F30B9CBAFB13936A2F7AD2959FBD6479A"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\routines\\logs\\fold7-mixer-control-layout-2026-10-31.md",
+        "Bytes":  4338,
+        "SHA256":  "934A9288646CAEFD05DE2245A406D6673CCD8BC7C40B1456BF1C1C3280D9ECBC"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\routines\\logs\\fold7-mixer-control-layout-implementation-2026-10-31.md",
+        "Bytes":  7160,
+        "SHA256":  "8AC8DE6F0D31C2C0B9DD05CBBFE6C2BAC628493B10D882E3AA3151C7E17C9F5E"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\planning-artifacts\\ux-designs\\ux-OCBP Auto Mixer-2026-08-13\\mockups\\mixer-control-relayout.html",
+        "Bytes":  28293,
+        "SHA256":  "457C929C030A0B9E6B21C686D3E7C8487546CE8FBB8B6530C71196835749B19A"
+    },
+    {
+        "Path":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\_bmad-output\\planning-artifacts\\ux-designs\\ux-OCBP Auto Mixer-2026-08-13\\mockups\\mixer-control-relayout.png",
+        "Bytes":  73624,
+        "SHA256":  "83B8FBA7E054D405CAD3306787C5C96FC8D05F9096DB7E764C6AA19028B20F51"
+    }
+]

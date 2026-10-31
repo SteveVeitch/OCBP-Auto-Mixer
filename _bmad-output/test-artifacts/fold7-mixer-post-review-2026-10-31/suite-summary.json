@@ -1,0 +1,29 @@
+﻿[
+    {
+        "Module":  "sharedCore:jvmTest",
+        "Suites":  46,
+        "Tests":  725,
+        "Passed":  725,
+        "Failures":  0,
+        "Errors":  0,
+        "Skipped":  0
+    },
+    {
+        "Module":  "platformAudio:desktopTest",
+        "Suites":  17,
+        "Tests":  152,
+        "Passed":  149,
+        "Failures":  0,
+        "Errors":  0,
+        "Skipped":  3
+    },
+    {
+        "Module":  "composeApp:desktopTest",
+        "Suites":  18,
+        "Tests":  473,
+        "Passed":  473,
+        "Failures":  0,
+        "Errors":  0,
+        "Skipped":  0
+    }
+]

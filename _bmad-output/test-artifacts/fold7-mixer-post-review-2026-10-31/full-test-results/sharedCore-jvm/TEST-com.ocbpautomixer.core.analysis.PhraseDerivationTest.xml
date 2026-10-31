@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.analysis.PhraseDerivationTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:01.815Z" hostname="RIP-ROGPC" time="0.103">
+  <properties/>
+  <testcase name="map labels relative novelty changes in true four-bar blocks[jvm]" classname="com.ocbpautomixer.core.analysis.PhraseDerivationTest" time="0.073"/>
+  <testcase name="labels and confidence are independent of novelty amplitude[jvm]" classname="com.ocbpautomixer.core.analysis.PhraseDerivationTest" time="0.001"/>
+  <testcase name="weak invalid short and fallback captures produce explicit untrusted markers[jvm]" classname="com.ocbpautomixer.core.analysis.PhraseDerivationTest" time="0.001"/>
+  <testcase name="all spans agree with bar counts and stay inside the captured source[jvm]" classname="com.ocbpautomixer.core.analysis.PhraseDerivationTest" time="0.001"/>
+  <testcase name="codec rejects unordered invalid and stale maps and round trips markers[jvm]" classname="com.ocbpautomixer.core.analysis.PhraseDerivationTest" time="0.027"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

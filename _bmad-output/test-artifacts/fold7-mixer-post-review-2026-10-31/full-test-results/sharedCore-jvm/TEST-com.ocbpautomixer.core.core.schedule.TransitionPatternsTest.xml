@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.core.schedule.TransitionPatternsTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.132Z" hostname="RIP-ROGPC" time="0.001">
+  <properties/>
+  <testcase name="eased crossfade builds two phases that tile the window back to back[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPatternsTest" time="0.0"/>
+  <testcase name="DeckEqAutomation shiftedBy translates every band by the pre-roll and returns this at zero[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPatternsTest" time="0.0"/>
+  <testcase name="eased crossfade rejects windows below two frames[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPatternsTest" time="0.001"/>
+  <testcase name="bass swap builds the same gain geometry with the low-end EQ lanes overlaid[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPatternsTest" time="0.0"/>
+  <testcase name="the classic pattern stays a single phase with the historical ramp pair - backward compat[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPatternsTest" time="0.0"/>
+  <testcase name="DeckEqAutomation rejects being empty and maps bands to their ramps[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPatternsTest" time="0.0"/>
+  <testcase name="bass swap rejects windows below two frames[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPatternsTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

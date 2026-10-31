@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.app.FaderTapToSetTest" tests="21" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:02:39.717Z" hostname="RIP-ROGPC" time="1.092">
+  <properties/>
+  <testcase name="masterVolumeKnob_dragRight_increasesRelativeToPreDragValue[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.625"/>
+  <testcase name="crossfader_touchBandExtendsBeyondTheDrawnTrack[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.027"/>
+  <testcase name="gainFader_dragPastSlop_movesRelativeToPreDragValue[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.12"/>
+  <testcase name="eqFader_doubleTap_atFullCut_toggles_to_flat[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.03"/>
+  <testcase name="masterVolumeKnob_doubleTap_togglesToZeroThenBackToLastNonZero[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.011"/>
+  <testcase name="eqFader_twoTapsBeyondTimeout_deliverNoValue[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.033"/>
+  <testcase name="eqFader_doubleTap_atFlat_toggles_to_fullCut[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.024"/>
+  <testcase name="crossfader_dragPastSlop_movesRelativeToPreDragValue[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.009"/>
+  <testcase name="crossfader_tapUnderSlop_setsAbsolutePosition[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.007"/>
+  <testcase name="tempoSlider_verticalDragIsRelativeAndReadsCurrentStateOnNextDrag[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.051"/>
+  <testcase name="eqFader_doubleTap_atAnyOtherValue_snapsToFullCut[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.018"/>
+  <testcase name="masterVolumeKnob_singleTap_deliversNoValue[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.009"/>
+  <testcase name="eqFader_dragPastSlop_movesRelativeToPreDragValue[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.022"/>
+  <testcase name="tempoSlider_verticalDragsRespectCommandBounds[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.031"/>
+  <testcase name="crossfader_purelyVerticalDragPastSlop_doesNotFireTapToSet[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.008"/>
+  <testcase name="eqFader_singleTap_deliversNoValue[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.018"/>
+  <testcase name="masterVolumeKnob_verticalDrag_doesNothing[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.009"/>
+  <testcase name="tempoSlider_tapUnderSlop_deliversNoValue[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.015"/>
+  <testcase name="headerScrubFrameProjectionClampsAndKeepsExactDurationEndpoints[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.002"/>
+  <testcase name="gainFader_doubleTap_atFlat_toggles_to_fullCut[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.017"/>
+  <testcase name="crossfader_touchBandStaysAtThe48dpA11yFloor[desktop]" classname="com.ocbpautomixer.app.FaderTapToSetTest" time="0.005"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

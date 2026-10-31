@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" tests="17" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:04.123Z" hostname="RIP-ROGPC" time="0.447">
+  <properties/>
+  <testcase name="complete cached rows stay instant across absent corrupt and weak structure[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.047"/>
+  <testcase name="Story 7_3 - measured rows and empty or unavailable captures are never promoted[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.037"/>
+  <testcase name="Story 7_3 - a weak capture keeps the committed grid and records a completed low-confidence marker[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.016"/>
+  <testcase name="legacy marker repair needs neither capture support nor a decodable source[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.014"/>
+  <testcase name="Story 7_3 - an active track is never captured and activation mid-capture discards the result[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.05"/>
+  <testcase name="structure documents do not rescue missing waveform or stale MVP analysis[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.014"/>
+  <testcase name="Story 6_5 - a stale measured marker repairs without a capture or a committed grid change[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.012"/>
+  <testcase name="optional capture preserves valid grid documents and cannot promote a different measured grid[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.051"/>
+  <testcase name="Story 6_5 - a legacy measured doc is stale, so the row is promotion-eligible again[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.018"/>
+  <testcase name="Story 7_3 - an inactive fallback track promotes grid phrase and outro from one capture[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.047"/>
+  <testcase name="an old optional capture cannot publish over new same-version analysis or range correction[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.028"/>
+  <testcase name="Story 6_5 review P2 - legacy measured range protection survives marker repair and persistence[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.007"/>
+  <testcase name="a failed optional capture leaves cached MVP usable and closes its decoder[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.008"/>
+  <testcase name="Story 6_5 review P1 - a rejected legacy measured fit clears trusted phrase and outro documents[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.034"/>
+  <testcase name="optional capture preserves MVP and tags and EMPTY completion converges without a fingerprint[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.029"/>
+  <testcase name="Story 6_5 review D2 - insufficient quantised precision is a completed nonblocking fallback[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.015"/>
+  <testcase name="Story 6_5 - a guard-rejected fit keeps the committed grid and records the fitted marker[jvm]" classname="com.ocbpautomixer.core.analysis.StructureDegradationResolverTest" time="0.018"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

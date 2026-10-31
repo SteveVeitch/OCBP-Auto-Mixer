@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.metadata.ManagedFolderNameTest" tests="14" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.583Z" hostname="RIP-ROGPC" time="0.023">
+  <properties/>
+  <testcase name="rejects Windows reserved device names bare and cased[jvm]" classname="com.ocbpautomixer.core.metadata.ManagedFolderNameTest" time="0.016"/>
+  <testcase name="rejects an empty name[jvm]" classname="com.ocbpautomixer.core.metadata.ManagedFolderNameTest" time="0.0"/>
+  <testcase name="rejects a trailing dot[jvm]" classname="com.ocbpautomixer.core.metadata.ManagedFolderNameTest" time="0.0"/>
+  <testcase name="invalid reasons are non-blank and contain no exclamation marks[jvm]" classname="com.ocbpautomixer.core.metadata.ManagedFolderNameTest" time="0.0"/>
+  <testcase name="rejects Windows reserved device names with an extension[jvm]" classname="com.ocbpautomixer.core.metadata.ManagedFolderNameTest" time="0.0"/>
+  <testcase name="accepts an ordinary name[jvm]" classname="com.ocbpautomixer.core.metadata.ManagedFolderNameTest" time="0.006"/>
+  <testcase name="a reserved-looking name that is actually longer is accepted[jvm]" classname="com.ocbpautomixer.core.metadata.ManagedFolderNameTest" time="0.0"/>
+  <testcase name="a trailing space is trimmed rather than rejected[jvm]" classname="com.ocbpautomixer.core.metadata.ManagedFolderNameTest" time="0.0"/>
+  <testcase name="rejects a name one character over the length cap[jvm]" classname="com.ocbpautomixer.core.metadata.ManagedFolderNameTest" time="0.0"/>
+  <testcase name="rejects each forbidden character[jvm]" classname="com.ocbpautomixer.core.metadata.ManagedFolderNameTest" time="0.0"/>
+  <testcase name="rejects a whitespace-only name[jvm]" classname="com.ocbpautomixer.core.metadata.ManagedFolderNameTest" time="0.0"/>
+  <testcase name="accepts a name at exactly the length cap[jvm]" classname="com.ocbpautomixer.core.metadata.ManagedFolderNameTest" time="0.001"/>
+  <testcase name="rejects ASCII control characters[jvm]" classname="com.ocbpautomixer.core.metadata.ManagedFolderNameTest" time="0.0"/>
+  <testcase name="trims leading and trailing whitespace before validating and storing[jvm]" classname="com.ocbpautomixer.core.metadata.ManagedFolderNameTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

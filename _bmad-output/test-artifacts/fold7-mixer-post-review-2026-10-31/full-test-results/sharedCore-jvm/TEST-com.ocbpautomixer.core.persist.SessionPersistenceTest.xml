@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.persist.SessionPersistenceTest" tests="12" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.702Z" hostname="RIP-ROGPC" time="0.005">
+  <properties/>
+  <testcase name="cold open with no persisted session reads null[jvm]" classname="com.ocbpautomixer.core.persist.SessionPersistenceTest" time="0.001"/>
+  <testcase name="mid-transition snapshot restores both decks positions and the envelope state[jvm]" classname="com.ocbpautomixer.core.persist.SessionPersistenceTest" time="0.0"/>
+  <testcase name="epoch re-anchor converts time-in-track to a 48 kHz frame offset[jvm]" classname="com.ocbpautomixer.core.persist.SessionPersistenceTest" time="0.0"/>
+  <testcase name="epoch re-anchor with no recorded current track returns the saved state verbatim[jvm]" classname="com.ocbpautomixer.core.persist.SessionPersistenceTest" time="0.0"/>
+  <testcase name="a null load cold-starts with the default empty MixerState[jvm]" classname="com.ocbpautomixer.core.persist.SessionPersistenceTest" time="0.0"/>
+  <testcase name="epoch re-anchor maps the persisted position onto the carrying deck only[jvm]" classname="com.ocbpautomixer.core.persist.SessionPersistenceTest" time="0.0"/>
+  <testcase name="restoring a valid snapshot hydrates deck states, EQ, tempo and crossfader[jvm]" classname="com.ocbpautomixer.core.persist.SessionPersistenceTest" time="0.002"/>
+  <testcase name="save then load round-trips a populated snapshot through the serializer[jvm]" classname="com.ocbpautomixer.core.persist.SessionPersistenceTest" time="0.0"/>
+  <testcase name="unreadable schema version reads as null on load - frozen-schema gate[jvm]" classname="com.ocbpautomixer.core.persist.SessionPersistenceTest" time="0.001"/>
+  <testcase name="Story 3_12 - a persisted HELD deck collapses to PAUSED even when no current track is recorded[jvm]" classname="com.ocbpautomixer.core.persist.SessionPersistenceTest" time="0.0"/>
+  <testcase name="malformed persisted content reads as null - survival, not a crash[jvm]" classname="com.ocbpautomixer.core.persist.SessionPersistenceTest" time="0.0"/>
+  <testcase name="Story 3_12 - a persisted HELD deck collapses to PAUSED on restore alongside the carrying deck's own re-anchor[jvm]" classname="com.ocbpautomixer.core.persist.SessionPersistenceTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

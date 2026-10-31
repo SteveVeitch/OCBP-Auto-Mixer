@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.core.schedule.EqRampTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.121Z" hostname="RIP-ROGPC" time="0.002">
+  <properties/>
+  <testcase name="construction guards fail closed[jvm]" classname="com.ocbpautomixer.core.core.schedule.EqRampTest" time="0.001"/>
+  <testcase name="valueAt holds the start value below the ramp start and interpolates linearly across it[jvm]" classname="com.ocbpautomixer.core.core.schedule.EqRampTest" time="0.0"/>
+  <testcase name="valueAt supports a negative move (cut across the ramp)[jvm]" classname="com.ocbpautomixer.core.core.schedule.EqRampTest" time="0.001"/>
+  <testcase name="shiftedBy shifts both edges by the offset and stays invariance-preserving[jvm]" classname="com.ocbpautomixer.core.core.schedule.EqRampTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

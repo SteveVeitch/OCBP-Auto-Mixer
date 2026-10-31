@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.metadata.NoRepeatPoolRepositoryTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.618Z" hostname="RIP-ROGPC" time="0.009">
+  <properties/>
+  <testcase name="isExcluded returns false for a different session[jvm]" classname="com.ocbpautomixer.core.metadata.NoRepeatPoolRepositoryTest" time="0.001"/>
+  <testcase name="clear does not affect other sessions[jvm]" classname="com.ocbpautomixer.core.metadata.NoRepeatPoolRepositoryTest" time="0.001"/>
+  <testcase name="markPlayed then isExcluded returns true[jvm]" classname="com.ocbpautomixer.core.metadata.NoRepeatPoolRepositoryTest" time="0.001"/>
+  <testcase name="duplicate markPlayed is deduplicated by UNIQUE constraint[jvm]" classname="com.ocbpautomixer.core.metadata.NoRepeatPoolRepositoryTest" time="0.0"/>
+  <testcase name="purgeExpired does not affect other sessions[jvm]" classname="com.ocbpautomixer.core.metadata.NoRepeatPoolRepositoryTest" time="0.001"/>
+  <testcase name="clear removes all entries for the session[jvm]" classname="com.ocbpautomixer.core.metadata.NoRepeatPoolRepositoryTest" time="0.001"/>
+  <testcase name="isExcluded returns false for a track that was not played[jvm]" classname="com.ocbpautomixer.core.metadata.NoRepeatPoolRepositoryTest" time="0.001"/>
+  <testcase name="purgeExpired removes entries older than the cutoff[jvm]" classname="com.ocbpautomixer.core.metadata.NoRepeatPoolRepositoryTest" time="0.001"/>
+  <testcase name="excludedTrackIds returns tracks in played order[jvm]" classname="com.ocbpautomixer.core.metadata.NoRepeatPoolRepositoryTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

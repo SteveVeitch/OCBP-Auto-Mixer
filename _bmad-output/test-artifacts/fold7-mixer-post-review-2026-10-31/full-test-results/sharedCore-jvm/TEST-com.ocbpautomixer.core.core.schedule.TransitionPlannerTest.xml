@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" tests="21" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.135Z" hostname="RIP-ROGPC" time="0.002">
+  <properties/>
+  <testcase name="an extremely long remaining runway is bounded by MAX_CANDIDATE_BARS without crashing or hanging - Story 3-8 AC-4[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="remainingAudibleFrames fails closed to zero on degenerate inputs[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="previewMixStartFrame returns null when planTransition itself fails closed (no window fits)[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="previewMixStartFrame returns null for non-positive totalSourceFrames or degenerate tempo[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="the two ramps live in different deck spaces by construction[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="previewMixStartFrame converts between source and audible frame space through the committed tempo[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="a boundary exactly on audibleNow counts as reachable for the degraded start[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="a realistic multi-minute remaining runway pushes the transition close to the track's own end, not near its start - Story 3-8[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.001"/>
+  <testcase name="GainRamp construction guards fail closed[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="remainingAudibleFrames prefers the verified decoded length over an inflated header total[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="gainAt interpolates linearly holds after the end and holds startGain before the start[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="planTransition prefers the LATEST viable boundary, not the earliest, when ample runway remains[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="remainingAudibleFrames never returns a negative runway - already past the end clamps to zero[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="fail-closed inputs yield null[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="the default pattern keeps the plan a single classic phase while the downgraded accessors stay valid - mix-patterns[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="when even the lead-honoring boundary would overrun the coda the plan degrades to the earliest possible boundary[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.001"/>
+  <testcase name="remainingAudibleFrames post-stretches the verified total by the committed tempo[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="an injected eased pattern produces the two handed phases whose outgoing ramps tile the same window - mix-patterns[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="previewMixStartFrame at identity tempo matches planTransition's own now-0 latest-viable search[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="remainingAudibleFrames falls back to the metadata total when nothing is verified[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <testcase name="the committed tempo scales both the start boundary and the window[jvm]" classname="com.ocbpautomixer.core.core.schedule.TransitionPlannerTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

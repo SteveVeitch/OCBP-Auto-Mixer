@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.core.MediaSessionProjectionTest" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:10:16.853Z" hostname="RIP-ROGPC" time="0.032">
+  <properties/>
+  <testcase name="project_convertsPositionFramesToPositionMs[jvm]" classname="com.ocbpautomixer.core.core.MediaSessionProjectionTest" time="0.031"/>
+  <testcase name="project_transportState_mapsPlaying[jvm]" classname="com.ocbpautomixer.core.core.MediaSessionProjectionTest" time="0.0"/>
+  <testcase name="project_usesDeck1_whenBothDecksPresent[jvm]" classname="com.ocbpautomixer.core.core.MediaSessionProjectionTest" time="0.0"/>
+  <testcase name="project_convertsTotalFramesToDurationMs[jvm]" classname="com.ocbpautomixer.core.core.MediaSessionProjectionTest" time="0.0"/>
+  <testcase name="project_artistIsEmpty[jvm]" classname="com.ocbpautomixer.core.core.MediaSessionProjectionTest" time="0.0"/>
+  <testcase name="Story 3_12 - project transportState maps HELD to PAUSED (Decision C)[jvm]" classname="com.ocbpautomixer.core.core.MediaSessionProjectionTest" time="0.0"/>
+  <testcase name="project_fallsBackToDeck2_whenDeck1Missing[jvm]" classname="com.ocbpautomixer.core.core.MediaSessionProjectionTest" time="0.0"/>
+  <testcase name="project_positionIsZero_whenTotalFramesNegative[jvm]" classname="com.ocbpautomixer.core.core.MediaSessionProjectionTest" time="0.001"/>
+  <testcase name="project_showsDefaultTitle_whenNoTrackLoaded[jvm]" classname="com.ocbpautomixer.core.core.MediaSessionProjectionTest" time="0.0"/>
+  <testcase name="project_transportState_mapsPaused[jvm]" classname="com.ocbpautomixer.core.core.MediaSessionProjectionTest" time="0.0"/>
+  <testcase name="project_returnsNull_whenBothDecksMissing[jvm]" classname="com.ocbpautomixer.core.core.MediaSessionProjectionTest" time="0.0"/>
+  <testcase name="project_durationIsZero_whenTotalFramesNegative[jvm]" classname="com.ocbpautomixer.core.core.MediaSessionProjectionTest" time="0.0"/>
+  <testcase name="project_transportState_mapsStopped[jvm]" classname="com.ocbpautomixer.core.core.MediaSessionProjectionTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

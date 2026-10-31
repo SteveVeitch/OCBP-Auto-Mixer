@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.analysis.AnalyzerTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:01.409Z" hostname="RIP-ROGPC" time="0.069">
+  <properties/>
+  <testcase name="Story 5_3 - the overview comes from the SAME single lane and is surfaced as a structural list[jvm]" classname="com.ocbpautomixer.core.analysis.AnalyzerTest" time="0.068"/>
+  <testcase name="a failed detection yields a null bpm and grid while key detection still runs[jvm]" classname="com.ocbpautomixer.core.analysis.AnalyzerTest" time="0.0"/>
+  <testcase name="minBpm and maxBpm are forwarded into the detection lane[jvm]" classname="com.ocbpautomixer.core.analysis.AnalyzerTest" time="0.0"/>
+  <testcase name="Story 5_3 - a port without the waveform method yields a null overview (default) - same contract everywhere[jvm]" classname="com.ocbpautomixer.core.analysis.AnalyzerTest" time="0.0"/>
+  <testcase name="single lane - the measured startFrame flows into the persisted grid and detectBpm is never called[jvm]" classname="com.ocbpautomixer.core.analysis.AnalyzerTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

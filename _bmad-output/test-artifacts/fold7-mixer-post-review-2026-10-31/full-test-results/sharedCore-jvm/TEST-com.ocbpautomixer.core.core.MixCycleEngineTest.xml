@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.core.MixCycleEngineTest" tests="18" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:10:16.887Z" hostname="RIP-ROGPC" time="0.696">
+  <properties/>
+  <testcase name="manualOverrideOutcome records an OVERRIDE plan, marks both tracks played, and returns Committed for the loaded deck[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.206"/>
+  <testcase name="a timed-out pending candidate falls through to the next ranked analyzed candidate[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.209"/>
+  <testcase name="a load failure falls through to the next ranked candidate and records attempted-but-failed[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.036"/>
+  <testcase name="an unanalyzed best candidate surfaces loading, waits bounded, and commits once detection lands[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.03"/>
+  <testcase name="an empty pool records the exhausted plan with the sentinel choice[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.053"/>
+  <testcase name="detection that never lands skips the pending candidate within the bounded wait and exhausts the pool[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.03"/>
+  <testcase name="forceTrackId bypasses picker and commits the named track with OVERRIDE match type[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.006"/>
+  <testcase name="happy commit loads and plays the best candidate on the freed deck and records its plan[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.005"/>
+  <testcase name="autoplay-false holds the committed candidate stopped for the caller-owned deferred start[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.006"/>
+  <testcase name="manualOverrideOutcome returns null when the track cannot be resolved[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.001"/>
+  <testcase name="Story 5_6 - a tag-sourced candidate is re-detected before commit and commits the detector's full-precision bpm[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.032"/>
+  <testcase name="Story 5_6 - a plausible MP3-tag fast path never commits the tag bpm - re-detection first - code review[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.029"/>
+  <testcase name="forceTrackId with an undecodable track returns Refused[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.008"/>
+  <testcase name="a frozen master frame clock expires the bounded wait via the stalled-poll escape[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.028"/>
+  <testcase name="a busy freed deck refuses the cycle without recording anything[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.002"/>
+  <testcase name="forceTrackId with a nonexistent track returns Refused[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.003"/>
+  <testcase name="forceTrackId records the plan as exhausted=false with the override in the candidate pool[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.004"/>
+  <testcase name="Story 5_6 - the picker demotes a tag-sourced row below a complete in-band candidate - code review[jvm]" classname="com.ocbpautomixer.core.core.MixCycleEngineTest" time="0.006"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

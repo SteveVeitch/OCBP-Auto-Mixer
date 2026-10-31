@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.audio.DesktopDecodePortTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:07:59.721Z" hostname="RIP-ROGPC" time="0.118">
+  <properties/>
+  <testcase name="WavTrackDecoder totalFrames returns an exact 48kHz-equivalent duration (Story 2_9, AC-3)[desktop]" classname="com.ocbpautomixer.audio.DesktopDecodePortTest" time="0.051"/>
+  <testcase name="seekTo repositions ABSOLUTELY even after frames were already consumed (Story 5_1 bug fix)[desktop]" classname="com.ocbpautomixer.audio.DesktopDecodePortTest" time="0.022"/>
+  <testcase name="canDecode accepts wav and rejects unsupported extensions (AC-5)[desktop]" classname="com.ocbpautomixer.audio.DesktopDecodePortTest" time="0.003"/>
+  <testcase name="seekTo repositions ABSOLUTELY when seeking BACKWARD past the current position (Story 5_1 bug fix)[desktop]" classname="com.ocbpautomixer.audio.DesktopDecodePortTest" time="0.018"/>
+  <testcase name="decodes a mono WAV by duplicating to stereo[desktop]" classname="com.ocbpautomixer.audio.DesktopDecodePortTest" time="0.007"/>
+  <testcase name="decodes a real WAV fixture to non-zero 48kHz stereo float PCM (AC-1, AD-15)[desktop]" classname="com.ocbpautomixer.audio.DesktopDecodePortTest" time="0.009"/>
+  <testcase name="decodeNextChunk returns 0 at end of stream, never throws[desktop]" classname="com.ocbpautomixer.audio.DesktopDecodePortTest" time="0.007"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

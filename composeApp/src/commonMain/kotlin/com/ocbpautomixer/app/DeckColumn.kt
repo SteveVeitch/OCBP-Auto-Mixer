@@ -5,20 +5,24 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.MaterialTheme
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,6 +40,8 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -43,6 +49,13 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ocbpautomixer.app.ui.UiColors
@@ -120,6 +133,13 @@ private const val SPEED_BUMP_DELTA = 0.01f
  */
 private val SPEED_BUMP_LABEL_STYLE = UiType.ControlLabel.copy(fontSize = 11.sp)
 
+/** Compact mixer-only typography and approved fader geometry; the global theme is unchanged. */
+private val DECK_CONTROL_STYLE = UiType.ControlLabel.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+private val FADER_HIT_WIDTH = 48.dp
+private val FADER_TRAVEL = 120.dp
+private val FADER_CAP_WIDTH = 18.dp
+private val FADER_CAP_HEIGHT = 26.dp
+
 /**
  * Story 2.20 (AC-3): the jog cluster's concentric-circle dimensions/stroke — DESIGN.md's `jog`
  * token specifies no dash-length/inner-diameter numbers (only the 64dp outer size, already
@@ -145,6 +165,75 @@ private val JOG_DASH_GAP = 4.dp
  */
 private val JOG_LOAD_HIT_DIAMETER = 48.dp
 
+/** Sum the SAME rounded pixels used by each child, not round an aggregate dp width. */
+internal data class MixerControlFootprints(
+    val hit: Int,
+    val travel: Int,
+    val jog: Int,
+    val s1: Int,
+    val s2: Int,
+    val s4: Int,
+    val s5: Int,
+    val gainEq: Int,
+    val compactGainEq: Int,
+    val wideBand: Int,
+    val narrowBand: Int,
+    val compactNarrowBand: Int,
+    val jogCluster: Int,
+    val manualAndJog: Int,
+)
+
+internal fun Density.mixerControlFootprints(): MixerControlFootprints {
+    val hit = FADER_HIT_WIDTH.roundToPx()
+    val jog = JOG_OUTER_DIAMETER.roundToPx()
+    val s1 = UiSpacing.S1.roundToPx()
+    val s2 = UiSpacing.S2.roundToPx()
+    val s4 = UiSpacing.S4.roundToPx()
+    val s5 = UiSpacing.S5.roundToPx()
+    val gainEq = 4 * hit + s4 + 2 * s1
+    val compactGainEq = 4 * hit + s2 + 2 * s1
+    val jogCluster = 2 * hit + jog + 2 * s4
+    return MixerControlFootprints(hit, FADER_TRAVEL.roundToPx(), jog, s1, s2, s4, s5,
+        gainEq, compactGainEq, gainEq + s4 + 2 * hit + s2,
+        gainEq + s4 + hit, compactGainEq + s2 + hit, jogCluster,
+        2 * hit + s2 + s4 + jogCluster)
+}
+
+private enum class DeckControlArrangement { HORIZONTAL, FULL_WIDTH, NARROW_LANE, WRAPPED_RAILS }
+
+private data class DeckTextHeights(val nowPlaying: Int, val control: Int, val tempoReadout: Int)
+
+/** Native one-line text heights are part of the fitting footprint, including font scale. */
+@Composable
+private fun deckTextHeights(state: DeckState, widthPx: Int): DeckTextHeights {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(measurer, density, widthPx, state.nowPlayingTitle, state.nowPlayingArtist, state.bpm, state.statusMessage) {
+        fun line(text: String, style: TextStyle): Int = measurer.measure(text,
+            // Text's explicit styles do not inherit Material body1's line height.
+            style = style, maxLines = 1, softWrap = false,
+            constraints = Constraints(maxWidth = widthPx.coerceAtLeast(0))).size.height
+        val title = state.nowPlayingTitle
+        val meta = listOfNotNull(state.nowPlayingArtist?.trim()?.takeIf { it.isNotEmpty() },
+            state.bpm?.let { "${kotlin.math.round(it).toInt()} bpm" }).joinToString(" \u00B7 ")
+        val description = when {
+            state.statusMessage.isEmpty() -> meta
+            meta.isEmpty() -> state.statusMessage
+            else -> "$meta - ${state.statusMessage}"
+        }
+        val spacing = with(density) { UiSpacing.S1.roundToPx() }
+        val nowPlaying = if (title == null) {
+            line("Pick a track to start the set.", UiType.Meta) +
+                if (state.statusMessage.isEmpty()) 0 else spacing + line(state.statusMessage, UiType.Meta)
+        } else {
+            line(title, DECK_CONTROL_STYLE.copy(fontSize = 16.sp)) +
+                if (description.isEmpty()) 0 else spacing + line(description, UiType.Meta)
+        }
+        DeckTextHeights(nowPlaying, line("T", DECK_CONTROL_STYLE),
+            line("+11.1%", UiType.Meta.copy(fontSize = 11.sp, fontFeatureSettings = "tnum")))
+    }
+}
+
 /**
  * Story 5-4: the waveform strip's glanceable height — ~3.5x the 4px progress line, small enough
  * not to crowd the deck column on either fold state (UX-DR20's "folded stays glanceable").
@@ -165,12 +254,11 @@ private const val MAX_GRID_TICKS = 4096
 
 
 /**
- * The vertical deck strip shell (Story 2.6, UX-DR6; redesigned to match the mockup in Story 2.20):
- * deck-header (deck-id + sync-indicator) → now-playing → EQ → tempo-slider → speed-bump →
- * progress-line → jog cluster, top-to-bottom (Pioneer-norm "progress line ABOVE the jog"). No
- * per-deck transport row and no per-deck Load button exist any more — Play/Pause/Stop/Skip are a
- * single shared control living in `MixerScreen` (Story 2.20 AC-4/AC-5); loading a track is now the
- * jog cluster's inner-circle affordance (AC-3). Story 2.20 review (deck-switch affordance): the
+ * Shared deck strip: compact deck-id/time/SYNC header → now-playing → gain/EQ/vertical tempo
+ * band → progress and jog. Wide, short frames use progress/jog beside the faders; narrow frames
+ * stack bumps in the tempo lane and use the space beneath EQ for progress/jog. Manual transport
+ * wraps as an intrinsic group rather than starving the jog. Loading remains the inner circle.
+ * Story 2.20 review (deck-switch affordance): the
  * deck header doubles as a tap target that aims the shared transport at THIS deck
  * ([isTransportTargeted] reflects the live override so true state holds); when
  * [onSelectTransportDeck] is `null` (folded view, seed-only decks) the header is an inert label.
@@ -230,74 +318,205 @@ fun DeckColumn(
         DeckId.DECK_1 -> "Deck 1"
         DeckId.DECK_2 -> "Deck 2"
     }
-    Column(
+    // UI-local preview only. Reset when a track/duration changes; never copy or mutate MixerState.
+    var scrubFraction by remember(state.nowPlayingTrackId, state.totalFrames) { mutableStateOf<Float?>(null) }
+    val displayPosition = progressDisplayPositionFrames(state.positionFrames, state.totalFrames, scrubFraction)
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxHeight()
             .background(UiColors.SurfaceBase, UiShapes.Md)
-            .padding(UiSpacing.S4),
-        verticalArrangement = Arrangement.spacedBy(UiSpacing.S2),
+            .testTag("$deckLabel column"),
     ) {
-        if (isLive) {
-            DeckHeader(
+        val density = LocalDensity.current
+        val footprint = remember(density) { density.mixerControlFootprints() }
+        // Select padding from the resulting inner width, never the unpadded maxWidth.
+        val sidePaddingPx = if (constraints.maxWidth - 2 * footprint.s2 >= footprint.wideBand) footprint.s2 else footprint.s1
+        val contentWidthPx = (constraints.maxWidth - 2 * sidePaddingPx).coerceAtLeast(0)
+        val sidePadding = with(density) { sidePaddingPx.toDp() }
+        val textHeights = deckTextHeights(state, contentWidthPx)
+        val eqHeight = footprint.travel + footprint.s1 + textHeights.control
+        val tempoHeight = eqHeight + footprint.s1 + textHeights.tempoReadout
+        val progressHeight = footprint.hit + if (waveform == null) 0 else with(density) { WAVEFORM_STRIP_HEIGHT.roundToPx() } + footprint.s1
+        val standardNarrowFits = contentWidthPx >= footprint.narrowBand
+        val separatingGapPx = if (standardNarrowFits) footprint.s4 else footprint.s2
+        val gainEqWidthPx = if (standardNarrowFits) footprint.gainEq else footprint.compactGainEq
+        val verticalArrangement = when {
+            contentWidthPx >= footprint.wideBand -> DeckControlArrangement.FULL_WIDTH
+            contentWidthPx >= footprint.compactNarrowBand -> DeckControlArrangement.NARROW_LANE
+            else -> DeckControlArrangement.WRAPPED_RAILS
+        }
+        fun jogHeight(width: Int, gap: Int): Int =
+            if (autoDjEngaged || width >= footprint.manualAndJog) footprint.jog else footprint.hit + gap + footprint.jog
+        fun bodyHeight(arrangement: DeckControlArrangement, gap: Int): Int = when (arrangement) {
+            DeckControlArrangement.HORIZONTAL -> maxOf(tempoHeight, progressHeight + gap + jogHeight(contentWidthPx - footprint.wideBand - footprint.s5, gap))
+            DeckControlArrangement.FULL_WIDTH -> tempoHeight + 2 * gap + progressHeight + jogHeight(contentWidthPx, gap)
+            DeckControlArrangement.NARROW_LANE -> maxOf(tempoHeight + 2 * footprint.hit + 2 * footprint.s1,
+                eqHeight + 2 * gap + progressHeight + jogHeight(gainEqWidthPx, gap))
+            DeckControlArrangement.WRAPPED_RAILS -> eqHeight + 2 * gap + maxOf(tempoHeight, progressHeight) + jogHeight(contentWidthPx, gap)
+        }
+        fun arrangement(gap: Int, bottom: Int): DeckControlArrangement {
+            val available = constraints.maxHeight - footprint.hit - textHeights.nowPlaying - 2 * gap - bottom
+            val horizontalWidthFits = contentWidthPx >= footprint.wideBand + footprint.s5 + footprint.jogCluster
+            return if (horizontalWidthFits && bodyHeight(DeckControlArrangement.HORIZONTAL, gap) <= available) {
+                DeckControlArrangement.HORIZONTAL
+            } else verticalArrangement
+        }
+        // Preserve ordinary spacing whenever it fits. Short clients compact only gaps/padding,
+        // using the existing half-S1 token convention rather than squeezing measured controls.
+        val gapChoices = listOf(footprint.s2, footprint.s1, with(density) { (UiSpacing.S1 / 2).roundToPx() })
+        val gapPx = gapChoices.firstOrNull { candidate ->
+            footprint.hit + textHeights.nowPlaying + 3 * candidate +
+                bodyHeight(arrangement(candidate, candidate), candidate) <= constraints.maxHeight
+        } ?: gapChoices.last()
+        val chosenArrangement = arrangement(gapPx, gapPx)
+        val gap = with(density) { gapPx.toDp() }
+        val separatingGap = with(density) { separatingGapPx.toDp() }
+        val gainEqWidth = with(density) { gainEqWidthPx.toDp() }
+        val progress: @Composable () -> Unit = {
+            ProgressLine(
                 deckLabel = deckLabel,
                 state = state,
-                isTransportTargeted = isTransportTargeted,
-                onSelect = onSelectTransportDeck,
-                otherState = otherState,
-                onSyncToPlaying = onSyncToPlaying,
+                displayPositionFrames = displayPosition,
+                onScrubFractionChanged = { scrubFraction = it },
+                onSeekRequested = onSeekRequested,
+                mixWindowBars = mixWindowBars,
+                waveform = waveform,
             )
-            NowPlaying(state = state)
-            // Story 2.26 (gain fader, sprint-change-proposal-2026-09-10-gain-fader.md): the
-            // per-deck gain fader sits LEFT of the EQ cluster in the SAME row band, double-spaced
-            // (UiSpacing.S4 = 16dp = twice the EqFaderRow-internal S1 = 4dp gaps) so it reads as
-            // the AD-21 gain node, separate from the 3-band EQ, not a fourth band. The EQ trio
-            // recenters in the remaining width. Same full-size in both fold states (the deck
-            // column defines the folded layout too — no per-fold resizing precedent exists).
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(UiSpacing.S4, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GainFader(deckLabel = deckLabel, state = state, onGainChanged = onGainChanged)
-                Box(modifier = Modifier.weight(1f)) {
-                    EqFaderRow(deckLabel = deckLabel, state = state, onEqChanged = onEqChanged)
-                }
-            }
-            TempoSlider(deckLabel = deckLabel, state = state, onTempoChanged = onTempoChanged)
-            SpeedBumpRow(onSpeedBump = onSpeedBump)
-            ProgressLine(state = state, onSeekRequested = onSeekRequested, mixWindowBars = mixWindowBars, waveform = waveform)
-            // Story 5.11 (FR-2.6): the per-deck START/STOP + CUE group and the jog cluster share
-            // one row band — group LEFT, jog RIGHT (`weight(1f)` keeps the jog's internal
-            // centering intact). Same `UiSpacing.S4` gap pattern as the gain/EQ band above. The
-            // control-mode gate hides the group entirely while auto-DJ is engaged (D3/D4) — the
-            // shared transport row + fade-length chips own the bar in that mode.
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(UiSpacing.S4),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (!autoDjEngaged) {
-                    DeckTransportGroup(
-                        deckLabel = deckLabel,
-                        state = state,
-                        onStartStop = onStartStop,
-                        onCuePressed = onCuePressed,
-                        onCueReleased = onCueReleased,
-                    )
-                }
-                JogCluster(
+        }
+        val jogTransport: @Composable () -> Unit = {
+            DeckJogTransportBand(
+                deckLabel = deckLabel,
+                state = state,
+                autoDjEngaged = autoDjEngaged,
+                onLoad = onLoad,
+                onJogNudge = onJogNudge,
+                onStartStop = onStartStop,
+                onCuePressed = onCuePressed,
+                onCueReleased = onCueReleased,
+                verticalGap = gap,
+            )
+        }
+        Column(
+            modifier = Modifier.fillMaxSize().padding(start = sidePadding, end = sidePadding, bottom = gap),
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            if (isLive) {
+                DeckHeader(
                     deckLabel = deckLabel,
-                    onLoad = onLoad,
-                    onJogNudge = onJogNudge,
-                    modifier = Modifier.weight(1f),
+                    state = state,
+                    displayPositionFrames = displayPosition,
+                    compact = contentWidthPx < footprint.wideBand,
+                    isTransportTargeted = isTransportTargeted,
+                    onSelect = onSelectTransportDeck,
+                    otherState = otherState,
+                    onSyncToPlaying = onSyncToPlaying,
+                )
+                NowPlaying(state = state)
+                when (chosenArrangement) {
+                    DeckControlArrangement.HORIZONTAL -> Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(UiSpacing.S5),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FaderBand(deckLabel, state, onEqChanged, onGainChanged, onTempoChanged, onSpeedBump)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(gap)) {
+                            progress()
+                            jogTransport()
+                        }
+                    }
+                    DeckControlArrangement.NARROW_LANE -> Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(separatingGap, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        // Reuse the otherwise empty space beneath EQ while bumps stack in their
+                        // own right-hand lane. This avoids a tall, scroll-dependent narrow deck.
+                        Column(Modifier.width(gainEqWidth), verticalArrangement = Arrangement.spacedBy(gap)) {
+                            GainAndEqFaders(deckLabel, state, onEqChanged, onGainChanged, separatingGap)
+                            progress()
+                            jogTransport()
+                        }
+                        TempoGroup(deckLabel, state, onTempoChanged, onSpeedBump, stackedBumps = true)
+                    }
+                    DeckControlArrangement.FULL_WIDTH -> Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                        FaderBand(deckLabel, state, onEqChanged, onGainChanged, onTempoChanged, onSpeedBump, Modifier.fillMaxWidth())
+                        progress()
+                        jogTransport()
+                    }
+                    DeckControlArrangement.WRAPPED_RAILS -> Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                        // Below the minimum five-rail footprint, wrap intact control groups;
+                        // never shrink their native hits or impose a window minimum.
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                            GainAndEqFaders(deckLabel, state, onEqChanged, onGainChanged)
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2), verticalAlignment = Alignment.CenterVertically) {
+                            TempoGroup(deckLabel, state, onTempoChanged, onSpeedBump, stackedBumps = false)
+                            Box(Modifier.weight(1f)) { progress() }
+                        }
+                        jogTransport()
+                    }
+                }
+            } else {
+                Text(
+                    text = "$deckLabel isn't wired to live audio yet.",
+                    color = UiColors.InkDisabled,
+                    style = UiType.Meta,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun GainAndEqFaders(deckLabel: String, state: DeckState, onEqChanged: (EqBand, Float) -> Unit, onGainChanged: (Float) -> Unit, separatingGap: Dp = UiSpacing.S4) {
+    Row(horizontalArrangement = Arrangement.spacedBy(separatingGap), verticalAlignment = Alignment.Top) {
+        GainFader(deckLabel = deckLabel, state = state, onGainChanged = onGainChanged)
+        EqFaderRow(deckLabel = deckLabel, state = state, onEqChanged = onEqChanged)
+    }
+}
+
+@Composable
+private fun FaderBand(
+    deckLabel: String,
+    state: DeckState,
+    onEqChanged: (EqBand, Float) -> Unit,
+    onGainChanged: (Float) -> Unit,
+    onTempoChanged: (Float) -> Unit,
+    onSpeedBump: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(UiSpacing.S4, Alignment.CenterHorizontally), verticalAlignment = Alignment.Top) {
+        GainAndEqFaders(deckLabel, state, onEqChanged, onGainChanged)
+        TempoGroup(deckLabel, state, onTempoChanged, onSpeedBump, stackedBumps = false)
+    }
+}
+
+@Composable
+private fun DeckJogTransportBand(
+    deckLabel: String,
+    state: DeckState,
+    autoDjEngaged: Boolean,
+    onLoad: () -> Unit,
+    onJogNudge: (Float) -> Unit,
+    onStartStop: () -> Unit,
+    onCuePressed: () -> Unit,
+    onCueReleased: () -> Unit,
+    verticalGap: Dp,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val density = LocalDensity.current
+        val footprint = remember(density) { density.mixerControlFootprints() }
+        val manual: @Composable () -> Unit = { DeckTransportGroup(deckLabel, state, onStartStop, onCuePressed, onCueReleased) }
+        if (!autoDjEngaged && constraints.maxWidth < footprint.manualAndJog) {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(verticalGap)) {
+                manual()
+                JogCluster(deckLabel, onLoad, onJogNudge)
+            }
         } else {
-            Text(
-                text = "$deckLabel isn't wired to live audio yet.",
-                color = UiColors.InkDisabled,
-                style = UiType.Meta,
-            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(UiSpacing.S4, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+                if (!autoDjEngaged) manual()
+                JogCluster(deckLabel, onLoad, onJogNudge)
+            }
         }
     }
 }
@@ -325,6 +544,8 @@ fun DeckColumn(
 private fun DeckHeader(
     deckLabel: String,
     state: DeckState,
+    displayPositionFrames: Long,
+    compact: Boolean,
     isTransportTargeted: Boolean,
     onSelect: (() -> Unit)?,
     otherState: DeckState?,
@@ -349,11 +570,12 @@ private fun DeckHeader(
                 }
             }
     } else {
-        Modifier.fillMaxWidth()
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
     }
+    val headerStyle = DECK_CONTROL_STYLE.copy(fontSize = if (compact) 12.sp else 13.sp, fontFeatureSettings = "tnum")
     Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = modifier.testTag("$deckLabel header"),
+        horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -361,9 +583,22 @@ private fun DeckHeader(
             // The aimed deck's label flips to the "active" accent (same color the sync lock uses),
             // keeping a visible affordance for the deck-switch target — no chrome, tokens only.
             color = if (isTransportTargeted) UiColors.AccentActive else UiColors.InkPrimary,
-            style = UiType.ControlLabel,
+            style = headerStyle,
+            modifier = Modifier.widthIn(min = 48.dp),
+            maxLines = 1,
+            softWrap = false,
         )
-        SyncIndicator(deckLabel = deckLabel, state = state, otherState = otherState, onSyncToPlaying = onSyncToPlaying)
+        Text(
+            text = "${framesToMmSs(displayPositionFrames)} / ${if (state.totalFrames > 0L) framesToMmSs(state.totalFrames) else "--:--"}",
+            color = UiColors.InkSecondary,
+            style = headerStyle.copy(fontWeight = FontWeight.Normal),
+            modifier = Modifier.weight(1f).testTag("$deckLabel timer"),
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+        SyncIndicator(deckLabel = deckLabel, state = state, otherState = otherState, onSyncToPlaying = onSyncToPlaying, compact = compact)
     }
 }
 
@@ -415,8 +650,8 @@ internal fun syncAccuracy(
     return if (drift <= SYNC_ACCURACY_TOLERANCE_BPM) SyncAccuracy.GREEN else SyncAccuracy.RED
 }
 
-/** Story 2.30 (AC-1): the accent circle's fixed size — `UiShapes.Full`, 12dp diameter. */
-private val SYNC_ACCURACY_CIRCLE_DIAMETER = 12.dp
+/** Approved compact header circle — `UiShapes.Full`, 8dp diameter; accuracy meaning unchanged. */
+private val SYNC_ACCURACY_CIRCLE_DIAMETER = 8.dp
 
 /**
  * UX-DR13: the sync indicator (Story 2.8, AC-4; Story 2.11 / Prep B, AC-3; Story 2.30, requests
@@ -439,7 +674,7 @@ private val SYNC_ACCURACY_CIRCLE_DIAMETER = 12.dp
  * row around it.
  */
 @Composable
-private fun SyncIndicator(deckLabel: String, state: DeckState, otherState: DeckState?, onSyncToPlaying: () -> Unit) {
+private fun SyncIndicator(deckLabel: String, state: DeckState, otherState: DeckState?, onSyncToPlaying: () -> Unit, compact: Boolean) {
     val accuracy = syncAccuracy(
         ownBpm = state.bpm,
         ownTempo = state.tempo,
@@ -463,6 +698,8 @@ private fun SyncIndicator(deckLabel: String, state: DeckState, otherState: DeckS
         horizontalArrangement = Arrangement.spacedBy(UiSpacing.S1),
         modifier = Modifier
             .heightIn(min = 48.dp)
+            .widthIn(min = 48.dp)
+            .testTag("$deckLabel sync")
             .clickable(onClick = onSyncToPlaying)
             .semantics {
                 role = Role.Button
@@ -490,7 +727,9 @@ private fun SyncIndicator(deckLabel: String, state: DeckState, otherState: DeckS
             // dominating the row (W4). Unchanged by Story 2.30 — only the color MEANING moved
             // (from this text's own color to the leading circle's color); the numeral's own
             // color is now the neutral ink-primary token, matching the deck-id label beside it.
-            style = UiType.ControlLabel,
+            style = DECK_CONTROL_STYLE.copy(fontSize = if (compact) 12.sp else 13.sp, fontFeatureSettings = "tnum"),
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -502,9 +741,7 @@ private fun SyncIndicator(deckLabel: String, state: DeckState, otherState: DeckS
  * the raw, un-adjusted tag/detected BPM; the tempo-adjusted SYNC reading is [SyncIndicator]'s job
  * (AC-2), never this block's. Cold-open placeholder (`EXPERIENCE.md`'s approved Voice & Tone
  * microcopy) when no track has ever loaded. Title-text style choice
- * (`MaterialTheme.typography.body1`) mirrors `LibraryScreen.kt`'s `LibraryRow` precedent — none of
- * [UiType]'s 3 named roles fit a title-weight text, and `DESIGN.md` names no dedicated
- * now-playing token.
+ * uses a mixer-only 16sp, semibold copy of the control-label role; no global theme change.
  *
  * Story 2.24: the deck-column surface for `DeckState.statusMessage` (the transient
  * engine/analysis/pool feedback lines: ANALYZING, ANALYSIS_FAILED, CANNOT_PLAY, POOL_EXHAUSTED,
@@ -522,7 +759,7 @@ private fun NowPlaying(state: DeckState) {
     val title = state.nowPlayingTitle
     if (title == null) {
         Column(verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
-            Text(text = "Pick a track to start the set.", color = UiColors.InkSecondary, style = UiType.Meta)
+            Text(text = "Pick a track to start the set.", color = UiColors.InkSecondary, style = UiType.Meta, maxLines = 1, overflow = TextOverflow.Ellipsis)
             StatusMessageLine(state = state)
         }
         return
@@ -531,7 +768,7 @@ private fun NowPlaying(state: DeckState) {
         Text(
             text = title,
             color = UiColors.InkPrimary,
-            style = MaterialTheme.typography.body1,
+            style = DECK_CONTROL_STYLE.copy(fontSize = 16.sp),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -594,7 +831,6 @@ private fun EqFaderRow(deckLabel: String, state: DeckState, onEqChanged: (EqBand
     // JogCluster precedent (already correct) and mixer-unfolded.html/mixer-folded.html's shared
     // `.deck-body{align-items:center}` wrapper - previously left-aligned by omission.
     Row(
-        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(UiSpacing.S1, Alignment.CenterHorizontally),
     ) {
         // Story 2.28 (request 6, AC-4): each band's fader + visual-only "LF"/"MF"/"HF" label sits
@@ -608,7 +844,7 @@ private fun EqFaderRow(deckLabel: String, state: DeckState, onEqChanged: (EqBand
                 onValueChange = { onEqChanged(EqBand.BASS, it) },
                 contentDescriptionLabel = "$deckLabel bass EQ",
             )
-            Text(text = "LF", color = UiColors.InkSecondary, style = UiType.ControlLabel)
+            Text(text = "LF", color = UiColors.InkSecondary, style = DECK_CONTROL_STYLE)
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
             EqFader(
@@ -617,7 +853,7 @@ private fun EqFaderRow(deckLabel: String, state: DeckState, onEqChanged: (EqBand
                 onValueChange = { onEqChanged(EqBand.MID, it) },
                 contentDescriptionLabel = "$deckLabel mid EQ",
             )
-            Text(text = "MF", color = UiColors.InkSecondary, style = UiType.ControlLabel)
+            Text(text = "MF", color = UiColors.InkSecondary, style = DECK_CONTROL_STYLE)
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
             EqFader(
@@ -626,7 +862,7 @@ private fun EqFaderRow(deckLabel: String, state: DeckState, onEqChanged: (EqBand
                 onValueChange = { onEqChanged(EqBand.TREBLE, it) },
                 contentDescriptionLabel = "$deckLabel treble EQ",
             )
-            Text(text = "HF", color = UiColors.InkSecondary, style = UiType.ControlLabel)
+            Text(text = "HF", color = UiColors.InkSecondary, style = DECK_CONTROL_STYLE)
         }
     }
 }
@@ -655,7 +891,7 @@ private fun GainFader(deckLabel: String, state: DeckState, onGainChanged: (Float
             onValueChange = onGainChanged,
             contentDescriptionLabel = "$deckLabel gain",
         )
-        Text(text = "G", color = UiColors.InkSecondary, style = UiType.ControlLabel)
+        Text(text = "G", color = UiColors.InkSecondary, style = DECK_CONTROL_STYLE)
     }
 }
 
@@ -734,8 +970,9 @@ private fun EqFader(
     val valuePercent = (value.coerceIn(0f, 1f) * 100).toInt()
     Box(
         modifier = Modifier
-            .width(48.dp)
-            .height(120.dp)
+            .width(FADER_HIT_WIDTH)
+            .height(FADER_TRAVEL)
+            .testTag(contentDescriptionLabel)
             .onSizeChanged { heightPx = it.height }
             .pointerInput(Unit) {
                 val touchSlopPx = TAP_TO_SET_TOUCH_SLOP.toPx()
@@ -836,7 +1073,7 @@ private fun EqFader(
                     }
                 }
             }
-            .semantics(mergeDescendants = true) {
+            .semantics {
                 contentDescription = "$contentDescriptionLabel, $valuePercent percent" +
                     if (automationEngaged) ", automation engaged" else ""
             },
@@ -845,76 +1082,62 @@ private fun EqFader(
         Box(
             modifier = Modifier
                 .width(22.dp)
-                .height(120.dp)
+                .height(FADER_TRAVEL)
+                .testTag("$contentDescriptionLabel track")
+                .background(UiColors.ControlTrack, UiShapes.Full)
                 .then(
                     if (automationEngaged) {
-                        Modifier.border(BorderStroke(2.dp, UiColors.AccentActive), UiShapes.Full)
+                        Modifier.border(BorderStroke(1.dp, UiColors.AccentActive), UiShapes.Full)
                     } else {
                         Modifier
                     },
-                )
-                .background(UiColors.ControlTrack, UiShapes.Full),
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height((120 * value.coerceIn(0f, 1f)).dp)
-                    .background(UiColors.ControlCap, UiShapes.Full),
-            )
-        }
+                ),
+        )
+        FaderCap(value, contentDescriptionLabel)
     }
 }
 
-/**
- * UX-DR8: the real, interactive CDJ-style tempo slider (Story 2.8, AC-2/AC-5). Keeps the exact
- * same visual shell Story 2.6 established (8dp-tall `UiColors.ControlTrack` track, 16dp round
- * `UiColors.ControlCap` thumb) — reads/writes against `Command.TEMPO_MIN`/`Command.TEMPO_MAX`
- * (the real, reducer-enforced range) instead of the old display-only local constants.
- *
- * Drag gesture copies `EqFader`'s corrected pattern verbatim (`rememberUpdatedState` + relative-
- * delta dragging on the horizontal axis) — a plain tap on the track must NEVER relocate the thumb
- * (AC-5/UX-DR22's literal "no drag-to-jump tempo gesture" ban is, concretely, a ban on
- * re-introducing the tap-to-jump bug Story 2.7's code review found and fixed in `EqFader`).
- *
- * **Story 2.20 second-pass review (user-reported patch #2).** The interactive hit-test zone is a
- * 48dp-tall outer `Box` (this project's own UX-DR20/FR-2.1 `>=48dp` touch-target floor —
- * previously only 8dp, well under it); the original 8dp-tall visual track/thumb is unchanged and
- * centered inside it (same "bigger invisible touch zone around a smaller visual" technique
- * [EqFader]/[SpeedBumpButton] use). `widthPx`/the drag-value math are UNCHANGED (still keyed off
- * this outer `Box`'s own full width) — only the height moved from the track itself to this
- * wrapper.
- */
+/** The 18x26dp capsule is separate from the track, with full visibility at both endpoints. */
+@Composable
+private fun BoxScope.FaderCap(fraction: Float, label: String) {
+    val top = (FADER_TRAVEL.value * (1f - fraction.coerceIn(0f, 1f)) - FADER_CAP_HEIGHT.value / 2f)
+        .coerceIn(0f, FADER_TRAVEL.value - FADER_CAP_HEIGHT.value)
+    Box(
+        Modifier.align(Alignment.TopCenter).offset(y = top.dp).size(FADER_CAP_WIDTH, FADER_CAP_HEIGHT)
+            .background(UiColors.ControlCap, UiShapes.Full).testTag("$label cap"),
+    )
+}
+
+/** UX-DR8: vertical, upward-increasing RELATIVE drag only; a tap never relocates the capsule. */
 @Composable
 private fun TempoSlider(deckLabel: String, state: DeckState, onTempoChanged: (Float) -> Unit) {
-    var widthPx by remember { mutableStateOf(0) }
+    var heightPx by remember { mutableStateOf(0) }
     val currentValue = rememberUpdatedState(state.tempo)
+    val currentOnTempoChanged = rememberUpdatedState(onTempoChanged)
     val automationEngaged = state.automationEngaged.getValue(ControlId.TEMPO)
-    // review, code review 2026-08-16: coerced to [0.01f, 0.99f] (not [0f, 1f]) - a Row's
-    // weight() modifier requires a strictly positive value; letting fraction reach exactly 0f/1f
-    // at the tempo range extremes would crash. This caps the visual thumb 1% short of the true
-    // TEMPO_MIN/MAX, a deliberate, harmless display-only trade-off.
-    val fraction = ((state.tempo - Command.TEMPO_MIN) / (Command.TEMPO_MAX - Command.TEMPO_MIN)).coerceIn(0.01f, 0.99f)
+    val fraction = ((state.tempo - Command.TEMPO_MIN) / (Command.TEMPO_MAX - Command.TEMPO_MIN)).coerceIn(0f, 1f)
     // review, code review 2026-08-16: kotlin.math.round (not toInt()'s truncation) so the
     // announced percentage matches the visually-displayed thumb position (e.g. 4.5 -> "+5", not "+4").
     val percentValue = kotlin.math.round((state.tempo - 1f) * 100).toInt()
     val percentDelta = if (percentValue >= 0) "+$percentValue" else "$percentValue"
+    val tickColor = UiColors.ControlTick
     Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .onSizeChanged { widthPx = it.width }
+            .width(FADER_HIT_WIDTH)
+            .height(FADER_TRAVEL)
+            .testTag("$deckLabel tempo")
+            .onSizeChanged { heightPx = it.height }
             .pointerInput(Unit) {
                 var dragBaseValue = currentValue.value
-                detectDragGestures(
+                detectVerticalDragGestures(
                     onDragStart = { dragBaseValue = currentValue.value },
                 ) { change, dragAmount ->
                     change.consume()
-                    if (widthPx > 0) {
+                    if (heightPx > 0) {
                         val range = Command.TEMPO_MAX - Command.TEMPO_MIN
-                        dragBaseValue = (dragBaseValue + dragAmount.x / widthPx * range)
+                        dragBaseValue = (dragBaseValue - dragAmount / heightPx * range)
                             .coerceIn(Command.TEMPO_MIN, Command.TEMPO_MAX)
-                        onTempoChanged(dragBaseValue)
+                        currentOnTempoChanged.value(dragBaseValue)
                     }
                 }
             }
@@ -925,55 +1148,90 @@ private fun TempoSlider(deckLabel: String, state: DeckState, onTempoChanged: (Fl
             },
         contentAlignment = Alignment.Center,
     ) {
+        Box(Modifier.width(FADER_HIT_WIDTH).height(FADER_TRAVEL).drawBehind {
+            val left = 10.dp.toPx()
+            val step = 12.dp.toPx()
+            for (tick in 0..10) {
+                val y = (tick * step).coerceAtMost(size.height - 1.dp.toPx())
+                drawLine(tickColor, Offset(left, y), Offset(left + 7.dp.toPx(), y), strokeWidth = 1.dp.toPx())
+            }
+        }.testTag("$deckLabel tempo ticks"))
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(8.dp)
+                .width(8.dp)
+                .height(FADER_TRAVEL)
+                .testTag("$deckLabel tempo track")
+                .background(UiColors.ControlTrack, UiShapes.Full)
                 .then(
                     if (automationEngaged) {
-                        Modifier.border(BorderStroke(2.dp, UiColors.AccentActive), UiShapes.Full)
+                        Modifier.border(BorderStroke(1.dp, UiColors.AccentActive), UiShapes.Full)
                     } else {
                         Modifier
                     },
-                )
-                .background(UiColors.ControlTrack, UiShapes.Full),
-        ) {
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Box(modifier = Modifier.weight(fraction))
-                Box(modifier = Modifier.width(16.dp).height(16.dp).background(UiColors.ControlCap, UiShapes.Full))
-                Box(modifier = Modifier.weight(1f - fraction))
-            }
-        }
+                ),
+        )
+        FaderCap(fraction, "$deckLabel tempo")
     }
 }
 
-/** UX-DR9: the real speed-bump buttons (Story 2.8, AC-2) — both route through the same `onSpeedBump` entry point the slider itself ultimately shares via `MixerController.onTempoChanged`, structurally guaranteeing they never disagree. */
+/** Compact, tabular signed percent; the actual multiplier and its units are unchanged. */
+internal fun tempoReadoutText(tempo: Float): String {
+    val tenths = kotlin.math.round((tempo - 1f) * 1000f).toInt()
+    val magnitude = kotlin.math.abs(tenths)
+    return "${if (tenths >= 0) "+" else "-"}${magnitude / 10}.${magnitude % 10}%"
+}
+
+/** Tempo and bumps form one distinct band. The callback deltas remain +/-0.01f, not the labels. */
 @Composable
-private fun SpeedBumpRow(onSpeedBump: (Float) -> Unit) {
-    // Story 2.20 second-pass review (user-reported patch #1): centered - same fix/reasoning as
-    // EqFaderRow above.
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2, Alignment.CenterHorizontally),
-    ) {
-        SpeedBumpButton(label = "\u22120.1", onClick = { onSpeedBump(-SPEED_BUMP_DELTA) })
-        SpeedBumpButton(label = "+0.1", onClick = { onSpeedBump(SPEED_BUMP_DELTA) })
+private fun TempoGroup(deckLabel: String, state: DeckState, onTempoChanged: (Float) -> Unit, onSpeedBump: (Float) -> Unit, stackedBumps: Boolean) {
+    val slider: @Composable () -> Unit = {
+        Column(Modifier.width(FADER_HIT_WIDTH), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
+            TempoSlider(deckLabel, state, onTempoChanged)
+            Text("T", color = UiColors.InkSecondary, style = DECK_CONTROL_STYLE, maxLines = 1, softWrap = false,
+                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            Text(tempoReadoutText(state.tempo), color = UiColors.InkSecondary, style = UiType.Meta.copy(fontSize = 11.sp, fontFeatureSettings = "tnum"),
+                maxLines = 1, softWrap = false, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().testTag("$deckLabel tempo readout"))
+        }
+    }
+    val bumps: @Composable () -> Unit = {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(if (stackedBumps) UiSpacing.S1 else UiSpacing.S2)) {
+            SpeedBumpButton(deckLabel, label = "+0.1", direction = "plus", onClick = { onSpeedBump(SPEED_BUMP_DELTA) })
+            SpeedBumpButton(deckLabel, label = "\u22120.1", direction = "minus", onClick = { onSpeedBump(-SPEED_BUMP_DELTA) })
+        }
+    }
+    if (stackedBumps) {
+        Column(Modifier.width(FADER_HIT_WIDTH).testTag("$deckLabel tempo group"), verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
+            slider()
+            bumps()
+        }
+    } else {
+        Row(Modifier.testTag("$deckLabel tempo group"), horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2), verticalAlignment = Alignment.Top) {
+            slider()
+            Box(Modifier.width(FADER_HIT_WIDTH).height(FADER_TRAVEL), contentAlignment = Alignment.Center) { bumps() }
+        }
     }
 }
 
 /** 40px visual circle per DESIGN.md, wrapped in a 48dp touch target (same "visual smaller than touch target" technique already used for Button/TextButton, Story 2.6's review finding). */
 @Composable
-private fun SpeedBumpButton(label: String, onClick: () -> Unit) {
+private fun SpeedBumpButton(deckLabel: String, label: String, direction: String, onClick: () -> Unit) {
     var pressed by remember { mutableStateOf(false) }
+    val currentOnClick = rememberUpdatedState(onClick)
     Box(
         modifier = Modifier
             .size(48.dp)
-            .semantics { role = Role.Button }
+            .testTag("$deckLabel tempo $direction")
+            .semantics {
+                role = Role.Button
+                contentDescription = "$deckLabel tempo $direction 0.1"
+                onClick { currentOnClick.value(); true }
+            }
             .pointerInput(Unit) {
                 detectTapGestures(
                     onPress = {
                         pressed = true
-                        onClick()
+                        currentOnClick.value()
                         tryAwaitRelease()
                         pressed = false
                     },
@@ -984,6 +1242,7 @@ private fun SpeedBumpButton(label: String, onClick: () -> Unit) {
         Box(
             modifier = Modifier
                 .size(40.dp)
+                .border(BorderStroke(1.dp, UiColors.BorderHairline), UiShapes.Full)
                 .background(if (pressed) UiColors.AccentBrand else UiColors.SurfaceRaised, UiShapes.Full),
             contentAlignment = Alignment.Center,
         ) {
@@ -1077,7 +1336,7 @@ internal fun mixEndFraction(totalFrames: Long): Float? = if (totalFrames > 0L) 1
  * touch zone around a smaller visual" technique as [TempoSlider]/`EqFader` (UX-DR20/FR-2.1's
  * `>=48dp` touch-target floor) — the visual 4dp line is unchanged, centered inside a 48dp-tall
  * hit-test `Box`. While the user drags, the fill/readout show the DRAGGED position (a scrub
- * preview, [scrubFraction]) rather than [DeckState.positionFrames] — the deck has not actually
+ * preview, shared with the header) rather than [DeckState.positionFrames] — the deck has not actually
  * seeked there yet. [onSeekRequested] fires once, on release (a plain tap is a zero-distance
  * drag that also releases, so both gestures commit through the same call). Disabled entirely
  * (`seekable = false`) when [DeckState.totalFrames] is unknown (`<= 0`) — there is nothing to
@@ -1097,20 +1356,24 @@ internal fun mixEndFraction(totalFrames: Long): Float? = if (totalFrames > 0L) 1
  * own KDoc for the exact fail-closed cases.
  */
 @Composable
-private fun ProgressLine(state: DeckState, onSeekRequested: (Long) -> Unit, mixWindowBars: Int, waveform: List<Float>? = null) {
+private fun ProgressLine(
+    deckLabel: String,
+    state: DeckState,
+    displayPositionFrames: Long,
+    onScrubFractionChanged: (Float?) -> Unit,
+    onSeekRequested: (Long) -> Unit,
+    mixWindowBars: Int,
+    waveform: List<Float>? = null,
+) {
     val totalFrames = state.totalFrames
     val seekable = totalFrames > 0
-    val fraction = if (seekable) {
-        (state.positionFrames.toFloat() / totalFrames).coerceIn(0f, 1f)
+    val displayFraction = if (seekable) {
+        (displayPositionFrames.toDouble() / totalFrames).toFloat().coerceIn(0f, 1f)
     } else {
         0f
     }
-    // review, code review 2026-08-16: the readout must clamp to totalFrames too, not just the
-    // fill fraction - positionFrames can transiently overshoot totalFrames near track end
-    // (AD-13's decode-ahead margin runs the ring buffer ahead of playback), which without this
-    // clamp could show e.g. "5:01 / 5:00" even though the bar itself correctly stops at 100%.
-    val clampedPositionFrames = if (seekable) state.positionFrames.coerceAtMost(totalFrames) else state.positionFrames
-    val currentMmSs = framesToMmSs(clampedPositionFrames)
+    // Header and fill consume the same clamped, source-frame preview. No duplicated timer row.
+    val displayMmSs = framesToMmSs(displayPositionFrames)
     val totalMmSs = if (seekable) framesToMmSs(totalFrames) else "--:--"
 
     val grid = state.beatGrid
@@ -1124,16 +1387,19 @@ private fun ProgressLine(state: DeckState, onSeekRequested: (Long) -> Unit, mixW
         if (seekable) mixStartFraction(grid, state.tempo, totalFrames, mixWindowBars) else null
     }
 
-    var scrubFraction by remember { mutableStateOf<Float?>(null) }
     var widthPx by remember { mutableStateOf(0) }
-    val displayFraction = scrubFraction ?: fraction
-    val displayMmSs = scrubFraction?.let { framesToMmSs((it * totalFrames).toLong()) } ?: currentMmSs
+    val currentOnSeekRequested = rememberUpdatedState(onSeekRequested)
+    val currentOnScrubFractionChanged = rememberUpdatedState(onScrubFractionChanged)
+    val currentTotalFrames = rememberUpdatedState(totalFrames)
+    val trackId = state.nowPlayingTrackId
+    val currentTrackId = rememberUpdatedState(trackId)
 
-    Column(verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
+    Column(Modifier.fillMaxWidth().testTag("$deckLabel progress group"), verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
         // Story 5-4 (AC: waveform strip): the track's waveform + beat-grid ticks + mix start/end
         // marker lines, drawn as a glanceable strip directly ABOVE the progress line (same full
         // width, same fraction space, so the markers delimit the green mix-zone band below them).
         WaveformStrip(
+            deckLabel = deckLabel,
             waveform = waveform,
             grid = grid,
             tempo = state.tempo,
@@ -1144,48 +1410,52 @@ private fun ProgressLine(state: DeckState, onSeekRequested: (Long) -> Unit, mixW
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
+                .testTag("$deckLabel progress")
                 .onSizeChanged { widthPx = it.width }
                 .then(
                     if (seekable) {
-                        Modifier.pointerInput(totalFrames) {
-                            while (true) {
-                                awaitPointerEventScope {
-                                    val down = awaitFirstDown()
-                                    val pointerId = down.id
-                                    if (widthPx > 0) {
-                                        scrubFraction = (down.position.x / widthPx).coerceIn(0f, 1f)
-                                    }
-                                    while (true) {
-                                        val change = awaitPointerEvent().changes.firstOrNull { it.id == pointerId } ?: break
-                                        if (change.pressed) {
-                                            change.consume()
-                                            if (widthPx > 0) {
-                                                scrubFraction = (change.position.x / widthPx).coerceIn(0f, 1f)
+                        Modifier.pointerInput(state.nowPlayingTrackId, totalFrames) {
+                            try {
+                                while (true) {
+                                    awaitPointerEventScope {
+                                        val down = awaitFirstDown()
+                                        val pointerId = down.id
+                                        var preview = if (widthPx > 0) (down.position.x / widthPx).coerceIn(0f, 1f) else null
+                                        currentOnScrubFractionChanged.value(preview)
+                                        while (true) {
+                                            val change = awaitPointerEvent().changes.firstOrNull { it.id == pointerId } ?: break
+                                            if (change.pressed) {
+                                                change.consume()
+                                                if (widthPx > 0) {
+                                                    preview = (change.position.x / widthPx).coerceIn(0f, 1f)
+                                                    currentOnScrubFractionChanged.value(preview)
+                                                }
+                                            } else {
+                                                val validRelease = !change.isConsumed && currentTotalFrames.value == totalFrames && currentTrackId.value == trackId
+                                                change.consume()
+                                                if (validRelease) preview?.let { currentOnSeekRequested.value(scrubPositionFrames(it, totalFrames)) }
+                                                currentOnScrubFractionChanged.value(null)
+                                                break
                                             }
-                                        } else {
-                                            change.consume()
-                                            val finalFraction = scrubFraction
-                                            if (finalFraction != null) {
-                                                onSeekRequested((finalFraction * totalFrames).toLong())
-                                            }
-                                            scrubFraction = null
-                                            break
                                         }
                                     }
                                 }
+                            } finally {
+                                currentOnScrubFractionChanged.value(null)
                             }
                         }
                     } else {
                         Modifier
                     },
                 )
-                .semantics { contentDescription = "Track progress, $currentMmSs of $totalMmSs" },
+                .semantics { contentDescription = "Track progress, $displayMmSs of $totalMmSs" },
             contentAlignment = Alignment.Center,
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(4.dp)
+                    .testTag("$deckLabel progress track")
                     .background(UiColors.ControlTrack),
             ) {
                 // Mix-zone highlight, drawn FIRST (bottom layer) so the position fill below can
@@ -1205,11 +1475,11 @@ private fun ProgressLine(state: DeckState, onSeekRequested: (Long) -> Unit, mixW
                         .align(Alignment.CenterStart)
                         .fillMaxWidth(displayFraction)
                         .height(4.dp)
+                        .testTag("$deckLabel progress fill")
                         .background(UiColors.AccentBrand),
                 )
             }
         }
-        Text("$displayMmSs / $totalMmSs", color = UiColors.InkSecondary, style = UiType.Display)
     }
 }
 
@@ -1238,6 +1508,7 @@ private fun ProgressLine(state: DeckState, onSeekRequested: (Long) -> Unit, mixW
  */
 @Composable
 private fun WaveformStrip(
+    deckLabel: String,
     waveform: List<Float>?,
     grid: BeatGrid?,
     tempo: Float,
@@ -1264,6 +1535,7 @@ private fun WaveformStrip(
         modifier = Modifier
             .fillMaxWidth()
             .height(WAVEFORM_STRIP_HEIGHT)
+            .testTag("$deckLabel waveform")
             .background(UiColors.ControlTrack)
             .drawBehind {
                 val stripWidth = size.width
@@ -1308,9 +1580,26 @@ private fun WaveformStrip(
     )
 }
 
-/** Converts 48 kHz output frames to a "m:ss" readout (Story 2.9, UX-DR3's tabular-numeral display style). */
+/** UI-only source-frame projection; unknown duration retains non-negative elapsed time. */
+internal fun progressDisplayPositionFrames(position: Long, total: Long, preview: Float?): Long =
+    if (total > 0L) {
+        if (preview != null && preview.isFinite()) scrubPositionFrames(preview, total) else position.coerceIn(0L, total)
+    } else {
+        position.coerceAtLeast(0L)
+    }
+
+/** Double precision avoids Float rounding past the decoded duration; seek endpoints are exact. */
+internal fun scrubPositionFrames(fraction: Float, total: Long): Long {
+    if (total <= 0L || !fraction.isFinite()) return 0L
+    // Long durations above 2^53 cannot be represented exactly by Double. Do not round endpoints.
+    if (fraction <= 0f) return 0L
+    if (fraction >= 1f) return total
+    return (fraction.toDouble() * total.toDouble()).toLong().coerceIn(0L, total)
+}
+
+/** Converts 48 kHz source frames to a non-negative "m:ss" tabular header readout. */
 private fun framesToMmSs(frames: Long): String {
-    val totalSeconds = frames / 48_000
+    val totalSeconds = frames.coerceAtLeast(0L) / 48_000
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60
     return "%d:%02d".format(minutes, seconds)
@@ -1349,6 +1638,7 @@ private fun Jog(deckLabel: String, onLoad: () -> Unit, onJogNudge: (Float) -> Un
     Box(
         modifier = Modifier
             .size(JOG_OUTER_DIAMETER)
+            .testTag("$deckLabel jog")
             .drawBehind {
                 val strokeWidthPx = JOG_OUTER_STROKE_WIDTH.toPx()
                 drawCircle(
@@ -1419,9 +1709,9 @@ private fun Jog(deckLabel: String, onLoad: () -> Unit, onJogNudge: (Float) -> Un
     ) {
         Box(
             modifier = Modifier
-                .size(JOG_INNER_DIAMETER)
-                .border(BorderStroke(JOG_INNER_STROKE_WIDTH, UiColors.ControlTick), UiShapes.Full)
-                .semantics(mergeDescendants = true) {
+                .size(JOG_LOAD_HIT_DIAMETER)
+                .testTag("$deckLabel load")
+                .semantics {
                     role = Role.Button
                     contentDescription = "Load a track, $deckLabel"
                     onClick(label = "Load a track") {
@@ -1429,7 +1719,10 @@ private fun Jog(deckLabel: String, onLoad: () -> Unit, onJogNudge: (Float) -> Un
                         true
                     }
                 },
-        )
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.size(JOG_INNER_DIAMETER).border(BorderStroke(JOG_INNER_STROKE_WIDTH, UiColors.ControlTick), UiShapes.Full))
+        }
     }
 }
 
@@ -1449,6 +1742,7 @@ private fun JogNudgeButton(deckLabel: String, label: String, direction: String, 
     Box(
         modifier = Modifier
             .size(48.dp)
+            .testTag("$deckLabel jog $direction")
             .semantics {
                 role = Role.Button
                 contentDescription = "Jog $direction, $deckLabel"
@@ -1479,10 +1773,11 @@ private fun JogNudgeButton(deckLabel: String, label: String, direction: String, 
         Box(
             modifier = Modifier
                 .size(40.dp)
+                .border(BorderStroke(1.dp, UiColors.BorderHairline), UiShapes.Full)
                 .background(if (pressed) UiColors.AccentBrand else UiColors.SurfaceRaised, UiShapes.Full),
             contentAlignment = Alignment.Center,
         ) {
-            Text(label, color = UiColors.InkSecondary, style = UiType.ControlLabel)
+            Text(label, color = UiColors.InkSecondary, style = UiType.ControlLabel.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold))
         }
     }
 }
@@ -1515,6 +1810,7 @@ private fun DeckTransportGroup(
     // (the jog, Load affordance, and nudge buttons collapsed). The story's Dev-Note intent was
     // always "group takes its intrinsic width"; the outer Row owns the remaining-layout math.
     Row(
+        modifier = Modifier.testTag("$deckLabel manual transport"),
         horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1590,6 +1886,7 @@ private fun CueButton(
     Box(
         modifier = Modifier
             .size(48.dp)
+            .testTag("$deckLabel cue")
             .background(capColor, UiShapes.Full)
             .semantics {
                 role = Role.Button
@@ -1645,15 +1942,13 @@ private fun CueButton(
  * for both view states, consistent with this file's existing precedent of not varying
  * EQ/Tempo/Progress/Jog sizing by fold state).
  *
- * Story 5.11 (FR-2.6): gained [modifier] so MixerScreen's control-mode gate can wrap this cluster
- * in `RowScope.weight(1f)` beside the per-deck `DeckTransportGroup` — the cluster's own
- * `fillMaxWidth()` still fills whatever width it is granted, so its internal centering is
- * unchanged in the default full-width case and in the reduced (group-visible) case alike.
+ * Its intrinsic 192dp width is never weighted down beside manual transport; the owning band
+ * wraps the transport group when the two cannot fit.
  */
 @Composable
 private fun JogCluster(deckLabel: String, onLoad: () -> Unit, onJogNudge: (Float) -> Unit, modifier: Modifier = Modifier) {
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.testTag("$deckLabel jog cluster"),
         horizontalArrangement = Arrangement.spacedBy(UiSpacing.S4, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {

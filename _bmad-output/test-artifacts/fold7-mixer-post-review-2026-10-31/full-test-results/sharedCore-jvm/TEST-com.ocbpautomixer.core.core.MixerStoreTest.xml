@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.core.MixerStoreTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:51.991Z" hostname="RIP-ROGPC" time="0.126">
+  <properties/>
+  <testcase name="initial state is the default MixerState[jvm]" classname="com.ocbpautomixer.core.core.MixerStoreTest" time="0.0"/>
+  <testcase name="concurrent dispatch from many threads never loses an update or tears state across decks[jvm]" classname="com.ocbpautomixer.core.core.MixerStoreTest" time="0.126"/>
+  <testcase name="dispatch applies the reducer and updates state[jvm]" classname="com.ocbpautomixer.core.core.MixerStoreTest" time="0.0"/>
+  <testcase name="sequential dispatches compose correctly[jvm]" classname="com.ocbpautomixer.core.core.MixerStoreTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

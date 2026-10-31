@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.audio.detect.BpmDetectorTest" tests="19" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:09:13.029Z" hostname="RIP-ROGPC" time="0.238">
+  <properties/>
+  <testcase name="detectBpm is the delegate of detectBpmAndGridPhase - Story 3_10 F1[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.074"/>
+  <testcase name="Story 2_23 - band RANGE_80_180 bounds the search even for an out-of-band track tempo[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.014"/>
+  <testcase name="detects BPM of a fast tempo track within tolerance[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.012"/>
+  <testcase name="non-positive sample rate returns zero[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.0"/>
+  <testcase name="Story 2_23 - band RANGE_100_200 bounds the search even for an out-of-band track tempo[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.011"/>
+  <testcase name="detects BPM at the 48 kHz output anchor (AD-15)[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.011"/>
+  <testcase name="detects BPM of a synthetic click track within tolerance[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.011"/>
+  <testcase name="Story 2_23 - band RANGE_0_100 bounds the search even for an out-of-band track tempo[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.01"/>
+  <testcase name="detects BPM of a fast tempo track within tolerance at 44_1 kHz[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.01"/>
+  <testcase name="does not double a genuine slow tempo - 87 BPM click track is preserved[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.009"/>
+  <testcase name="Story 5_8 - a 3_2 candidate landing exactly on the band floor is not trusted[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.011"/>
+  <testcase name="Story 5_8 - a 3_2 dotted-quarter collapse is corrected up to the true tempo[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.011"/>
+  <testcase name="Story 5_8 - a 174 BPM track with an 87 BPM half-time pulse is corrected by the octave, not 3_2[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.01"/>
+  <testcase name="non-finite samples fail closed - code review 2026-09-10 patch[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.001"/>
+  <testcase name="empty input returns zero[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.0"/>
+  <testcase name="Story 5_8 - the 3_2 gate is closed when the 2x octave is in band (mutation guard)[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.01"/>
+  <testcase name="comb alignment - a phase-offset click track yields the true onset offset - Story 3_10 F1[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.012"/>
+  <testcase name="F4 - refined BPM beats integer-lag quantization accuracy - Story 3_10 F4[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.011"/>
+  <testcase name="Story 5_8 - a genuine 116 BPM track is NOT promoted to 174[desktop]" classname="com.ocbpautomixer.audio.detect.BpmDetectorTest" time="0.01"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

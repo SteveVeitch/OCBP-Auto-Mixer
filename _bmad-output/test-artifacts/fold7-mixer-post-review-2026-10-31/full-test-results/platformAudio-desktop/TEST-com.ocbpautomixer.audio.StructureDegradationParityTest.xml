@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.audio.StructureDegradationParityTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:00.495Z" hostname="RIP-ROGPC" time="1.16">
+  <properties/>
+  <testcase name="requiredWaitUsesTheExistingFrameDeadline[desktop]" classname="com.ocbpautomixer.audio.StructureDegradationParityTest" time="0.363"/>
+  <testcase name="confidentStructureCannotRescueBpmLessAnalysis[desktop]" classname="com.ocbpautomixer.audio.StructureDegradationParityTest" time="0.024"/>
+  <testcase name="scanRepairsGridOnlyMetadata[desktop]" classname="com.ocbpautomixer.audio.StructureDegradationParityTest" time="0.049"/>
+  <testcase name="cachedStartupAndNaturalContinuationDoNotAwaitOptionalCapture[desktop]" classname="com.ocbpautomixer.audio.StructureDegradationParityTest" time="0.079"/>
+  <testcase name="fallbackAndPartialSignalsUseTheExistingTimingPolicy[desktop]" classname="com.ocbpautomixer.audio.StructureDegradationParityTest" time="0.029"/>
+  <testcase name="manualLoadRepairsGridOnlyMetadata[desktop]" classname="com.ocbpautomixer.audio.StructureDegradationParityTest" time="0.01"/>
+  <testcase name="requiredWaitEscapesAStoppedFrameClock[desktop]" classname="com.ocbpautomixer.audio.StructureDegradationParityTest" time="0.391"/>
+  <testcase name="requiredAnalysisStillGatesCommit[desktop]" classname="com.ocbpautomixer.audio.StructureDegradationParityTest" time="0.088"/>
+  <testcase name="rankedPoolScoresAndCommitAreStructureInvariant[desktop]" classname="com.ocbpautomixer.audio.StructureDegradationParityTest" time="0.124"/>
+  <system-out><![CDATA[[OCBP-MIX] MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+[OCBP-MIX] MIX CYCLE: armed First (BPM 128.00, deck tempo 1.00) -> b-second - Artist (BPM 128.00, locked to 1.00)
+  pattern=classic-crossfade (Classic Crossfade)  mixWindow=16 bars  preRoll=0 (0.0s)
+  transition start at 7200000 (150.0s) on playing deck, window through 8640000 (180.0s)
+  phase[0] start=7200000 (150.0s)
+    playing gain: 1.00 -> 0.00 over 7200000 (150.0s) .. 8640000 (180.0s)
+    incoming gain: 0.00 -> 1.00 over 0 (0.0s) .. 1440000 (30.0s)
+    playing EQ: none
+    incoming EQ: none
+[OCBP-MIX] MIX CYCLE: bar boundary crossed at 7200000 (150.0s) — releasing deck DECK_2 (phase-roll 0 pre-roll)
+[OCBP-MIX] MIX CYCLE: transition complete at 8640000 (180.0s) — stopping deck DECK_1, revoking envelopes
+[OCBP-MIX] MIX CYCLE: armed b-second - Artist (BPM 128.00, deck tempo 1.00) -> c-third - Artist (BPM 128.00, locked to 1.00)
+  pattern=classic-crossfade (Classic Crossfade)  mixWindow=16 bars  preRoll=0 (0.0s)
+  transition start at 7200000 (150.0s) on playing deck, window through 8640000 (180.0s)
+  phase[0] start=7200000 (150.0s)
+    playing gain: 1.00 -> 0.00 over 7200000 (150.0s) .. 8640000 (180.0s)
+    incoming gain: 0.00 -> 1.00 over 0 (0.0s) .. 1440000 (30.0s)
+    playing EQ: none
+    incoming EQ: none
+[OCBP-MIX] MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+]]></system-out>
+  <system-err><![CDATA[Oct 31, 2026 6:08:00 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+Oct 31, 2026 6:08:00 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: armed First (BPM 128.00, deck tempo 1.00) -> b-second - Artist (BPM 128.00, locked to 1.00)
+  pattern=classic-crossfade (Classic Crossfade)  mixWindow=16 bars  preRoll=0 (0.0s)
+  transition start at 7200000 (150.0s) on playing deck, window through 8640000 (180.0s)
+  phase[0] start=7200000 (150.0s)
+    playing gain: 1.00 -> 0.00 over 7200000 (150.0s) .. 8640000 (180.0s)
+    incoming gain: 0.00 -> 1.00 over 0 (0.0s) .. 1440000 (30.0s)
+    playing EQ: none
+    incoming EQ: none
+Oct 31, 2026 6:08:00 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: bar boundary crossed at 7200000 (150.0s) — releasing deck DECK_2 (phase-roll 0 pre-roll)
+Oct 31, 2026 6:08:00 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: transition complete at 8640000 (180.0s) — stopping deck DECK_1, revoking envelopes
+Oct 31, 2026 6:08:01 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: armed b-second - Artist (BPM 128.00, deck tempo 1.00) -> c-third - Artist (BPM 128.00, locked to 1.00)
+  pattern=classic-crossfade (Classic Crossfade)  mixWindow=16 bars  preRoll=0 (0.0s)
+  transition start at 7200000 (150.0s) on playing deck, window through 8640000 (180.0s)
+  phase[0] start=7200000 (150.0s)
+    playing gain: 1.00 -> 0.00 over 7200000 (150.0s) .. 8640000 (180.0s)
+    incoming gain: 0.00 -> 1.00 over 0 (0.0s) .. 1440000 (30.0s)
+    playing EQ: none
+    incoming EQ: none
+Oct 31, 2026 6:08:01 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+]]></system-err>
+</testsuite>

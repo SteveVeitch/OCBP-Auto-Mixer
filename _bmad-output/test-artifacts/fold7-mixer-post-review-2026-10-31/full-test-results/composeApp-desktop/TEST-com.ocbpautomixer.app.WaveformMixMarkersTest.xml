@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.app.WaveformMixMarkersTest" tests="28" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:33.641Z" hostname="RIP-ROGPC" time="0.287">
+  <properties/>
+  <testcase name="grid ticks at a non-identity tempo scale through the audible lane[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.003"/>
+  <testcase name="unfolded auto DJ engaged shows the shared transport and hides the per-deck groups[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.022"/>
+  <testcase name="grid ticks fail closed - null grid[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.001"/>
+  <testcase name="deck column renders the waveform strip with grid ticks and mix markers[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.017"/>
+  <testcase name="unfolded crossfader stretches to fill the bottom-left region[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.024"/>
+  <testcase name="grid ticks fail closed - anchor at or past the track end[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.002"/>
+  <testcase name="grid ticks fail closed - empty grid[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.002"/>
+  <testcase name="folded view honours the control-mode gate[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.022"/>
+  <testcase name="deck column renders no strip before analysis has landed[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.013"/>
+  <testcase name="loaded before analysis resolution keeps per-deck controls disabled (P-11 pre-window)[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.016"/>
+  <testcase name="unfolded auto DJ disengaged hides the shared transport and shows the per-deck groups[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.022"/>
+  <testcase name="grid ticks fail closed - degenerate tempo[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.001"/>
+  <testcase name="mix start fraction is the engine's predicted transition start[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.002"/>
+  <testcase name="folded view renders the waveform strip on its single deck[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.013"/>
+  <testcase name="grid ticks at identity tempo map every beat of totalFrames from the sample head[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.001"/>
+  <testcase name="mix end fraction is the track end[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.002"/>
+  <testcase name="a deck whose detection failed keeps per-deck controls disabled (P-11 failure window)[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.013"/>
+  <testcase name="a deck whose analysis is still in flight keeps per-deck controls visible but disabled[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.013"/>
+  <testcase name="mix start fraction follows the live mix window[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.003"/>
+  <testcase name="the crossfader label is centred under the stretched unfolded crossfader[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.02"/>
+  <testcase name="grid ticks scale the phase anchor at a non-identity tempo too[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.002"/>
+  <testcase name="deck column shows no beat grid and no markers when the grid has not resolved[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.011"/>
+  <testcase name="per-deck START-STOP and CUE fire their callbacks on interaction (AC-6, review P-8)[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.017"/>
+  <testcase name="grid ticks at identity tempo include the phase anchor[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.001"/>
+  <testcase name="grid ticks fail closed - unknown or non-positive duration[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.001"/>
+  <testcase name="mix start fraction fails closed - absence of data[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.001"/>
+  <testcase name="unfolded view renders the waveform strip on both decks[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.022"/>
+  <testcase name="a loaded playing deck enables the per-deck start-stop and cue controls[desktop]" classname="com.ocbpautomixer.app.WaveformMixMarkersTest" time="0.016"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

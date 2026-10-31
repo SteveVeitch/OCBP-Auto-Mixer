@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.audio.AudioResamplerTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:07:59.168Z" hostname="RIP-ROGPC" time="0.031">
+  <properties/>
+  <testcase name="resampleStereo of a constant signal stays constant (no clicks introduced)[desktop]" classname="com.ocbpautomixer.audio.AudioResamplerTest" time="0.02"/>
+  <testcase name="monoToStereo duplicates each sample into both channels[desktop]" classname="com.ocbpautomixer.audio.AudioResamplerTest" time="0.01"/>
+  <testcase name="resampleStereo is a no-op when rates already match[desktop]" classname="com.ocbpautomixer.audio.AudioResamplerTest" time="0.0"/>
+  <testcase name="resampleStereo upsamples to roughly the expected frame count[desktop]" classname="com.ocbpautomixer.audio.AudioResamplerTest" time="0.0"/>
+  <testcase name="resampleStereo downsamples to roughly the expected frame count[desktop]" classname="com.ocbpautomixer.audio.AudioResamplerTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

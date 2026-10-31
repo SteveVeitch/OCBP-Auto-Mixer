@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.app.DesktopDatabaseDriverFactoryTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:07:59.500Z" hostname="RIP-ROGPC" time="0.555">
+  <properties/>
+  <testcase name="a legacy v1 database migrates to current and gains all tables[desktop]" classname="com.ocbpautomixer.app.DesktopDatabaseDriverFactoryTest" time="0.272"/>
+  <testcase name="a legacy v2 database migrates to current and gains all tables[desktop]" classname="com.ocbpautomixer.app.DesktopDatabaseDriverFactoryTest" time="0.064"/>
+  <testcase name="a legacy v4 database migrates to current and gains the raw_bpm column[desktop]" classname="com.ocbpautomixer.app.DesktopDatabaseDriverFactoryTest" time="0.048"/>
+  <testcase name="a legacy v6 database migrates to current and gains the structure columns[desktop]" classname="com.ocbpautomixer.app.DesktopDatabaseDriverFactoryTest" time="0.039"/>
+  <testcase name="a legacy v3 database migrates to current and gains the prep-e tables[desktop]" classname="com.ocbpautomixer.app.DesktopDatabaseDriverFactoryTest" time="0.053"/>
+  <testcase name="a fresh database gets all tables from Schema-create[desktop]" classname="com.ocbpautomixer.app.DesktopDatabaseDriverFactoryTest" time="0.044"/>
+  <testcase name="an already-current database does not re-migrate[desktop]" classname="com.ocbpautomixer.app.DesktopDatabaseDriverFactoryTest" time="0.034"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

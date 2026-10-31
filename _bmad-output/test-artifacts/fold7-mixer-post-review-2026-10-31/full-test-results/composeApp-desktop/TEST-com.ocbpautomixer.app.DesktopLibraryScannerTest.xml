@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.app.DesktopLibraryScannerTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:00.072Z" hostname="RIP-ROGPC" time="0.02">
+  <properties/>
+  <testcase name="scan with the configured managed folder name excludes its whole subtree (AC-1, AC-5)[desktop]" classname="com.ocbpautomixer.app.DesktopLibraryScannerTest" time="0.009"/>
+  <testcase name="exclusion keys off the configured name, not a hardcoded string (AC-2)[desktop]" classname="com.ocbpautomixer.app.DesktopLibraryScannerTest" time="0.005"/>
+  <testcase name="scan without a managed folder name keeps the legacy full-tree walk (AC-4) - null default[desktop]" classname="com.ocbpautomixer.app.DesktopLibraryScannerTest" time="0.005"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

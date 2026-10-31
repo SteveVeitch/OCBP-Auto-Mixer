@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.audio.SnapshotHolderTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:10:15.980Z" hostname="RIP-ROGPC" time="0.055">
+  <properties/>
+  <testcase name="a snapshot carrying a non-NONE schedule round-trips through publish and current[jvm]" classname="com.ocbpautomixer.core.audio.SnapshotHolderTest" time="0.031"/>
+  <testcase name="publish then current round-trips the exact value[jvm]" classname="com.ocbpautomixer.core.audio.SnapshotHolderTest" time="0.0"/>
+  <testcase name="a snapshot carrying tempos and envelopes round-trips through publish and current[jvm]" classname="com.ocbpautomixer.core.audio.SnapshotHolderTest" time="0.011"/>
+  <testcase name="MixSchedule NONE is the empty-decks default and RenderSnapshot defaults to it[jvm]" classname="com.ocbpautomixer.core.audio.SnapshotHolderTest" time="0.0"/>
+  <testcase name="later publish overwrites an earlier one[jvm]" classname="com.ocbpautomixer.core.audio.SnapshotHolderTest" time="0.0"/>
+  <testcase name="initial snapshot honors the constructor argument[jvm]" classname="com.ocbpautomixer.core.audio.SnapshotHolderTest" time="0.0"/>
+  <testcase name="initial snapshot is the default value when none provided[jvm]" classname="com.ocbpautomixer.core.audio.SnapshotHolderTest" time="0.0"/>
+  <testcase name="concurrent publish never yields a torn or null read[jvm]" classname="com.ocbpautomixer.core.audio.SnapshotHolderTest" time="0.013"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

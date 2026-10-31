@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.app.SyncAccuracyTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:33.637Z" hostname="RIP-ROGPC" time="0.0">
+  <properties/>
+  <testcase name="both decks resolved and within tolerance reads GREEN[desktop]" classname="com.ocbpautomixer.app.SyncAccuracyTest" time="0.0"/>
+  <testcase name="own bpm unresolved reads GRAY regardless of automation lock or the other deck[desktop]" classname="com.ocbpautomixer.app.SyncAccuracyTest" time="0.0"/>
+  <testcase name="both decks resolved but drifting beyond tolerance reads RED[desktop]" classname="com.ocbpautomixer.app.SyncAccuracyTest" time="0.0"/>
+  <testcase name="single-deck fallback - own bpm resolved but the other deck has none[desktop]" classname="com.ocbpautomixer.app.SyncAccuracyTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

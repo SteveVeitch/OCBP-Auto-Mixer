@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" tests="28" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.493Z" hostname="RIP-ROGPC" time="0.09">
+  <properties/>
+  <testcase name="renaming the managed folder tombstones old-URI rows and indexes the new ones[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.038"/>
+  <testcase name="filter options are distinct, sorted, non-blank, and case-insensitively deduped[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.009"/>
+  <testcase name="ingest indexes tracks and tags[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.002"/>
+  <testcase name="re-ingesting a tombstoned uri clears the missing flag[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.002"/>
+  <testcase name="re-ingesting the same uri is idempotent[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="untagged tracks sort after tagged tracks[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.002"/>
+  <testcase name="tombstoneSweep restores rows that reappear[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="filter narrows by genre via SQL[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="filter options keep non-ASCII case variants as separate chips[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="tombstoneSweep marks removed files missing and excludes them from list and count[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="include-all empty filter returns the full list[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="re-ingest with null tags preserves previously stored tags[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="partial re-ingest merges tags without clobbering stored values[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.002"/>
+  <testcase name="re-ingest refreshes stale file name and title[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="tombstoneSweep excludes tombstoned rows' tags from filter options[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="a malformed tag read skips the row (AC-4)[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="throwing extractor counts as failed and skips the track (AC-4 fail-closed)[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="throwing name resolver counts as failed and skips the track[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.0"/>
+  <testcase name="filters combine as AND across dimensions[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="a filter with no matches returns an empty list[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="unresolvable sources are counted as failed and skipped[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.0"/>
+  <testcase name="re-grant after a sweep is idempotent - no duplicate rows[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="list is sorted by artist then title[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.002"/>
+  <testcase name="untagged tracks are excluded by an active dimension filter but present under include-all[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="title falls back to the file name without extension[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.001"/>
+  <testcase name="filter narrows by album[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.0"/>
+  <testcase name="filter toggle selects and deselects per dimension[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.013"/>
+  <testcase name="genre matching is case-insensitive[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryRepositoryTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

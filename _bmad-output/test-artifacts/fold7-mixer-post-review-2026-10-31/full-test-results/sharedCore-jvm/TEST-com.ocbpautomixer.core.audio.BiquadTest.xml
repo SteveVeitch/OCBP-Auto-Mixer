@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.audio.BiquadTest" tests="12" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:10:14.126Z" hostname="RIP-ROGPC" time="0.039">
+  <properties/>
+  <testcase name="peaking at 0dB gain is an EXACT identity transfer function - b0 is 1, b1 equals a1, b2 equals a2[jvm]" classname="com.ocbpautomixer.core.audio.BiquadTest" time="0.022"/>
+  <testcase name="treble high shelf boosts well above its corner frequency and leaves bass untouched[jvm]" classname="com.ocbpautomixer.core.audio.BiquadTest" time="0.012"/>
+  <testcase name="low shelf at 0dB gain is an EXACT identity transfer function - b0 is 1, b1 equals a1, b2 equals a2[jvm]" classname="com.ocbpautomixer.core.audio.BiquadTest" time="0.0"/>
+  <testcase name="BiquadState reset zeroes all history[jvm]" classname="com.ocbpautomixer.core.audio.BiquadTest" time="0.0"/>
+  <testcase name="bass low shelf cuts well below its corner frequency[jvm]" classname="com.ocbpautomixer.core.audio.BiquadTest" time="0.0"/>
+  <testcase name="treble high shelf cuts well above its corner frequency[jvm]" classname="com.ocbpautomixer.core.audio.BiquadTest" time="0.0"/>
+  <testcase name="mid peaking boosts at its center frequency and leaves distant frequencies untouched[jvm]" classname="com.ocbpautomixer.core.audio.BiquadTest" time="0.001"/>
+  <testcase name="high shelf at 0dB gain is an EXACT identity transfer function - b0 is 1, b1 equals a1, b2 equals a2[jvm]" classname="com.ocbpautomixer.core.audio.BiquadTest" time="0.0"/>
+  <testcase name="a computed 0dB-gain filter is a genuine time-domain pass-through, proven by running it, not just inspecting coefficients[jvm]" classname="com.ocbpautomixer.core.audio.BiquadTest" time="0.002"/>
+  <testcase name="BiquadState process at identity coefficients returns the input unchanged[jvm]" classname="com.ocbpautomixer.core.audio.BiquadTest" time="0.0"/>
+  <testcase name="mid peaking cuts at its center frequency[jvm]" classname="com.ocbpautomixer.core.audio.BiquadTest" time="0.001"/>
+  <testcase name="bass low shelf boosts well below its corner frequency and leaves treble untouched[jvm]" classname="com.ocbpautomixer.core.audio.BiquadTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

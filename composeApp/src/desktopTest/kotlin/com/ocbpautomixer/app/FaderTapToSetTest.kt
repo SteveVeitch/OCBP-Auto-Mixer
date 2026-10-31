@@ -3,14 +3,19 @@ package com.ocbpautomixer.app
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.unit.dp
 import com.ocbpautomixer.core.core.DeckId
+import com.ocbpautomixer.core.core.Command
 import com.ocbpautomixer.core.core.DeckState
 import com.ocbpautomixer.core.core.EqBand
 import com.ocbpautomixer.core.core.EqState
@@ -302,6 +307,112 @@ class FaderTapToSetTest {
             }
         rule.waitForIdle()
         assertTrue("TempoSlider must not deliver a value on a plain tap", tempoValues.isEmpty())
+    }
+
+    @Composable
+    private fun TempoDeck(state: DeckState, onTempoChanged: (Float) -> Unit) {
+        Box(Modifier.width(300.dp).height(720.dp)) {
+            DeckColumn(
+                deckId = state.id,
+                state = state,
+                isLive = true,
+                autoDjEngaged = true,
+                onLoad = {},
+                onEqChanged = { _, _ -> },
+                onGainChanged = {},
+                onTempoChanged = onTempoChanged,
+                onSpeedBump = {},
+                onJogNudge = {},
+                onSeekRequested = {},
+                mixWindowBars = 16,
+            )
+        }
+    }
+
+    @Test
+    fun tempoSlider_verticalDragIsRelativeAndReadsCurrentStateOnNextDrag() {
+        val state = mutableStateOf(DeckState(id = DeckId.DECK_1, tempo = 1.01f))
+        val values = mutableListOf<Float>()
+        var slopDp = 0f
+        rule.setContent {
+            slopDp = LocalViewConfiguration.current.touchSlop / LocalDensity.current.density
+            TempoDeck(state.value) { value ->
+                values += value
+                state.value = state.value.copy(tempo = value)
+            }
+        }
+        val tempo = rule.onNode(hasContentDescription("Deck 1 tempo,", substring = true))
+        tempo.performTouchInput {
+            down(Offset(center.x, 95f * density))
+            moveBy(Offset(0f, -30f * density))
+            moveBy(Offset(0f, -20f * density))
+            up()
+        }
+        rule.waitForIdle()
+        assertTrue("Upward drag must increase tempo, not jump to the touch-down position", values.isNotEmpty())
+        val afterUp = 1.01f + (50f - slopDp) / 120f * (Command.TEMPO_MAX - Command.TEMPO_MIN)
+        assertEquals("Vertical drag is relative to the original state", afterUp, values.last(), 0.003f)
+        assertEquals(values.last(), state.value.tempo, 0.0001f)
+
+        tempo.performTouchInput {
+            down(Offset(center.x, 20f * density))
+            moveBy(Offset(0f, 25f * density))
+            moveBy(Offset(0f, 15f * density))
+            up()
+        }
+        rule.waitForIdle()
+        val afterDown = afterUp - (40f - slopDp) / 120f * (Command.TEMPO_MAX - Command.TEMPO_MIN)
+        assertEquals("Next drag re-anchors from CURRENT state, not the captured initial tempo", afterDown, values.last(), 0.003f)
+    }
+
+    @Test
+    fun tempoSlider_verticalDragsRespectCommandBounds() {
+        val state = mutableStateOf(DeckState(id = DeckId.DECK_1, tempo = Command.TEMPO_MAX - 0.001f))
+        val values = mutableListOf<Float>()
+        rule.setContent {
+            TempoDeck(state.value) { value ->
+                values += value
+                state.value = state.value.copy(tempo = value)
+            }
+        }
+        val tempo = rule.onNode(hasContentDescription("Deck 1 tempo,", substring = true))
+        tempo.performTouchInput {
+            down(Offset(center.x, 100f * density))
+            moveBy(Offset(0f, -80f * density))
+            up()
+        }
+        rule.waitForIdle()
+        assertEquals("Upward drag clamps at Command.TEMPO_MAX", Command.TEMPO_MAX, state.value.tempo, 0.0001f)
+        rule.runOnIdle { state.value = state.value.copy(tempo = Command.TEMPO_MIN + 0.001f) }
+        tempo.performTouchInput {
+            down(Offset(center.x, 20f * density))
+            moveBy(Offset(0f, 80f * density))
+            up()
+        }
+        rule.waitForIdle()
+        assertEquals("Downward drag clamps at Command.TEMPO_MIN", Command.TEMPO_MIN, state.value.tempo, 0.0001f)
+        assertTrue(values.all { it in Command.TEMPO_MIN..Command.TEMPO_MAX })
+    }
+
+    @Test
+    fun headerScrubFrameProjectionClampsAndKeepsExactDurationEndpoints() {
+        val total = 48_000L * 120L + 13L
+        assertEquals(0L, progressDisplayPositionFrames(-1L, total, null))
+        assertEquals(total, progressDisplayPositionFrames(Long.MAX_VALUE, total, null))
+        assertEquals(48_000L, progressDisplayPositionFrames(48_000L, 0L, 0.75f))
+        assertEquals(0L, progressDisplayPositionFrames(-48_000L, -1L, null))
+        assertEquals(123L, progressDisplayPositionFrames(123L, total, Float.NaN))
+        assertEquals(0L, scrubPositionFrames(-1f, total))
+        assertEquals(total, scrubPositionFrames(1f, total))
+        assertEquals(total, scrubPositionFrames(2f, total))
+        assertEquals(0L, scrubPositionFrames(0.5f, 0L))
+        assertEquals(0L, scrubPositionFrames(Float.NaN, total))
+        assertEquals(Long.MAX_VALUE - 1L, scrubPositionFrames(1f, Long.MAX_VALUE - 1L))
+        assertEquals("+0.0%", tempoReadoutText(1f))
+        assertEquals("+7.4%", tempoReadoutText(1.074f))
+        assertEquals("-2.5%", tempoReadoutText(0.975f))
+        assertEquals("-9.1%", tempoReadoutText(Command.TEMPO_MIN))
+        assertEquals("+11.1%", tempoReadoutText(Command.TEMPO_MAX))
     }
 
     @Test

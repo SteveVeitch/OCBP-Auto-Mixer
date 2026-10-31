@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.app.MixerLayoutBoundaryTest.Behavior" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:01.554Z" hostname="RIP-ROGPC" time="0.338">
+  <properties/>
+  <testcase name="oddDurationAboveDoubleIntegerPrecisionKeepsExactEndpoints[desktop]" classname="com.ocbpautomixer.app.MixerLayoutBoundaryTest.Behavior" time="0.001"/>
+  <testcase name="realVerticalTempoAdjustmentAtLimitStillDispatchesUserInput[desktop]" classname="com.ocbpautomixer.app.MixerLayoutBoundaryTest.Behavior" time="0.095"/>
+  <testcase name="horizontalTempoMovementEmitsNoCommandOrAutomationHold[desktop]" classname="com.ocbpautomixer.app.MixerLayoutBoundaryTest.Behavior" time="0.038"/>
+  <testcase name="rtlCrossfaderReadbackUsesPhysicalLeftAxisAndTapMath[desktop]" classname="com.ocbpautomixer.app.MixerLayoutBoundaryTest.Behavior" time="0.03"/>
+  <testcase name="fractionalDensityFixedRowsAndNudgesRouteOnlyTheirOwnDeck[desktop]" classname="com.ocbpautomixer.app.MixerLayoutBoundaryTest.Behavior" time="0.113"/>
+  <testcase name="ordinaryCapturePolicyResolvesToIgnoredBuildDirectoryWithoutWriting[desktop]" classname="com.ocbpautomixer.app.MixerLayoutBoundaryTest.Behavior" time="0.002"/>
+  <testcase name="foldedHeaderHasNoSelectionActionAndPointerRemainsInert[desktop]" classname="com.ocbpautomixer.app.MixerLayoutBoundaryTest.Behavior" time="0.026"/>
+  <testcase name="durableCaptureExportMustBeExplicitAndHonorRequestedNewDirectory[desktop]" classname="com.ocbpautomixer.app.MixerLayoutBoundaryTest.Behavior" time="0.001"/>
+  <testcase name="bothUnfoldedHeadersActivateDirectOnClickWithoutSiblingActions[desktop]" classname="com.ocbpautomixer.app.MixerLayoutBoundaryTest.Behavior" time="0.032"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.app.SettingsScreenTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:33.224Z" hostname="RIP-ROGPC" time="0.412">
+  <properties/>
+  <testcase name="exactly one chip is selected at a time, matching the current analysisRange[desktop]" classname="com.ocbpautomixer.app.SettingsScreenTest" time="0.299"/>
+  <testcase name="tapping an unselected chip immediately invokes the callback with that range[desktop]" classname="com.ocbpautomixer.app.SettingsScreenTest" time="0.066"/>
+  <testcase name="code review 2026-09-02 - the chip row is disabled while saving, a tap never invokes the callback[desktop]" classname="com.ocbpautomixer.app.SettingsScreenTest" time="0.021"/>
+  <testcase name="tapping the already-selected chip still invokes the callback with the same range[desktop]" classname="com.ocbpautomixer.app.SettingsScreenTest" time="0.025"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

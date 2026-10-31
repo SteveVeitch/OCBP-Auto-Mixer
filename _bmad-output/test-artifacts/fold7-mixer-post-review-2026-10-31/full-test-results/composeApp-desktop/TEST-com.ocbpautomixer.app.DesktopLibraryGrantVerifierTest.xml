@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.app.DesktopLibraryGrantVerifierTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:00.057Z" hostname="RIP-ROGPC" time="0.002">
+  <properties/>
+  <testcase name="never-existing root verifies false - fails closed, never assumed alive[desktop]" classname="com.ocbpautomixer.app.DesktopLibraryGrantVerifierTest" time="0.001"/>
+  <testcase name="live granted directory verifies true[desktop]" classname="com.ocbpautomixer.app.DesktopLibraryGrantVerifierTest" time="0.0"/>
+  <testcase name="deleted directory verifies false - the dead URI that flags re-grant[desktop]" classname="com.ocbpautomixer.app.DesktopLibraryGrantVerifierTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

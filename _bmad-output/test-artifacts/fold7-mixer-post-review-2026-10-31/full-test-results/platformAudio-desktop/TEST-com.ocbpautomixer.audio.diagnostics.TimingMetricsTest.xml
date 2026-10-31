@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.audio.diagnostics.TimingMetricsTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:09:13.463Z" hostname="RIP-ROGPC" time="0.03">
+  <properties/>
+  <testcase name="cleanSignalPasses[desktop]" classname="com.ocbpautomixer.audio.diagnostics.TimingMetricsTest" time="0.019"/>
+  <testcase name="invalidSignalsNeverPass[desktop]" classname="com.ocbpautomixer.audio.diagnostics.TimingMetricsTest" time="0.001"/>
+  <testcase name="absoluteShiftIsNotFittedAway[desktop]" classname="com.ocbpautomixer.audio.diagnostics.TimingMetricsTest" time="0.0"/>
+  <testcase name="boundedStorageRetainsFirstConsumptionAndReportsOverflow[desktop]" classname="com.ocbpautomixer.audio.diagnostics.TimingMetricsTest" time="0.008"/>
+  <testcase name="accumulatedDriftFailsEvenWithCorrectFirstBeat[desktop]" classname="com.ocbpautomixer.audio.diagnostics.TimingMetricsTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

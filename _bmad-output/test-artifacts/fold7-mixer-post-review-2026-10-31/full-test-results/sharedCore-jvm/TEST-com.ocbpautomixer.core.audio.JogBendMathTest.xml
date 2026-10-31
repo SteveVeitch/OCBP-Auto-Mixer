@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.audio.JogBendMathTest" tests="18" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:10:15.927Z" hostname="RIP-ROGPC" time="0.044">
+  <properties/>
+  <testcase name="the integral of (rate - 1) over the window equals the requested net shift[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.023"/>
+  <testcase name="a zero net shift is identity everywhere[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.0"/>
+  <testcase name="the unrealized remainder carries a negative shift on its own side of zero (sign-preserving clamp)[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.0"/>
+  <testcase name="the unrealized remainder is half the net shift at the window's midpoint[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.0"/>
+  <testcase name="a non-positive duration is rejected at construction (fail-closed)[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.0"/>
+  <testcase name="beat interval falls back to the BeatGrid-fromBpm lane scaled by tempo when only a BPM is present[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.01"/>
+  <testcase name="the unrealized remainder is the full net shift at or before the window start and zero at or past the end[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.0"/>
+  <testcase name="net shift is zero when there is no reference at all[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.0"/>
+  <testcase name="beat interval uses the grid scaled by tempo when a grid is present[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.0"/>
+  <testcase name="a backward bend bends the rate below unity in the window's first half[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.001"/>
+  <testcase name="a forward bend bends the rate above unity in the window's first half[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.0"/>
+  <testcase name="the unrealized remainder is zero for a degenerate window or a zero shift[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.0"/>
+  <testcase name="a re-anchor never introduces a position step - the profile starts at unity[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.0"/>
+  <testcase name="a bend at or past its window end evaluates as identity[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.0"/>
+  <testcase name="net shift is one eighth of the beat interval[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.0"/>
+  <testcase name="a frame before the window evaluates as identity[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.001"/>
+  <testcase name="rate is exactly unity at the window start and at the (half-open) window end[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.0"/>
+  <testcase name="beat interval is zero when neither a grid nor a BPM is usable[jvm]" classname="com.ocbpautomixer.core.audio.JogBendMathTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

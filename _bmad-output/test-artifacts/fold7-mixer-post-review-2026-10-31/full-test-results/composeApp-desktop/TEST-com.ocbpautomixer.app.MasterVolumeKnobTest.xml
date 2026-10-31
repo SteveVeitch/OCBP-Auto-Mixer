@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.app.MasterVolumeKnobTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:01.530Z" hostname="RIP-ROGPC" time="0.001">
+  <properties/>
+  <testcase name="knobAngleDegrees passes through 12 o'clock (270 deg) partway through the sweep[desktop]" classname="com.ocbpautomixer.app.MasterVolumeKnobTest" time="0.0"/>
+  <testcase name="knobAngleDegrees is a single continuous 270 degree sweep[desktop]" classname="com.ocbpautomixer.app.MasterVolumeKnobTest" time="0.0"/>
+  <testcase name="knobGlowAlpha is dim at 0 and full brightness at 1, linear between[desktop]" classname="com.ocbpautomixer.app.MasterVolumeKnobTest" time="0.0"/>
+  <testcase name="volumeReadoutText coerces out-of-range input[desktop]" classname="com.ocbpautomixer.app.MasterVolumeKnobTest" time="0.0"/>
+  <testcase name="knobGlowAlpha coerces out-of-range input[desktop]" classname="com.ocbpautomixer.app.MasterVolumeKnobTest" time="0.0"/>
+  <testcase name="knobAngleDegrees maps the literal endpoints to 6 o'clock and 3 o'clock[desktop]" classname="com.ocbpautomixer.app.MasterVolumeKnobTest" time="0.0"/>
+  <testcase name="volumeReadoutText renders one decimal across the 0 to 10 range[desktop]" classname="com.ocbpautomixer.app.MasterVolumeKnobTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

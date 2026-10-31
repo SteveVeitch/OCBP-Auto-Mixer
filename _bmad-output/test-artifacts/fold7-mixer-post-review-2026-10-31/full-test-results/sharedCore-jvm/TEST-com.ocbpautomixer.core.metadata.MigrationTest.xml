@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.metadata.MigrationTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.607Z" hostname="RIP-ROGPC" time="0.011">
+  <properties/>
+  <testcase name="v2 schema migrates to v3 adding the analysis and phrase_points tables[jvm]" classname="com.ocbpautomixer.core.metadata.MigrationTest" time="0.007"/>
+  <testcase name="v4 schema migrates to v5 adding the raw_bpm column and preserving existing analysis rows[jvm]" classname="com.ocbpautomixer.core.metadata.MigrationTest" time="0.001"/>
+  <testcase name="v6 schema migrates to v7 adding the structure columns and preserving existing analysis rows[jvm]" classname="com.ocbpautomixer.core.metadata.MigrationTest" time="0.0"/>
+  <testcase name="v5 schema migrates to v6 adding the decoded_total_frames column and preserving existing analysis rows[jvm]" classname="com.ocbpautomixer.core.metadata.MigrationTest" time="0.001"/>
+  <testcase name="v1 schema migrates all the way to current version preserving existing rows[jvm]" classname="com.ocbpautomixer.core.metadata.MigrationTest" time="0.001"/>
+  <testcase name="v1 schema migrates to v2 adding the missing column and preserving existing rows[jvm]" classname="com.ocbpautomixer.core.metadata.MigrationTest" time="0.0"/>
+  <testcase name="v3 schema migrates to v4 adding the no_repeat_pool pool_state and mix_plans tables[jvm]" classname="com.ocbpautomixer.core.metadata.MigrationTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

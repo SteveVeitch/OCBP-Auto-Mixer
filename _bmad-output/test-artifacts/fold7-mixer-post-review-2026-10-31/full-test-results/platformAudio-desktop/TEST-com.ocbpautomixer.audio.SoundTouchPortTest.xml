@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.audio.SoundTouchPortTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:07:59.867Z" hostname="RIP-ROGPC" time="0.625">
+  <properties/>
+  <testcase name="close is idempotent[desktop]" classname="com.ocbpautomixer.audio.SoundTouchPortTest" time="0.62"/>
+  <testcase name="process at tempo 1_0 produces non-silent output[desktop]" classname="com.ocbpautomixer.audio.SoundTouchPortTest" time="0.003"/>
+  <testcase name="process at tempo 0_95 produces more output frames than tempo 1_0[desktop]" classname="com.ocbpautomixer.audio.SoundTouchPortTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

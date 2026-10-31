@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" tests="17" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.118Z" hostname="RIP-ROGPC" time="0.002">
+  <properties/>
+  <testcase name="barPhase accounts for the committed tempo scaling[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.0"/>
+  <testcase name="a fromFrameInclusive mid-bar lands the first boundary at the NEXT bar edge not the current one[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.0"/>
+  <testcase name="nextBarBoundaries scale with committed tempo using exact rounded values[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.001"/>
+  <testcase name="the empty-grid sentinel yields an empty list and null phase everywhere[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.0"/>
+  <testcase name="a degenerate tiny positive tempo fails closed instead of overflowing the bar multiplication[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.0"/>
+  <testcase name="effectiveBeatIntervalFrames scales by committed tempo with exact rounded values[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.0"/>
+  <testcase name="effectiveBeatIntervalFrames at native tempo returns the grid interval unchanged[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.0"/>
+  <testcase name="nextBarBoundaries keep the anchor unscaled and exact at identity tempo and startFrame zero - code review D2[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.0"/>
+  <testcase name="barPhase uses the tempo-scaled anchor as the bar start - code review D2[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.0"/>
+  <testcase name="a fromFrameInclusive before the anchor still yields boundaries starting at the anchor[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.0"/>
+  <testcase name="barPhase wraps correctly across consecutive bars and returns null before the anchor[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.0"/>
+  <testcase name="boundaries are strictly increasing and never before fromFrameInclusive[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.0"/>
+  <testcase name="a non-positive count yields an empty list[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.0"/>
+  <testcase name="tempo zero negative or NaN fails closed[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.0"/>
+  <testcase name="nextBarBoundaries at native tempo align to startFrame plus k times 4 beats[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.0"/>
+  <testcase name="nextBarBoundaries scale the grid anchor into audible space at non-unit tempo - code review D2[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.001"/>
+  <testcase name="a fromFrameInclusive exactly on a boundary includes that boundary[jvm]" classname="com.ocbpautomixer.core.core.schedule.BarPhaseMathTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

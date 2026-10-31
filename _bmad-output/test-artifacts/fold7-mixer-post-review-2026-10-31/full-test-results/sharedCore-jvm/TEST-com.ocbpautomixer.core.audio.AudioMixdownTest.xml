@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.audio.AudioMixdownTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:10:14.110Z" hostname="RIP-ROGPC" time="0.004">
+  <properties/>
+  <testcase name="zero frames yields an empty array[jvm]" classname="com.ocbpautomixer.core.audio.AudioMixdownTest" time="0.0"/>
+  <testcase name="review - a frames count exceeding the stereo buffer capacity fails fast rather than corrupting memory reads[jvm]" classname="com.ocbpautomixer.core.audio.AudioMixdownTest" time="0.004"/>
+  <testcase name="averages left and right channels into mono[jvm]" classname="com.ocbpautomixer.core.audio.AudioMixdownTest" time="0.0"/>
+  <testcase name="review - a negative frames count fails fast[jvm]" classname="com.ocbpautomixer.core.audio.AudioMixdownTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

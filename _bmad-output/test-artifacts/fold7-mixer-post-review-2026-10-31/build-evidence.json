@@ -1,0 +1,15 @@
+﻿{
+    "Gradle":  "8.14.5",
+    "Java":  "17.0.20+8",
+    "JavaHome":  "C:\\Users\\steve\\.gradle\\jdks\\eclipse_adoptium-17-amd64-windows.2",
+    "BuildResult":  "BUILD SUCCESSFUL",
+    "Duration":  "4m 10s",
+    "Apk":  "C:\\Users\\steve\\Documents\\OCBP Auto Mixer\\composeApp\\build\\outputs\\apk\\debug\\composeApp-debug.apk",
+    "ApkBytes":  25073410,
+    "ApkSHA256":  "4BD02A11FBF68663FF5599FDF6F79EE0D80160134317FC008CBA33D9E3E7F3F5",
+    "ApkLastWrite":  "2026-10-31T06:12:05",
+    "D8MetadataWarnings":  162,
+    "ExportedCaptures":  124,
+    "ProtectedHistoricalFiles":  35,
+    "ChangedHistoricalFiles":  0
+}

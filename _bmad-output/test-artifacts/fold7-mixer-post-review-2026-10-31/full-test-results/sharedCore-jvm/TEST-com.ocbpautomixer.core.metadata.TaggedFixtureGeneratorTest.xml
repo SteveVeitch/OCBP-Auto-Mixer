@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.metadata.TaggedFixtureGeneratorTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.636Z" hostname="RIP-ROGPC" time="0.0">
+  <properties/>
+  <testcase name="generateTaggedFixtures[jvm]" classname="com.ocbpautomixer.core.metadata.TaggedFixtureGeneratorTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

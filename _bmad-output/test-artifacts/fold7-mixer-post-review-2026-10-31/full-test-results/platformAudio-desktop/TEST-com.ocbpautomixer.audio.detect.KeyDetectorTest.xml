@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.audio.detect.KeyDetectorTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:09:13.271Z" hostname="RIP-ROGPC" time="0.038">
+  <properties/>
+  <testcase name="silent input returns null[desktop]" classname="com.ocbpautomixer.audio.detect.KeyDetectorTest" time="0.011"/>
+  <testcase name="detects C major from a synthetic C major triad[desktop]" classname="com.ocbpautomixer.audio.detect.KeyDetectorTest" time="0.01"/>
+  <testcase name="detects C major at the 48 kHz output anchor (AD-15)[desktop]" classname="com.ocbpautomixer.audio.detect.KeyDetectorTest" time="0.009"/>
+  <testcase name="empty input returns null[desktop]" classname="com.ocbpautomixer.audio.detect.KeyDetectorTest" time="0.0"/>
+  <testcase name="detects A minor from a synthetic A minor triad[desktop]" classname="com.ocbpautomixer.audio.detect.KeyDetectorTest" time="0.008"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

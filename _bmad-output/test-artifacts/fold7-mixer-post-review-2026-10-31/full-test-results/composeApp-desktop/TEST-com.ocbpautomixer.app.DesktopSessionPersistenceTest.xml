@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.app.DesktopSessionPersistenceTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:00.094Z" hostname="RIP-ROGPC" time="0.047">
+  <properties/>
+  <testcase name="save then load round-trips through SessionSerializer (Task 7 bullet 1)[desktop]" classname="com.ocbpautomixer.app.DesktopSessionPersistenceTest" time="0.04"/>
+  <testcase name="clear removes the persisted session[desktop]" classname="com.ocbpautomixer.app.DesktopSessionPersistenceTest" time="0.006"/>
+  <testcase name="first launch with no session file reads null - cold open[desktop]" classname="com.ocbpautomixer.app.DesktopSessionPersistenceTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

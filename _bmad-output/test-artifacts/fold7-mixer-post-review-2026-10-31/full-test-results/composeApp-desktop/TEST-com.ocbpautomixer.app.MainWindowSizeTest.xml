@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.app.MainWindowSizeTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:01.528Z" hostname="RIP-ROGPC" time="0.001">
+  <properties/>
+  <testcase name="windowSizeFor returns the ocbp_fold AVD's folded cover-screen proportions, landscape-swapped[desktop]" classname="com.ocbpautomixer.app.MainWindowSizeTest" time="0.001"/>
+  <testcase name="windowSizeFor returns the ocbp_fold AVD's unfolded inner-screen proportions[desktop]" classname="com.ocbpautomixer.app.MainWindowSizeTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

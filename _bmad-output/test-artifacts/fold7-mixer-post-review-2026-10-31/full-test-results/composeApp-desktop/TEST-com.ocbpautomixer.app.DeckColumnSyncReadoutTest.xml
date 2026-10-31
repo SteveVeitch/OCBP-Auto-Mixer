@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.app.DeckColumnSyncReadoutTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:07:59.441Z" hostname="RIP-ROGPC" time="0.054">
+  <properties/>
+  <testcase name="syncBpmText returns the dash placeholder while no BPM is resolved[desktop]" classname="com.ocbpautomixer.app.DeckColumnSyncReadoutTest" time="0.043"/>
+  <testcase name="syncBpmText rounds the tempo-adjusted effective BPM to a whole number[desktop]" classname="com.ocbpautomixer.app.DeckColumnSyncReadoutTest" time="0.0"/>
+  <testcase name="the sync indicator readout and the extracted function agree for a deck with tempo below offset[desktop]" classname="com.ocbpautomixer.app.DeckColumnSyncReadoutTest" time="0.01"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

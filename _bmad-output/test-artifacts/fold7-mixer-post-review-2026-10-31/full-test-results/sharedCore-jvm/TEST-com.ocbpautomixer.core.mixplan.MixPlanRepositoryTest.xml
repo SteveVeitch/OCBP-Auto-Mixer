@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.mixplan.MixPlanRepositoryTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.665Z" hostname="RIP-ROGPC" time="0.033">
+  <properties/>
+  <testcase name="plans from a different session are isolated[jvm]" classname="com.ocbpautomixer.core.mixplan.MixPlanRepositoryTest" time="0.021"/>
+  <testcase name="getPlanHistory honors the limit parameter, newest first[jvm]" classname="com.ocbpautomixer.core.mixplan.MixPlanRepositoryTest" time="0.001"/>
+  <testcase name="schedule enrichment updates one existing plan and preserves decision order[jvm]" classname="com.ocbpautomixer.core.mixplan.MixPlanRepositoryTest" time="0.002"/>
+  <testcase name="attemptFailed and exhausted round-trip through the JSON blob[jvm]" classname="com.ocbpautomixer.core.mixplan.MixPlanRepositoryTest" time="0.001"/>
+  <testcase name="legacy plans recorded before Story 3-3 decode with false defaults for the new fields[jvm]" classname="com.ocbpautomixer.core.mixplan.MixPlanRepositoryTest" time="0.002"/>
+  <testcase name="getPlanHistory returns empty for an unknown session[jvm]" classname="com.ocbpautomixer.core.mixplan.MixPlanRepositoryTest" time="0.001"/>
+  <testcase name="getLatestPlan returns null for an unknown session[jvm]" classname="com.ocbpautomixer.core.mixplan.MixPlanRepositoryTest" time="0.001"/>
+  <testcase name="getLatestPlan returns the most recent by decisionFrame when multiple plans exist[jvm]" classname="com.ocbpautomixer.core.mixplan.MixPlanRepositoryTest" time="0.001"/>
+  <testcase name="recordPlan then getLatestPlan round-trips a plan[jvm]" classname="com.ocbpautomixer.core.mixplan.MixPlanRepositoryTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

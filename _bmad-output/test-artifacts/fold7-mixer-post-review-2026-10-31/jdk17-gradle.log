@@ -1,0 +1,15 @@
+﻿
+------------------------------------------------------------
+Gradle 8.14.5
+------------------------------------------------------------
+
+Build time:    2026-05-07 11:03:29 UTC
+Revision:      62345becae08b13e793521816d585102fea66398
+
+Kotlin:        2.0.21
+Groovy:        3.0.25
+Ant:           Apache Ant(TM) version 1.10.15 compiled on August 25 2024
+Launcher JVM:  17.0.20 (Eclipse Adoptium 17.0.20+8)
+Daemon JVM:    C:\Users\steve\.gradle\jdks\eclipse_adoptium-17-amd64-windows.2 (no JDK specified, using current Java home)
+OS:            Windows 11 10.0 amd64
+

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.app.DiagLogSinkTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:00.142Z" hostname="RIP-ROGPC" time="0.229">
+  <properties/>
+  <testcase name="printlnLandsInLogFile[desktop]" classname="com.ocbpautomixer.app.DiagLogSinkTest" time="0.099"/>
+  <testcase name="installCreatesLogInRepoBuildDir[desktop]" classname="com.ocbpautomixer.app.DiagLogSinkTest" time="0.0"/>
+  <testcase name="errChannelAlsoTees[desktop]" classname="com.ocbpautomixer.app.DiagLogSinkTest" time="0.129"/>
+  <system-out><![CDATA[[OCBP-MIX] diag-sink-test marker 24758911813500
+]]></system-out>
+  <system-err><![CDATA[[OCBP-MIX] diag-sink-err marker 24759005847600
+]]></system-err>
+</testsuite>

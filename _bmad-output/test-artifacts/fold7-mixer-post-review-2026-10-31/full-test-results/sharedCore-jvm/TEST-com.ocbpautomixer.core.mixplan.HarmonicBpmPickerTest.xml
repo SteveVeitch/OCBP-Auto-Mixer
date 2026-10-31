@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" tests="22" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.639Z" hostname="RIP-ROGPC" time="0.025">
+  <properties/>
+  <testcase name="pickNext honors a real active LibraryFilter, not just the include-all default[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.003"/>
+  <testcase name="an unknown playing bpm yields a single last-resort stage in library order[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="a genuine in-range-non-harmonic candidate wins tier 2 when no harmonic candidate exists[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="a real MixPlanRepository round trip records every candidate's scores in candidatePool[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.002"/>
+  <testcase name="ladder orders harmonic in-tolerance above widened-harmonic above any-key above least-bad above pending[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="a track in the no-repeat pool is excluded, and becomes eligible again once its TTL expires[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="rankCandidates reports pool size and analysis-pending count for the pool-state snapshot[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="harmonic-best beats in-range-non-harmonic beats analysis-pending[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="a true analysis-pending candidate wins as last resort with analysisPending true[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="an unknown playing bpm makes every candidate unscoreable rather than promoting one to harmonic-best[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="Story 5_6 - a tag-sourced candidate ranks at the stage 4 last-resort tail, never as a harmonic best[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="two candidates with identical scores resolve deterministically to the same winner every run[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="a candidate rejected by canDecode is excluded[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="the currently playing track is never selected even if it would otherwise score highest[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.0"/>
+  <testcase name="stage 3 orders least-bad candidates by absolute bpm distance[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="a real MixPlanRepository round trip persists the chosen candidate's fields[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.002"/>
+  <testcase name="pickNext returns null when every remaining candidate is a known bpm outside tolerance[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.0"/>
+  <testcase name="Story 5_6 - a tag-sourced candidate is last-resort and loses to an analyzed in-tolerance candidate[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="stage 1 still requires harmonic compatibility at the widened tolerance[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="rankCandidates ranks against the effective audible tempo rather than the raw analyzed BPM when supplied[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="rankCandidates excludes no-repeat playing and undecodable tracks and never records a plan[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <testcase name="pickNext returns null and does not record a plan when every candidate is excluded[jvm]" classname="com.ocbpautomixer.core.mixplan.HarmonicBpmPickerTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

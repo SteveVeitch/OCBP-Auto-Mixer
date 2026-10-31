@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.analysis.OutroDerivationTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:01.748Z" hostname="RIP-ROGPC" time="0.065">
+  <properties/>
+  <testcase name="stripped rhythmic ending exits at the start of the entire ending block[jvm]" classname="com.ocbpautomixer.core.analysis.OutroDerivationTest" time="0.048"/>
+  <testcase name="P2 - globally suppressed quiet onsets still identify a stripped rhythmic block[jvm]" classname="com.ocbpautomixer.core.analysis.OutroDerivationTest" time="0.003"/>
+  <testcase name="sidecar codec round trips and rejects invalid documents[jvm]" classname="com.ocbpautomixer.core.analysis.OutroDerivationTest" time="0.012"/>
+  <testcase name="insufficient signals produce a low confidence marker[jvm]" classname="com.ocbpautomixer.core.analysis.OutroDerivationTest" time="0.0"/>
+  <testcase name="uneven ending prefers the nearest viable phrase boundary over a later bar[jvm]" classname="com.ocbpautomixer.core.analysis.OutroDerivationTest" time="0.0"/>
+  <testcase name="P4 - stale and unmarked documents fail closed[jvm]" classname="com.ocbpautomixer.core.analysis.OutroDerivationTest" time="0.0"/>
+  <testcase name="classification is independent of envelope amplitude scale[jvm]" classname="com.ocbpautomixer.core.analysis.OutroDerivationTest" time="0.0"/>
+  <testcase name="non finite envelope fails closed to low confidence[jvm]" classname="com.ocbpautomixer.core.analysis.OutroDerivationTest" time="0.001"/>
+  <testcase name="P3 - isolated late onset cannot move exit beyond the last sustained rhythm[jvm]" classname="com.ocbpautomixer.core.analysis.OutroDerivationTest" time="0.0"/>
+  <testcase name="beatless quiet ending is musical cold rather than DJ friendly[jvm]" classname="com.ocbpautomixer.core.analysis.OutroDerivationTest" time="0.0"/>
+  <testcase name="uneven ending snaps backwards to an anchored bar line[jvm]" classname="com.ocbpautomixer.core.analysis.OutroDerivationTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.audio.detect.KotlinDetectionPortTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:09:13.371Z" hostname="RIP-ROGPC" time="0.021">
+  <properties/>
+  <testcase name="computeBeatGrid delegates to BeatGrid fromBpm on the happy path[desktop]" classname="com.ocbpautomixer.audio.detect.KotlinDetectionPortTest" time="0.0"/>
+  <testcase name="computeWaveformOverview delegates to the single shared WaveformOverview DSP - Story 5_3[desktop]" classname="com.ocbpautomixer.audio.detect.KotlinDetectionPortTest" time="0.009"/>
+  <testcase name="computeWaveformOverview fails closed on a degenerate buffer - empty result, never a crash - Story 5_3[desktop]" classname="com.ocbpautomixer.audio.detect.KotlinDetectionPortTest" time="0.0"/>
+  <testcase name="computeBeatGrid inherits the fail-closed guard via the delegation[desktop]" classname="com.ocbpautomixer.audio.detect.KotlinDetectionPortTest" time="0.0"/>
+  <testcase name="detectBpmWithGridPhase measures the on-beat phase - Story 3_10 F1[desktop]" classname="com.ocbpautomixer.audio.detect.KotlinDetectionPortTest" time="0.012"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

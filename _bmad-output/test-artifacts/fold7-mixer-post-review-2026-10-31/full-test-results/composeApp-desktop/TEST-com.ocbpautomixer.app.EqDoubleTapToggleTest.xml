@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.app.EqDoubleTapToggleTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:00.372Z" hostname="RIP-ROGPC" time="0.0">
+  <properties/>
+  <testcase name="full cut toggles to flat[desktop]" classname="com.ocbpautomixer.app.EqDoubleTapToggleTest" time="0.0"/>
+  <testcase name="any other value snaps to full cut[desktop]" classname="com.ocbpautomixer.app.EqDoubleTapToggleTest" time="0.0"/>
+  <testcase name="flat toggles to full cut[desktop]" classname="com.ocbpautomixer.app.EqDoubleTapToggleTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.audio.detect.StructureDetectorTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:09:13.393Z" hostname="RIP-ROGPC" time="0.022">
+  <properties/>
+  <testcase name="output is deterministic for identical input - the signal is a pure function of the samples[desktop]" classname="com.ocbpautomixer.audio.detect.StructureDetectorTest" time="0.007"/>
+  <testcase name="a capture with no audio finishes to EMPTY - fail-closed, never throws[desktop]" classname="com.ocbpautomixer.audio.detect.StructureDetectorTest" time="0.0"/>
+  <testcase name="non-finite input is ignored - every envelope cell finite, never a throw[desktop]" classname="com.ocbpautomixer.audio.detect.StructureDetectorTest" time="0.0"/>
+  <testcase name="a click track yields a non-empty envelope and beat positions on the frame grid[desktop]" classname="com.ocbpautomixer.audio.detect.StructureDetectorTest" time="0.005"/>
+  <testcase name="an off-grid intro does not anchor an onset at the file start[desktop]" classname="com.ocbpautomixer.audio.detect.StructureDetectorTest" time="0.009"/>
+  <testcase name="finish is memoized and accept after finish is a no-op[desktop]" classname="com.ocbpautomixer.audio.detect.StructureDetectorTest" time="0.001"/>
+  <testcase name="a stream shorter than one analysis frame finishes to EMPTY - still non-null[desktop]" classname="com.ocbpautomixer.audio.detect.StructureDetectorTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

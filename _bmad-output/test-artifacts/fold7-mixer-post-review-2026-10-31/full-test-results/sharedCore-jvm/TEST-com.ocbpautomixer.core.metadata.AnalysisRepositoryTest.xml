@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" tests="21" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.139Z" hostname="RIP-ROGPC" time="0.025">
+  <properties/>
+  <testcase name="Story 5_3 code review - a hostile BLOB whose count overflows Int decodes to null, never OOMs or throws[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.002"/>
+  <testcase name="decodedTotalFrames round-trips through save and load (diagnosis fix 2026-09-15)[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="rawBpm round-trips through save and load (Story 2_23 code review, AC-8)[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="a result with a null bpm and key round-trips a null beat grid[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="Story 6_1 - a fresh structure capture overwrites the stored docs - merge-preserve is incoming-null-only[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="Story 7_3 - promotion replaces grid docs and fingerprint atomically and leaves MVP fields untouched[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="a result with no rawBpm supplied round-trips a null rawBpm[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="Story 5_3 - an empty overview survives the round trip - 'degenerate input' stays distinct from 'no overview'[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="Story 7_3 - a stale expected row discards promotion and writes nothing[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="loadAnalysis returns null when no analysis exists for the track[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="Story 5_3 - a fresh detection overwrites the stored overview - merge-preserve is incoming-null-only[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="Story 5_3 - a corrupt waveform BLOB decodes to null - fail-closed on load, never a crash[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="a fast-path save with no decodedTotalFrames preserves a previously verified length (merges, never nulls)[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.002"/>
+  <testcase name="Story 6_1 - a fast-path save with null structure preserves previously stored docs and fingerprint (merges, never nulls)[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="Story 6_1 - a blank or oversized fingerprint is rejected to null (hostile input fails closed)[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="Story 7_3 - promotion refuses a stale-version or waveform-less expected row[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="save is idempotent - a re-save replaces the previous result[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="save then load round-trips the exact analysis result[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="Story 5_3 - a fast-path save with no waveform preserves a previously stored overview (merges, never nulls)[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="Story 5_3 - a waveform overview round-trips through save and load as a structural list[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <testcase name="Story 6_1 - the additive structure docs and fingerprint round-trip through save and load (AD-26)[jvm]" classname="com.ocbpautomixer.core.metadata.AnalysisRepositoryTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

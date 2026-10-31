@@ -5,6 +5,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -12,14 +14,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import com.ocbpautomixer.app.ui.UiColors
 import com.ocbpautomixer.app.ui.UiShapes
 
@@ -70,6 +76,7 @@ private val CROSSFADER_DRAG_RANGE = 160.dp
  * technique `TempoSlider` uses on the height axis.
  */
 private val CROSSFADER_TRACK_HEIGHT = 30.dp
+private val CROSSFADER_CAP_WIDTH = 24.dp
 
 /**
  * The real crossfader control (Story 2.9, UX-DR14/AD-21/AC-1/AC-2). A horizontal drag fader
@@ -125,6 +132,7 @@ fun Crossfader(
     Box(
         modifier = modifier
             .height(CROSSFADER_TOUCH_HEIGHT)
+            .testTag("Crossfader")
             .onSizeChanged { widthPx = it.width }
             .pointerInput(Unit) {
                 val touchSlopPx = TAP_TO_SET_TOUCH_SLOP.toPx()
@@ -212,21 +220,24 @@ fun Crossfader(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(CROSSFADER_TRACK_HEIGHT)
+                .testTag("Crossfader track")
                 .background(UiColors.ControlTrack, UiShapes.Full),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            // Story 5.7 review: this clamp is COSMETIC here, not a crash guard. `TempoSlider` needs the
-            // equivalent 0..1 coercion because it feeds `Modifier.weight(fraction)`, which throws on
-            // exactly 0; this control uses `fillMaxWidth(fraction)`, which has no such requirement.
-            // The floor of 0.01 is kept so the cap stays visible at value = 0 rather than vanishing
-            // entirely - but note it is a FRACTION, so the nub is ~1.6dp on the 160dp folded overlay
-            // and ~5dp on the stretched unfolded track, while `semantics` still reads "0 percent".
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(value.coerceIn(0.01f, 0.99f))
-                    .height(CROSSFADER_TRACK_HEIGHT)
-                    .background(UiColors.ControlCap, UiShapes.Full),
-            )
-        }
+        )
+        // Discrete traveling cap, not a value-fill bar. Clamp its edges (not the value) so both
+        // endpoints remain fully visible; tap and fixed-160dp relative drag math above is intact.
+        Box(
+            modifier = Modifier.align(AbsoluteAlignment.CenterLeft)
+                .absoluteOffset {
+                    // Pointer/value math is physical-left-origin, independent of layout direction.
+                    val capWidthPx = CROSSFADER_CAP_WIDTH.roundToPx().toFloat()
+                    val left = (widthPx * value.coerceIn(0f, 1f) - capWidthPx / 2f)
+                        .coerceIn(0f, (widthPx - capWidthPx).coerceAtLeast(0f))
+                    IntOffset(left.roundToInt(), 0)
+                }
+                .width(CROSSFADER_CAP_WIDTH)
+                .height(CROSSFADER_TRACK_HEIGHT)
+                .testTag("Crossfader cap")
+                .background(UiColors.ControlCap, UiShapes.Full),
+        )
     }
 }

@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.audio.DesktopAudioEngineTest" tests="55" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:07:59.252Z" hostname="RIP-ROGPC" time="0.465">
+  <properties/>
+  <testcase name="a re-anchored bend restarts the rate at unity with no content gap (AC-4)[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.049"/>
+  <testcase name="EQ runs before the transition envelope and crossfader gain, not after - Story 2-19 AC-2[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.005"/>
+  <testcase name="an envelope scales only its own deck before the sum[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.002"/>
+  <testcase name="a partial read (underrun) advances audiblePositionFrames by only the frames genuinely read[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="two decks' schedule counters advance independently with no cross-deck leakage[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="writer chunks drain pre-stretched output without ever invoking the native processor - the underrun-fix proof[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.013"/>
+  <testcase name="a republish with a higher baseCompletedTargets keeps indices consistent - no double-count and no skip[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="applyMasterVolume at the default unity gain leaves samples unchanged - Story 2-18 AC-6 zero regression[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="a mid-stream tempo change while engaged re-bases pacing - a slower target does not stall the producer[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.004"/>
+  <testcase name="applyMasterVolume scales every sample by the given gain[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="clearDecodedTrackSource resets a deck's EQ filter memory to zero - Story 2-19 AC-6[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="single engaged deck - mix returns its exact frames[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="a phase-rolled fade-in is silent through its pre-roll - Story 3_10 AC-4[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="flat EQ (identity coefficients) leaves output unchanged - Story 2-19 AC-3 zero regression[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="clearing one deck discards only its ring and re-engaging starts silent[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="a paused deck closes no slots and resumes closing from where it froze[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="spec track-tap-loads-stopped - a loaded source-engaged paused deck with an empty ring counts no underrun and never advances its position[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="partial read is silence-filled and counted as one underrun while the clock keeps advancing[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="no deck engaged - nothing sounds and no underrun is counted[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="two engaged decks - mix is the sum of both decks' frames, clamped to the valid range[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="a producer can only consume the decode ring after the writer hands the cursor over[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="a non-finite band coefficient fails closed to identity EQ - never poisons the filter - Story 2-19 ECH-1[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="an absent crossfaderGains entry defaults to identity gain[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="two decks stretch independently - one deck's tempo and post-stretch ring never leak into the other[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.002"/>
+  <testcase name="clearDecodedTrackSource resets audiblePositionFrames to 0[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="clearDecodedTrackSource closes and resets the deck's stretcher[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="a deck absent from eqCoefficients defaults to flat identity EQ[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="a paused deck's audiblePositionFrames does not advance, and resumes advancing from the same value[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.002"/>
+  <testcase name="a full engine start retires every deck's stretcher before any writer thread exists[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.34"/>
+  <testcase name="crossing back to identity flushes the stranded pre-stretch ring first - FIFO continuity across the boundary[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.006"/>
+  <testcase name="an absent envelope entry leaves the deck at identity gain[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="audiblePositionFrames advances by exactly the frames read on a full read[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="two targets inside one chunk close together in a single mix cycle[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="all decks paused - deliberate silence, reported as no data and never counted as an underrun[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="EQ is applied per-deck, before the mixer sum - one deck's EQ never affects the other's signal[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="a jog rate-bend realizes exactly its requested net shift on the audible position (AC-1)[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.009"/>
+  <testcase name="clearDecodedTrackSource resets completedScheduleTargets to zero[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="a crossfader gain composes multiplicatively with an active transition envelope[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="a committed non-identity tempo engages the producer - pre-stretched chunks sustain full output indefinitely[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="a short-but-nonzero jog refill block is priming, never a false underrun[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="an envelope holds its endGain after the ramp end and its startGain before the start[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="two decks mixing simultaneously track their own audiblePositionFrames independently[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="the producer is paced to real time - it never drains the decode-ahead in a burst[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.002"/>
+  <testcase name="pausing one deck silences only that deck and never drains its ring - resume is lossless[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="envelope evaluation rides the post-stretch output timeline[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="a producer that returns nothing yet (FIFO priming) is silence - no underrun and a frozen position[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="committed targets close exactly when the deck's audible position crosses each target frame including mid-chunk[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="audiblePositionFrames defaults to 0 for a deck that was never engaged or loaded[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="applyMasterVolume clamps an out-of-range value defensively[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="a genuinely empty jog source is still counted exactly once[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="a committed tempo inside the identity epsilon bypasses the stretcher[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="the jog rate-bend returns to unity once its window expires (AC-7)[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <testcase name="a mid-stream tempo change while engaged re-bases pacing - a faster target does not burst the decode-ahead[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.003"/>
+  <testcase name="a crossfader gain applies even with no active transition envelope[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.0"/>
+  <testcase name="identity or absent tempo bypasses the stretcher entirely - advancement stays exactly 1-to-1[desktop]" classname="com.ocbpautomixer.audio.DesktopAudioEngineTest" time="0.001"/>
+  <system-out><![CDATA[[OCBP-MIX] stretch setTempo(1.04) applied for DECK_1 (pacing consume=elapsed*48000*1.04)
+[OCBP-MIX] stretch setTempo(1.5) applied for DECK_1 (pacing consume=elapsed*48000*1.5)
+[OCBP-MIX] stretch setTempo(0.5) applied for DECK_1 (pacing consume=elapsed*48000*0.5)
+[OCBP-MIX] stretch setTempo(1.04) applied for DECK_1 (pacing consume=elapsed*48000*1.04)
+[OCBP-MIX] stretch setTempo(2.0) applied for DECK_1 (pacing consume=elapsed*48000*2.0)
+[OCBP-MIX] stretch setTempo(0.5) applied for DECK_2 (pacing consume=elapsed*48000*0.5)
+[OCBP-MIX] stretch setTempo(1.05) applied for DECK_1 (pacing consume=elapsed*48000*1.05)
+[OCBP-MIX] stretch setTempo(2.0) applied for DECK_1 (pacing consume=elapsed*48000*2.0)
+[OCBP-MIX] stretch setTempo(1.04) applied for DECK_1 (pacing consume=elapsed*48000*1.04)
+[OCBP-MIX] stretch setTempo(2.0) applied for DECK_1 (pacing consume=elapsed*48000*2.0)
+[OCBP-MIX] stretch setTempo(1.05) applied for DECK_1 (pacing consume=elapsed*48000*1.05)
+[OCBP-MIX] stretch setTempo(1.5) applied for DECK_1 (pacing consume=elapsed*48000*1.5)
+[OCBP-MIX] stretch setTempo(2.0) applied for DECK_1 (pacing consume=elapsed*48000*2.0)
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

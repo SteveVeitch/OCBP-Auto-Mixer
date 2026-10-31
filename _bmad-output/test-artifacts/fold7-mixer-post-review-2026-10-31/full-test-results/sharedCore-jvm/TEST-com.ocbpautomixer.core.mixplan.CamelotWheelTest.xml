@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.mixplan.CamelotWheelTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.637Z" hostname="RIP-ROGPC" time="0.0">
+  <properties/>
+  <testcase name="identical key is compatible[jvm]" classname="com.ocbpautomixer.core.mixplan.CamelotWheelTest" time="0.0"/>
+  <testcase name="malformed keys fail closed rather than throw[jvm]" classname="com.ocbpautomixer.core.mixplan.CamelotWheelTest" time="0.0"/>
+  <testcase name="a different number with a different letter is not compatible[jvm]" classname="com.ocbpautomixer.core.mixplan.CamelotWheelTest" time="0.0"/>
+  <testcase name="null on either side is not compatible[jvm]" classname="com.ocbpautomixer.core.mixplan.CamelotWheelTest" time="0.0"/>
+  <testcase name="a non-adjacent number with the same letter is not compatible[jvm]" classname="com.ocbpautomixer.core.mixplan.CamelotWheelTest" time="0.0"/>
+  <testcase name="an adjacent number with a different letter is not compatible[jvm]" classname="com.ocbpautomixer.core.mixplan.CamelotWheelTest" time="0.0"/>
+  <testcase name="minus one number same letter is compatible[jvm]" classname="com.ocbpautomixer.core.mixplan.CamelotWheelTest" time="0.0"/>
+  <testcase name="plus one number same letter is compatible[jvm]" classname="com.ocbpautomixer.core.mixplan.CamelotWheelTest" time="0.0"/>
+  <testcase name="12 to 1 wraparound is compatible - a likely off-by-one boundary[jvm]" classname="com.ocbpautomixer.core.mixplan.CamelotWheelTest" time="0.0"/>
+  <testcase name="same number opposite letter is compatible[jvm]" classname="com.ocbpautomixer.core.mixplan.CamelotWheelTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

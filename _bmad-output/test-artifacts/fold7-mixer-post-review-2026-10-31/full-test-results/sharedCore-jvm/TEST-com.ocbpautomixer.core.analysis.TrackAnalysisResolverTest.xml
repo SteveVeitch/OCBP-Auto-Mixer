@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" tests="54" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:04.576Z" hostname="RIP-ROGPC" time="129.532">
+  <properties/>
+  <testcase name="a source that cannot be decoded fails closed rather than throwing[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.029"/>
+  <testcase name="a track that could not be reliably bpm-detected still counts as analyzed - no infinite re-detection[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="2.253"/>
+  <testcase name="diagnosis fix 2026-09-16 - verifyDecodedLength records the last decodable frame when the tail throws instead of aborting[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="1.122"/>
+  <testcase name="code review 2026-10-19 - a range correction never rescales a MEASURED grid[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.003"/>
+  <testcase name="diagnosis fix 2026-09-15 - a track longer than the sampling window records its full-stream decoded length[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.011"/>
+  <testcase name="Story 6_1 - detectAndPersist stamps the structure fingerprint and feeds the whole stream to the capture (AD-26)[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.013"/>
+  <testcase name="Story 6_3 - outro derivation persists source frames and leaves tags and analysis version unchanged[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.024"/>
+  <testcase name="review P2 - optional decode releases the single analysis worker for required detection[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.048"/>
+  <testcase name="session-2 fix - detectAndPersist survives a mid-stream decoder throw and still converges[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.02"/>
+  <testcase name="Story 2_23 - detectAndPersist corrects an out-of-band detected bpm into the selected range, sidecar + tag[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="2.252"/>
+  <testcase name="review - a valid Camelot tag key with a plausible bpm is still trusted (no false-positive rejection)[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.013"/>
+  <testcase name="Story 3_10 F2 - a range re-correction rescales the cached grid's measured phase, never re-anchors to sample 0[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.003"/>
+  <testcase name="review - an implausible tag bpm (corrupted TBPM) falls through to detection instead of being cached[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.001"/>
+  <testcase name="code review 2026-09-02 (AC-8) - a legacy sidecar row with no rawBpm on record is left completely unchanged regardless of range[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.001"/>
+  <testcase name="Story 2_11 - a CURRENT_VERSION sidecar row with bpm but no grid is backfilled in place without re-detection[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.001"/>
+  <testcase name="diagnosis fix 2026-09-15 - verifyDecodedLength fails closed when the track cannot be decoded[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.002"/>
+  <testcase name="AC-3 - a tag write-back failure never fails detectAndPersist - sidecar write still lands[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="2.254"/>
+  <testcase name="diagnosis fix 2026-09-15 - instant tag and sidecar hits never decode, so they carry no verified length[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.001"/>
+  <testcase name="P1 P4 - cached outro absence corruption and staleness refresh without altering MVP or tags[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.05"/>
+  <testcase name="diagnosis fix 2026-09-15 - verifyDecodedLength measures the full stream without any BPM or key detection[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="2.263"/>
+  <testcase name="Story 2_23 - RANGE_0_100 folds a halved value down into its band[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.003"/>
+  <testcase name="Story 6_1 - a port with no structure capture leaves the fingerprint null - the persisted row is unchanged[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="2.258"/>
+  <testcase name="Story 2_11 - a CURRENT_VERSION row with an implausible bpm is never backfilled or rewritten[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.002"/>
+  <testcase name="code review 2026-09-02 (AC-8) - a sidecar-hit re-corrects against a newly-selected range using the persisted rawBpm[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.002"/>
+  <testcase name="AC-2 - missing bpm in the tag needs detection[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.002"/>
+  <testcase name="Story 5_8 - a stale-version row has its BPM tag cleared before the tag is re-read[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.001"/>
+  <testcase name="Story 6_5 - a fitted grid more than 2 percent from the detected BPM keeps the committed grid[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.744"/>
+  <testcase name="review - a non-Camelot tag key (foreign tool's TKEY convention) falls through to detection instead of being cached[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.001"/>
+  <testcase name="Story 2_23 - tag-hit with an out-of-range bpm is folded into the selected range, cached, and written back once[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.002"/>
+  <testcase name="Story 7_2 - a fingerprinted row with no derived doc stays cached regardless of decode support[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.002"/>
+  <testcase name="Story 5_3 - the escalated backfill converges - one detection pass persists the overview and the next load is Instant[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.004"/>
+  <testcase name="Story 5_3 - a corrupt waveform BLOB decodes to no overview and self-heals to detection - never a crash on load[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.001"/>
+  <testcase name="review - a detected bpm that is implausible is never written to the tag[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="2.263"/>
+  <testcase name="AC-4 - a sidecar hit at the current version is instant and never reads the tag or detects[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.0"/>
+  <testcase name="Story 5_3 - a CURRENT_VERSION sidecar row with a NULL waveform overview escalates to detection (AC-4 lazy backfill)[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.001"/>
+  <testcase name="code review 2026-10-19 - a confident structure capture commits a MEASURED grid to the sidecar[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.768"/>
+  <testcase name="diagnosis fix 2026-09-15 - a short track ending inside the sampling window still records its full length[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.03"/>
+  <testcase name="Story 2_11 - a CURRENT_VERSION sidecar row already carrying a grid is returned unchanged and never rewritten[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.002"/>
+  <testcase name="session-2 fix - detectAndPersist returns Failed when the sidecar write does not commit[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.014"/>
+  <testcase name="review P1 P4 - incompatible measured anchors degrade and EMPTY recapture invalidates confidence[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="22.677"/>
+  <testcase name="Story 5_8 - a clear that returns false still escalates to detection rather than trusting the tag[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.002"/>
+  <testcase name="Story 2_11 - a CURRENT_VERSION sidecar row with no bpm to derive from stays as-is[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.002"/>
+  <testcase name="AC-2 - missing key in the tag needs detection even when bpm is present[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.001"/>
+  <testcase name="Story 5_8 - a current-version row is served from the sidecar with no tag I-O at all[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.002"/>
+  <testcase name="AC-3, AC-5 - detectAndPersist runs the single Analyzer lane exactly once, saves the sidecar, writes the tag[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="2.273"/>
+  <testcase name="code review 2026-09-02 (AC-8) - a sidecar-hit under an unchanged range makes no redundant save or tag write[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.007"/>
+  <testcase name="Story 2_23 - RANGE_100_200 folds a doubled value up into its band[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.002"/>
+  <testcase name="Story 5_3 - AC-1 stays instant on the first load, and a tag fast-path row escalates exactly once on the next load[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.001"/>
+  <testcase name="AC-1 - a sidecar miss but both bpm and key present in the tag is instant, persists to the sidecar, never detects[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.001"/>
+  <testcase name="Story 2_23 - an in-range tagged bpm is left unchanged and never written back[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.002"/>
+  <testcase name="Story 6_4 - background phrase refresh upgrades cached rows and invalidates stale confident maps[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="88.087"/>
+  <testcase name="review - detectAndPersist fails closed even on a non-Exception Throwable (e_g_ an Error)[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.002"/>
+  <testcase name="session-2 fix - detectAndPersist still fails closed when the very first chunk throws[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.002"/>
+  <testcase name="diagnosis fix 2026-09-16 - verifyDecodedLength still fails closed when the very first chunk throws[jvm]" classname="com.ocbpautomixer.core.analysis.TrackAnalysisResolverTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

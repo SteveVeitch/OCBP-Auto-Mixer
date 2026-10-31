@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.analysis.BeatGridTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:01.746Z" hostname="RIP-ROGPC" time="0.001">
+  <properties/>
+  <testcase name="fromBpm rounds rather than truncates the interval[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridTest" time="0.0"/>
+  <testcase name="fromBpm passes startFrame through on the happy path[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridTest" time="0.0"/>
+  <testcase name="fromBpm at 128 bpm on the 48 kHz anchor yields a 22500-frame interval[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridTest" time="0.0"/>
+  <testcase name="fromBpm with a non-positive bpm yields an empty grid with the start frame preserved[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridTest" time="0.0"/>
+  <testcase name="fromBpm with a NaN or infinite bpm yields an empty grid - NaN cannot slip past the guard[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridTest" time="0.0"/>
+  <testcase name="fromBpm with a non-positive sample rate yields an empty grid with the start frame preserved[jvm]" classname="com.ocbpautomixer.core.analysis.BeatGridTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

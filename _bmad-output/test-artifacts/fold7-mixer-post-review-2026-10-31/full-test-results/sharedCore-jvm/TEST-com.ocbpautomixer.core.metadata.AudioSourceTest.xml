@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.metadata.AudioSourceTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.167Z" hostname="RIP-ROGPC" time="0.007">
+  <properties/>
+  <testcase name="audioSourceFor returns ContentUri for a content colon slash slash uri[jvm]" classname="com.ocbpautomixer.core.metadata.AudioSourceTest" time="0.007"/>
+  <testcase name="audioSourceFor returns FilePath for a plain absolute path[jvm]" classname="com.ocbpautomixer.core.metadata.AudioSourceTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

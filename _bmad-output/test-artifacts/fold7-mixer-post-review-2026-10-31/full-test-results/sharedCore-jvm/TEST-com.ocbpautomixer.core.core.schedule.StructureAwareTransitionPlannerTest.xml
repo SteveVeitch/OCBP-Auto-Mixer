@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" tests="15" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.125Z" hostname="RIP-ROGPC" time="0.001">
+  <properties/>
+  <testcase name="Story 6_3 - low confidence outro does not constrain MVP timing[jvm]" classname="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" time="0.0"/>
+  <testcase name="compressed bar fallback chooses latest viable boundary[jvm]" classname="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" time="0.0"/>
+  <testcase name="review P3 - still reachable phrase boundary does not require a full bar lead[jvm]" classname="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" time="0.0"/>
+  <testcase name="outro-only fallback keeps the full late envelope without double-counting absolute end[jvm]" classname="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" time="0.0"/>
+  <testcase name="AC-1 - the start snaps to the latest viable phrase boundary[jvm]" classname="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" time="0.0"/>
+  <testcase name="nonfinite tempo and overflowing target conversion fail closed[jvm]" classname="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" time="0.001"/>
+  <testcase name="review P4 - late phrase uses the same noninteger tempo rounding as committed bars[jvm]" classname="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" time="0.0"/>
+  <testcase name="AC-4 - low-confidence structure signals are not trusted and degrade to the MVP planner[jvm]" classname="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" time="0.0"/>
+  <testcase name="source positions convert once at nonidentity tempo and record original source inputs[jvm]" classname="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" time="0.0"/>
+  <testcase name="AC-6 - degenerate inputs fail closed without throwing[jvm]" classname="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" time="0.0"/>
+  <testcase name="AC-3 - with no viable phrase boundary it degrades to a shortened bar-phase envelope above the floor[jvm]" classname="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" time="0.0"/>
+  <testcase name="passed and imminent ceilings produce a prompt short envelope[jvm]" classname="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" time="0.0"/>
+  <testcase name="AC-3 - the mix-out point is a hard ceiling that compresses the window[jvm]" classname="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" time="0.0"/>
+  <testcase name="AC-4 - absent structure signals degrade to the MVP planner result exactly[jvm]" classname="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" time="0.0"/>
+  <testcase name="prompt fallback supports every shipped pattern at the emergency floor[jvm]" classname="com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlannerTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

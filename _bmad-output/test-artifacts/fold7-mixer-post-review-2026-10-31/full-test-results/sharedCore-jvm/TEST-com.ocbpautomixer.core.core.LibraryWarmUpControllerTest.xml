@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.core.LibraryWarmUpControllerTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:10:16.037Z" hostname="RIP-ROGPC" time="0.815">
+  <properties/>
+  <testcase name="Story 7_3 - warm-up starts no capture while required analysis is in flight and resumes after[jvm]" classname="com.ocbpautomixer.core.core.LibraryWarmUpControllerTest" time="0.815"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

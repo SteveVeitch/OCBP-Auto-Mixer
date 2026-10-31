@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.SerializationLockstepTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:01.359Z" hostname="RIP-ROGPC" time="0.048">
+  <properties/>
+  <testcase name="resolvedRuntimePairsWithKotlin240Lockstep[jvm]" classname="com.ocbpautomixer.core.SerializationLockstepTest" time="0.018"/>
+  <testcase name="jsonRoundTrip[jvm]" classname="com.ocbpautomixer.core.SerializationLockstepTest" time="0.029"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

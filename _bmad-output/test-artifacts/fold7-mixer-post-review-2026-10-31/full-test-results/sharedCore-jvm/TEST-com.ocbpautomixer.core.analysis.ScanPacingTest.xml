@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.analysis.ScanPacingTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:01.937Z" hostname="RIP-ROGPC" time="2.183">
+  <properties/>
+  <testcase name="scan pacing - optional structure refresh honours an explicit pace override[jvm]" classname="com.ocbpautomixer.core.analysis.ScanPacingTest" time="0.828"/>
+  <testcase name="scan pacing - detection honours an explicit pace override[jvm]" classname="com.ocbpautomixer.core.analysis.ScanPacingTest" time="0.031"/>
+  <testcase name="scan pacing - the live default is never fast by accident[jvm]" classname="com.ocbpautomixer.core.analysis.ScanPacingTest" time="0.498"/>
+  <testcase name="scan pacing - pacing is a timing knob only, never a different derivation[jvm]" classname="com.ocbpautomixer.core.analysis.ScanPacingTest" time="0.434"/>
+  <testcase name="scan pacing - promotion honours an explicit pace override[jvm]" classname="com.ocbpautomixer.core.analysis.ScanPacingTest" time="0.392"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

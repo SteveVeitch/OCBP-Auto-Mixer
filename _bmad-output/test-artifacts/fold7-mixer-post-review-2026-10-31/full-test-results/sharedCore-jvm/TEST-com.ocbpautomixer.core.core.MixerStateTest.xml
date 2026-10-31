@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.core.MixerStateTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:51.983Z" hostname="RIP-ROGPC" time="0.007">
+  <properties/>
+  <testcase name="resolveSharedTransportDeck targets the one deck that is PLAYING[jvm]" classname="com.ocbpautomixer.core.core.MixerStateTest" time="0.006"/>
+  <testcase name="MixerState seeds both DECK_1 and DECK_2 at their idle defaults[jvm]" classname="com.ocbpautomixer.core.core.MixerStateTest" time="0.001"/>
+  <testcase name="resolveSharedTransportDeck honors transportTargetDeckId to disambiguate two loaded-but-idle decks[jvm]" classname="com.ocbpautomixer.core.core.MixerStateTest" time="0.0"/>
+  <testcase name="resolveSharedTransportDeck lets an unambiguously PLAYING deck win over a transportTargetDeckId pointing elsewhere[jvm]" classname="com.ocbpautomixer.core.core.MixerStateTest" time="0.0"/>
+  <testcase name="DeckState defaults to an idle, unloaded deck with every control automation disengaged[jvm]" classname="com.ocbpautomixer.core.core.MixerStateTest" time="0.0"/>
+  <testcase name="resolveSharedTransportDeck targets the one loaded-but-not-playing deck when neither deck is PLAYING[jvm]" classname="com.ocbpautomixer.core.core.MixerStateTest" time="0.0"/>
+  <testcase name="Story 3_12 - resolveSharedTransportDeck treats a HELD deck exactly like any other non-PLAYING loaded deck[jvm]" classname="com.ocbpautomixer.core.core.MixerStateTest" time="0.0"/>
+  <testcase name="EqState defaults to flat center on every band[jvm]" classname="com.ocbpautomixer.core.core.MixerStateTest" time="0.0"/>
+  <testcase name="resolveSharedTransportDeck ignores a stale transportTargetDeckId whose deck is no longer loaded[jvm]" classname="com.ocbpautomixer.core.core.MixerStateTest" time="0.0"/>
+  <testcase name="resolveSharedTransportDeck falls back to lastActiveDeckId when both decks are loaded, neither loaded, or both PLAYING[jvm]" classname="com.ocbpautomixer.core.core.MixerStateTest" time="0.0"/>
+  <testcase name="resolveSharedTransportDeck returns null in the true cold-boot case[jvm]" classname="com.ocbpautomixer.core.core.MixerStateTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

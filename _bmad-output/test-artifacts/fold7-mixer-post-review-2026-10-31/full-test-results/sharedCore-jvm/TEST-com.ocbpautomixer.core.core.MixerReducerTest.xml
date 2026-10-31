@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.core.MixerReducerTest" tests="63" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:51.975Z" hostname="RIP-ROGPC" time="0.006">
+  <properties/>
+  <testcase name="DeckTransportSynced with a non-null lastError overwrites the status message[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckTransportSynced position-total fields are isolated from the other fields it already covers[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="MasterVolumeChanged updates masterVolume, coerces out-of-range input, and never touches any deck's eq or automationEngaged[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.001"/>
+  <testcase name="SelectTransportDeck retargets an existing override[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="Story 3_12 - DeckTransportSynced mirrors HELD exactly like any other transport state[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckTransportSynced at end-of-stream resets gain, the envelope mirror and the GAIN flag[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckAnalysisFinished failed sets the failure message[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.001"/>
+  <testcase name="SyncToPlaying locks the freed deck's tempo onto the playing deck's effective BPM[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.001"/>
+  <testcase name="DeckStopped clears a transportTargetDeckId pointing at that deck[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckStopped clears transport state, now-playing identity, and status message[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckMessage unconditionally overwrites the status message[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="PhaseAutomationResumed sets the flag true without touching jogPhaseOffset[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.001"/>
+  <testcase name="DeckTrackLoaded resets a stale non-identity tempo to identity[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="automation-flag DeckGainChanged engages the GAIN flag (pipeline-level proof - production uses the glide with isUserInitiated true)[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="SyncToPlaying is a no-op when the target deck is the one actually playing[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="GainAutomationResumed sets the GAIN flag true without touching gain[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="user-initiated DeckGainChanged writes gain coerced to 0f-1f and clears only the GAIN flag[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="automation-initiated DeckEqChanged updates the value and sets the automation flag (AC-2 pipeline-level proof - no production caller dispatches isUserInitiated=false this story)[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="the default mix window is 16 bars and MixWindowChanged snaps to the nearest allowed value touching no deck[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="TempoAutomationResumed sets the flag true without touching tempo[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="ResetDecks is idempotent on an already-fresh state[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckGainEnvelopeChanged mirrors the ramp without touching gain or the flag[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="a deck command other than DeckPlaying or DeckTrackLoaded leaves lastActiveDeckId untouched[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="SelectTransportDeck sets transportTargetDeckId without touching any deck[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckTransportSynced with a null lastError never clobbers an existing status message[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckAnalysisFinished is a no-op when the status message already changed since analysis started[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckAnalysisResolved writes bpm and beatGrid onto the deck when the track still matches[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="user-initiated DeckEqChanged updates the correct band and clears only that band's automation flag[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckGainChanged fails closed to identity on NaN input[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="SyncToPlaying accounts for the playing deck's own tempo, not just its raw bpm[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckTransportSynced with isAtEndOfStream clears now-playing identity only when a track was loaded[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="SessionRestored defaults a missing GAIN automation flag and clears a stale gainEnvelope mirror[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckTrackLoaded resets a previously resolved bpm and beatGrid to null[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckTempoChanged and DeckJogNudged never affect each other's control flag or the EQ-master-volume fields[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckTransportSynced always writes positionFrames and totalFrames unconditionally[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="EqAutomationResumed sets the automation flag true without touching the eq value[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckTrackLoaded's artist argument populates nowPlayingArtist, cleared by DeckStopped and end-of-stream[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="user-initiated DeckTempoChanged updates tempo (coerced to TEMPO_MIN-TEMPO_MAX) and clears the TEMPO flag[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckPlaying and DeckPaused only touch transportState[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="the reducer range covers every picker-admitted lock ratio unclipped - Story 5_5[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckTransportSynced at end-of-stream clears bpm and beatGrid alongside the now-playing identity[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckPlaying and DeckTrackLoaded set lastActiveDeckId to that command's own deckId[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="SessionRestored snaps an out-of-list mixWindowBars to the nearest currently-allowed value (code review 2026-09-03)[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="Story 3_12 - DeckPlaying exits a HELD deck to PLAYING[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckSeekRequested is a pure pass-through with no state change (Story 5_1)[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckTrackLoaded projects STOPPED, overriding a prior PLAYING deck (load-stopped spec 2026-10-15)[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckTrackLoaded sets now-playing identity and clears the status message[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="CrossfaderChanged updates MixerState-crossfader, coerces out-of-range input, and never touches any deck[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckStopped clears bpm and beatGrid[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckTrackLoaded with no artist argument leaves nowPlayingArtist null[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckAnalysisFinished succeeded clears the analyzing message[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckEqChanged coerces out-of-range values into 0f-1f[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckTransportSynced at end-of-stream clears a transportTargetDeckId pointing at that deck[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="ResetDecks resets both decks and the crossfader, disengages auto-DJ, and never touches masterVolume or mixWindowBars[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.001"/>
+  <testcase name="DeckAnalysisResolved for a track that is no longer loaded is a no-op (stale guard)[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckStopped resets gain, the envelope mirror and the GAIN flag[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckAnalysisResolved with a null bpm and grid honestly clears the deck's resolved analysis[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="automation-initiated DeckTempoChanged updates the value and sets the flag (AC-2 pipeline-level proof - no production caller dispatches isUserInitiated=false this story)[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckTransportSynced with isAtEndOfStream but no loaded track is a no-op on now-playing fields[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="commands for one deck never affect the other deck[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="SyncToPlaying is a no-op when either deck has no resolved BPM[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckTrackLoaded resets a residual gain to identity, clears the envelope mirror and the GAIN flag[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <testcase name="DeckJogNudged updates jogPhaseOffset with wraparound and always clears the PHASE flag[jvm]" classname="com.ocbpautomixer.core.core.MixerReducerTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -8,7 +8,9 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.Surface
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
@@ -30,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -37,11 +41,16 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import com.ocbpautomixer.app.ui.UiColors
 import com.ocbpautomixer.app.ui.UiShapes
 import com.ocbpautomixer.app.ui.UiSpacing
@@ -76,6 +85,9 @@ private const val SwipeUpRevealThresholdPx = -120f
  * non-overlapping in practice, since `EqFader`/`TempoSlider`/`Jog` all live well above this band.
  */
 private const val SwipeUpOriginBottomFraction = 0.85f
+
+/** Approved compact type for this mixer surface only; no change to shared/global theme tokens. */
+private val MIXER_BUTTON_STYLE = UiType.ControlLabel.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
 
 /**
  * The unfolded two-deck / folded single-deck screen (Story 2.6/2.7/2.9/2.10, AC-1..AC-5, AD-19;
@@ -173,7 +185,8 @@ fun MixerScreen(
     // the app's root screen (Task 5); without this, its own top row (the desktop view-state
     // toggle, and any future top controls) would render under the status bar on API 36's
     // enforced edge-to-edge display, matching the identical LibraryScreen finding.
-    Column(modifier = modifier.fillMaxSize().background(UiColors.SurfaceBase).statusBarsPadding()) {
+    val hairlineColor = UiColors.BorderHairline
+    ResponsiveMixerFrame(modifier = modifier.fillMaxSize().background(UiColors.SurfaceBase).statusBarsPadding().testTag("Mixer screen"), viewState = viewState) { horizontalSpacing ->
         if (viewStateSelectable) {
             ViewStateToggle(viewState = viewState, onSelect = onViewStateSelect)
         }
@@ -190,7 +203,7 @@ fun MixerScreen(
                 // Deck 2 → master → crossfader → transport (UX-DR23): the knob's declaration here,
                 // ABOVE the deck Row below, still precedes Crossfader in the composition.
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S2),
+                    modifier = Modifier.fillMaxWidth().testTag("Mixer toolbar").padding(horizontal = horizontalSpacing, vertical = UiSpacing.S1),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     ResetDecksButton(onClick = onResetDecks)
@@ -219,8 +232,9 @@ fun MixerScreen(
                     )
                 }
                 Row(
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(UiSpacing.S4),
-                    horizontalArrangement = Arrangement.spacedBy(UiSpacing.S4),
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                        .padding(start = horizontalSpacing, end = horizontalSpacing, top = UiSpacing.S1, bottom = UiSpacing.S3),
+                    horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
                 ) {
                     DeckColumn(
                         deckId = DeckId.DECK_1,
@@ -270,7 +284,10 @@ fun MixerScreen(
                         onStartStop = onStartStopDeck2,
                         onCuePressed = onCuePressedDeck2,
                         onCueReleased = onCueReleasedDeck2,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).drawWithContent {
+                            drawContent()
+                            drawLine(hairlineColor, Offset.Zero, Offset(0f, size.height), strokeWidth = 1.dp.toPx())
+                        },
                     )
                 }
                 // FR-2.4/UX-DR14: bottom bar - crossfader visible by default unfolded.
@@ -281,7 +298,9 @@ fun MixerScreen(
                 // is declared before this bottom-bar Row - UX-DR23's Deck 1 -> Deck 2 -> master ->
                 // crossfader -> transport order still holds).
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S3),
+                    modifier = Modifier.fillMaxWidth().testTag("Mixer footer").drawBehind {
+                        drawLine(hairlineColor, Offset.Zero, Offset(size.width, 0f), strokeWidth = 1.dp.toPx())
+                    }.padding(start = horizontalSpacing, end = horizontalSpacing, top = UiSpacing.S2, bottom = UiSpacing.S3),
                     horizontalArrangement = Arrangement.spacedBy(UiSpacing.S4),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -303,7 +322,7 @@ fun MixerScreen(
                             onValueChange = onCrossfaderChanged,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Text(text = "--||--", color = UiColors.InkSecondary, style = UiType.Meta)
+                        Text(text = "--||--", color = UiColors.InkSecondary, style = UiType.Meta.copy(fontSize = 11.sp))
                     }
                     // Story 3.4 Task 7 (FR-3.5/UX-DR15): fade-length chips live in the bottom bar,
                     // after the crossfader (DESIGN.md Layout) — they adjust UPCOMING transitions
@@ -379,8 +398,8 @@ fun MixerScreen(
                         },
                 ) {
                     Column(
-                        modifier = Modifier.fillMaxSize().padding(UiSpacing.S4),
-                        verticalArrangement = Arrangement.spacedBy(UiSpacing.S4),
+                        modifier = Modifier.fillMaxSize().padding(horizontal = horizontalSpacing, vertical = UiSpacing.S2),
+                        verticalArrangement = Arrangement.spacedBy(UiSpacing.S2),
                     ) {
                         DeckColumn(
                             deckId = DeckId.DECK_1,
@@ -436,6 +455,23 @@ fun MixerScreen(
     }
 }
 
+/** Client-area constraints drive spacing only; callers still own all insets and view selection. */
+@Composable
+private fun ResponsiveMixerFrame(modifier: Modifier, viewState: MixerViewState, content: @Composable ColumnScope.(Dp) -> Unit) {
+    BoxWithConstraints(modifier) {
+        val footprint = LocalDensity.current.mixerControlFootprints()
+        // Choose outer margins only when the resulting two-deck inner footprint still fits.
+        // This prevents a larger window re-entering a taller layout at an unrelated breakpoint.
+        val horizontalSpacing = when {
+            viewState == MixerViewState.FOLDED -> UiSpacing.S4
+            constraints.maxWidth >= 2 * (footprint.wideBand + 2 * footprint.s2) + 3 * footprint.s4 -> UiSpacing.S4
+            constraints.maxWidth >= 2 * (footprint.narrowBand + 2 * footprint.s1) + 3 * footprint.s2 -> UiSpacing.S2
+            else -> UiSpacing.S1
+        }
+        Column(Modifier.fillMaxSize()) { content(horizontalSpacing) }
+    }
+}
+
 /** Desktop-only manual toggle (AD-19: "Windows both selectable") — reuses `LibraryScreen`'s existing filter-chip visual pattern. */
 @Composable
 private fun ViewStateToggle(
@@ -443,7 +479,7 @@ private fun ViewStateToggle(
     onSelect: (MixerViewState) -> Unit,
 ) {
     Row(
-        modifier = Modifier.padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S2),
+        modifier = Modifier.padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S1),
         horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2),
     ) {
         ViewStateChip(label = "Unfolded", selected = viewState == MixerViewState.UNFOLDED, onClick = { onSelect(MixerViewState.UNFOLDED) })
@@ -463,7 +499,7 @@ private fun ViewStateChip(label: String, selected: Boolean, onClick: () -> Unit)
         Text(
             text = label,
             color = if (selected) UiColors.InkPrimary else UiColors.InkSecondary,
-            style = UiType.ControlLabel,
+            style = MIXER_BUTTON_STYLE,
             modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
         )
     }
@@ -494,6 +530,7 @@ private fun MixWindowChip(label: String, selected: Boolean, onClick: () -> Unit)
         shape = UiShapes.Sm,
         color = if (selected) UiColors.AccentBrand else UiColors.SurfaceRaised,
         modifier = Modifier
+            .widthIn(min = 48.dp)
             .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
             // UX-DR23 floor: role + selection state in one merged TalkBack stop — clickable()
@@ -505,8 +542,8 @@ private fun MixWindowChip(label: String, selected: Boolean, onClick: () -> Unit)
         Text(
             text = label,
             color = UiColors.InkPrimary,
-            style = UiType.ControlLabel,
-            modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
+            style = MIXER_BUTTON_STYLE,
+            modifier = Modifier.padding(horizontal = UiSpacing.S2, vertical = UiSpacing.S2),
         )
     }
 }
@@ -551,7 +588,7 @@ private fun LibraryScanButton(scanning: Boolean, progressText: String?, enabled:
         Text(
             text = progressText ?: "Scan Library",
             color = if (clickable) UiColors.InkPrimary else UiColors.InkDisabled,
-            style = UiType.ControlLabel,
+            style = MIXER_BUTTON_STYLE,
             modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
         )
     }
@@ -585,7 +622,7 @@ private fun ResetDecksButton(onClick: () -> Unit) {
         Text(
             text = "Reset Decks",
             color = UiColors.InkPrimary,
-            style = UiType.ControlLabel,
+            style = MIXER_BUTTON_STYLE,
             modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
         )
     }
@@ -636,7 +673,7 @@ private fun AutoMixToggleButton(engaged: Boolean, waiting: Boolean, onClick: () 
         Text(
             text = "AUTO MIX",
             color = if (engaged) UiColors.SurfaceBase else UiColors.InkPrimary,
-            style = UiType.ControlLabel,
+            style = MIXER_BUTTON_STYLE,
             modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
         )
     }

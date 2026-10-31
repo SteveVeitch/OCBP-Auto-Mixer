@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.metadata.LibraryConfigSerializationTest" tests="12" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.475Z" hostname="RIP-ROGPC" time="0.017">
+  <properties/>
+  <testcase name="is tolerant of unknown keys[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryConfigSerializationTest" time="0.016"/>
+  <testcase name="round-trips a custom config[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryConfigSerializationTest" time="0.0"/>
+  <testcase name="libraryGrantBroken round-trips[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryConfigSerializationTest" time="0.0"/>
+  <testcase name="activeFilter round-trips (Story 4_1 review decision D3)[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryConfigSerializationTest" time="0.0"/>
+  <testcase name="analysisRange round-trips (Story 2_23)[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryConfigSerializationTest" time="0.0"/>
+  <testcase name="config saved before Story 5_9 deserializes with themePreference defaulting to DARK[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryConfigSerializationTest" time="0.0"/>
+  <testcase name="round-trips the defaults[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryConfigSerializationTest" time="0.0"/>
+  <testcase name="config saved before Story 2_23 deserializes with analysisRange defaulting to RANGE_80_180[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryConfigSerializationTest" time="0.0"/>
+  <testcase name="a managedFolderName-only change preserves libraryRootUri and libraryGrantBroken (Story 1_6, AC-3)[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryConfigSerializationTest" time="0.0"/>
+  <testcase name="themePreference round-trips all values (Story 5_9)[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryConfigSerializationTest" time="0.001"/>
+  <testcase name="a saved config from before Story 1_5 deserializes with libraryGrantBroken defaulting to false[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryConfigSerializationTest" time="0.0"/>
+  <testcase name="config saved before Story 4_1 deserializes with activeFilter defaulting to include-all[jvm]" classname="com.ocbpautomixer.core.metadata.LibraryConfigSerializationTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

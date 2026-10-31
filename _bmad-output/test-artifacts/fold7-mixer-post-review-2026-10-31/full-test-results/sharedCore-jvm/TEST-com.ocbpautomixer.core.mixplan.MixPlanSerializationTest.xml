@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.mixplan.MixPlanSerializationTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.700Z" hostname="RIP-ROGPC" time="0.001">
+  <properties/>
+  <testcase name="FilterSnapshot isActive returns true when any field is non-null[jvm]" classname="com.ocbpautomixer.core.mixplan.MixPlanSerializationTest" time="0.0"/>
+  <testcase name="round-trips a BPM_ONLY plan[jvm]" classname="com.ocbpautomixer.core.mixplan.MixPlanSerializationTest" time="0.0"/>
+  <testcase name="round-trips an OVERRIDE plan with analysisPending true[jvm]" classname="com.ocbpautomixer.core.mixplan.MixPlanSerializationTest" time="0.0"/>
+  <testcase name="round-trips a LEAST_BAD plan with empty candidate pool[jvm]" classname="com.ocbpautomixer.core.mixplan.MixPlanSerializationTest" time="0.001"/>
+  <testcase name="round-trips a HARMONIC plan with full candidate pool[jvm]" classname="com.ocbpautomixer.core.mixplan.MixPlanSerializationTest" time="0.0"/>
+  <testcase name="FilterSnapshot isActive returns false when all fields are null[jvm]" classname="com.ocbpautomixer.core.mixplan.MixPlanSerializationTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

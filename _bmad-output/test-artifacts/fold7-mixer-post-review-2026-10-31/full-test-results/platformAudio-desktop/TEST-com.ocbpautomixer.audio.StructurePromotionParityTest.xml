@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.audio.StructurePromotionParityTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:08:01.656Z" hostname="RIP-ROGPC" time="71.372">
+  <properties/>
+  <testcase name="warmUpConverges[desktop]" classname="com.ocbpautomixer.audio.StructurePromotionParityTest" time="24.354"/>
+  <testcase name="warmUpYieldsToRequiredAnalysis[desktop]" classname="com.ocbpautomixer.audio.StructurePromotionParityTest" time="8.326"/>
+  <testcase name="staleRowsRepairPromoteAndConvergeWithoutRequiredAnalysis[desktop]" classname="com.ocbpautomixer.audio.StructurePromotionParityTest" time="0.064"/>
+  <testcase name="warmUpPromotesInRankOrderAndNeverTheLoadedTrack[desktop]" classname="com.ocbpautomixer.audio.StructurePromotionParityTest" time="14.606"/>
+  <testcase name="shortAndLongQuantisedFitsDegradeHonestly[desktop]" classname="com.ocbpautomixer.audio.StructurePromotionParityTest" time="0.12"/>
+  <testcase name="activationDuringCaptureDiscards[desktop]" classname="com.ocbpautomixer.audio.StructurePromotionParityTest" time="8.596"/>
+  <testcase name="setKeepsCyclingWithWarmUp[desktop]" classname="com.ocbpautomixer.audio.StructurePromotionParityTest" time="7.593"/>
+  <testcase name="activationMidCaptureDiscards[desktop]" classname="com.ocbpautomixer.audio.StructurePromotionParityTest" time="7.707"/>
+  <testcase name="quantisedFitPreservesSteadyPhaseAndFingerprint[desktop]" classname="com.ocbpautomixer.audio.StructurePromotionParityTest" time="0.006"/>
+  <system-out><![CDATA[[OCBP-MIX] MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+[OCBP-MIX] MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+[OCBP-MIX] MIX CYCLE: interruptArmedTransition (generation 2) — cancelled armed job=false, revoking envelopes
+[OCBP-MIX] MIX CYCLE: interruptArmedTransition (generation 3) — cancelled armed job=false, revoking envelopes
+[OCBP-MIX] MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+[OCBP-MIX] MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+[OCBP-MIX] MIX CYCLE: armed First (BPM 120.00, deck tempo 1.00) -> b-second - Artist (BPM 120.00, locked to 1.00)
+  pattern=classic-crossfade (Classic Crossfade)  mixWindow=16 bars  preRoll=0 (0.0s)
+  transition start at 7104000 (148.0s) on playing deck, window through 8640000 (180.0s)
+  phase[0] start=7104000 (148.0s)
+    playing gain: 1.00 -> 0.00 over 7104000 (148.0s) .. 8640000 (180.0s)
+    incoming gain: 0.00 -> 1.00 over 0 (0.0s) .. 1536000 (32.0s)
+    playing EQ: none
+    incoming EQ: none
+[OCBP-MIX] MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+]]></system-out>
+  <system-err><![CDATA[Oct 31, 2026 6:08:26 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+Oct 31, 2026 6:08:34 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+Oct 31, 2026 6:08:34 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: interruptArmedTransition (generation 2) — cancelled armed job=false, revoking envelopes
+Oct 31, 2026 6:08:34 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: interruptArmedTransition (generation 3) — cancelled armed job=false, revoking envelopes
+Oct 31, 2026 6:08:57 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+Oct 31, 2026 6:08:57 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+Oct 31, 2026 6:08:57 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: armed First (BPM 120.00, deck tempo 1.00) -> b-second - Artist (BPM 120.00, locked to 1.00)
+  pattern=classic-crossfade (Classic Crossfade)  mixWindow=16 bars  preRoll=0 (0.0s)
+  transition start at 7104000 (148.0s) on playing deck, window through 8640000 (180.0s)
+  phase[0] start=7104000 (148.0s)
+    playing gain: 1.00 -> 0.00 over 7104000 (148.0s) .. 8640000 (180.0s)
+    incoming gain: 0.00 -> 1.00 over 0 (0.0s) .. 1536000 (32.0s)
+    playing EQ: none
+    incoming EQ: none
+Oct 31, 2026 6:09:05 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+]]></system-err>
+</testsuite>

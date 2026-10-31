@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.audio.DecodeRingBufferTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:07:59.224Z" hostname="RIP-ROGPC" time="0.016">
+  <properties/>
+  <testcase name="clear discards queued frames[desktop]" classname="com.ocbpautomixer.audio.DecodeRingBufferTest" time="0.0"/>
+  <testcase name="reading an empty ring returns zero[desktop]" classname="com.ocbpautomixer.audio.DecodeRingBufferTest" time="0.0"/>
+  <testcase name="write then read round-trips the exact frames[desktop]" classname="com.ocbpautomixer.audio.DecodeRingBufferTest" time="0.001"/>
+  <testcase name="concurrent single-writer single-reader never loses or corrupts frames[desktop]" classname="com.ocbpautomixer.audio.DecodeRingBufferTest" time="0.014"/>
+  <testcase name="write never overflows capacity - excess is rejected, not overwritten[desktop]" classname="com.ocbpautomixer.audio.DecodeRingBufferTest" time="0.0"/>
+  <testcase name="a read requesting more than available returns only what is queued - never blocks[desktop]" classname="com.ocbpautomixer.audio.DecodeRingBufferTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.metadata.PoolStateRepositoryTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.628Z" hostname="RIP-ROGPC" time="0.007">
+  <properties/>
+  <testcase name="upsert is idempotent - a re-save replaces the previous state[jvm]" classname="com.ocbpautomixer.core.metadata.PoolStateRepositoryTest" time="0.001"/>
+  <testcase name="upsert then get round-trips the pool state[jvm]" classname="com.ocbpautomixer.core.metadata.PoolStateRepositoryTest" time="0.0"/>
+  <testcase name="get returns null when no state exists for session[jvm]" classname="com.ocbpautomixer.core.metadata.PoolStateRepositoryTest" time="0.0"/>
+  <testcase name="reset does not affect other sessions[jvm]" classname="com.ocbpautomixer.core.metadata.PoolStateRepositoryTest" time="0.002"/>
+  <testcase name="reset removes the session state[jvm]" classname="com.ocbpautomixer.core.metadata.PoolStateRepositoryTest" time="0.001"/>
+  <testcase name="markExhausted sets the exhausted flag[jvm]" classname="com.ocbpautomixer.core.metadata.PoolStateRepositoryTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.core.metadata.JvmTagExtractorTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:11:52.180Z" hostname="RIP-ROGPC" time="0.225">
+  <properties/>
+  <testcase name="returns Malformed for a missing file (AC-4 fail-closed)[jvm]" classname="com.ocbpautomixer.core.metadata.JvmTagExtractorTest" time="0.054"/>
+  <testcase name="returns Malformed for garbage bytes (AC-4 fail-closed)[jvm]" classname="com.ocbpautomixer.core.metadata.JvmTagExtractorTest" time="0.012"/>
+  <testcase name="returns Ok with no tags for a file with no tag block[jvm]" classname="com.ocbpautomixer.core.metadata.JvmTagExtractorTest" time="0.031"/>
+  <testcase name="extracts tags from a tagged wav fixture[jvm]" classname="com.ocbpautomixer.core.metadata.JvmTagExtractorTest" time="0.055"/>
+  <testcase name="story 2-4 - tolerates a fractional bpm tag value[jvm]" classname="com.ocbpautomixer.core.metadata.JvmTagExtractorTest" time="0.014"/>
+  <testcase name="story 2-4 - extracts bpm and key from a tagged wav fixture[jvm]" classname="com.ocbpautomixer.core.metadata.JvmTagExtractorTest" time="0.016"/>
+  <testcase name="story 2-4 - bpm and key are null when no tag block is present[jvm]" classname="com.ocbpautomixer.core.metadata.JvmTagExtractorTest" time="0.009"/>
+  <testcase name="story 2-4 - review - an empty KEY field is treated as absent, not a crash (AC-2 fall-through)[jvm]" classname="com.ocbpautomixer.core.metadata.JvmTagExtractorTest" time="0.017"/>
+  <testcase name="story 2-4 - a malformed non-numeric bpm tag is treated as absent, not a crash (AC-2 fall-through)[jvm]" classname="com.ocbpautomixer.core.metadata.JvmTagExtractorTest" time="0.017"/>
+  <testcase name="returns Malformed for a content uri source on the desktop seam[jvm]" classname="com.ocbpautomixer.core.metadata.JvmTagExtractorTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.AudioFile checkFileExists
+SEVERE: Unable to find:C:\definitely\not\here.mp3
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp5414787870417271833.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp5414787870417271833.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp5414787870417271833.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp5414787870417271833.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.chunk.WavChunkSummary isOnlyMetadataTagsAfterStartingMetadataTag
+SEVERE: Unable to find any metadata tags !
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagWriter write
+SEVERE: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav Writing tag to file:Done
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav Reading Chunk:LIST:starting at:88244 (0x158b4):sizeIncHeader:12
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav Reading Chunk:id3 :starting at:88256 (0x158c0):sizeIncHeader:120
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav Reading Chunk:LIST:starting at:88244 (0x158b4):sizeIncHeader:12
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav Reading Chunk:id3 :starting at:88256 (0x158c0):sizeIncHeader:120
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.tag.id3.ID3v23Tag readFrames
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp1199569894832719216.wav:Found padding starting at:101
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp11994136039554961752.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp11994136039554961752.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp11994136039554961752.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp11994136039554961752.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp11994136039554961752.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp11994136039554961752.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.chunk.WavChunkSummary isOnlyMetadataTagsAfterStartingMetadataTag
+SEVERE: Unable to find any metadata tags !
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagWriter write
+SEVERE: C:\Users\steve\AppData\Local\Temp\ocbp11994136039554961752.wav Writing tag to file:Done
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp11994136039554961752.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp11994136039554961752.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp11994136039554961752.wav Reading Chunk:LIST:starting at:88244 (0x158b4):sizeIncHeader:12
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp11994136039554961752.wav Reading Chunk:id3 :starting at:88256 (0x158c0):sizeIncHeader:34
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp11994136039554961752.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp11994136039554961752.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp11994136039554961752.wav Reading Chunk:LIST:starting at:88244 (0x158b4):sizeIncHeader:12
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp11994136039554961752.wav Reading Chunk:id3 :starting at:88256 (0x158c0):sizeIncHeader:34
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.chunk.WavChunkSummary isOnlyMetadataTagsAfterStartingMetadataTag
+SEVERE: Unable to find any metadata tags !
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagWriter write
+SEVERE: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav Writing tag to file:Done
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav Reading Chunk:LIST:starting at:88244 (0x158b4):sizeIncHeader:12
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav Reading Chunk:id3 :starting at:88256 (0x158c0):sizeIncHeader:46
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav Reading Chunk:LIST:starting at:88244 (0x158b4):sizeIncHeader:12
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav Reading Chunk:id3 :starting at:88256 (0x158c0):sizeIncHeader:46
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.tag.id3.ID3v23Tag readFrames
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp6629210422457233454.wav:Found padding starting at:27
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp8058441583003980155.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp8058441583003980155.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp8058441583003980155.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp8058441583003980155.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.chunk.WavChunkSummary isOnlyMetadataTagsAfterStartingMetadataTag
+SEVERE: Unable to find any metadata tags !
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagWriter write
+SEVERE: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav Writing tag to file:Done
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav Reading Chunk:LIST:starting at:88244 (0x158b4):sizeIncHeader:12
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav Reading Chunk:id3 :starting at:88256 (0x158c0):sizeIncHeader:44
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav Reading Chunk:LIST:starting at:88244 (0x158b4):sizeIncHeader:12
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav Reading Chunk:id3 :starting at:88256 (0x158c0):sizeIncHeader:44
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.tag.id3.ID3v23Tag readFrames
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp16446312839632398336.wav:Found padding starting at:25
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.chunk.WavChunkSummary isOnlyMetadataTagsAfterStartingMetadataTag
+SEVERE: Unable to find any metadata tags !
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagWriter write
+SEVERE: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav Writing tag to file:Done
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav Reading Chunk:LIST:starting at:88244 (0x158b4):sizeIncHeader:12
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavInfoReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav Reading Chunk:id3 :starting at:88256 (0x158c0):sizeIncHeader:42
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav Reading Chunk:fmt :starting at:12 (0x0c):sizeIncHeader:24
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav Reading Chunk:data:starting at:36 (0x24):sizeIncHeader:88208
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav Reading Chunk:LIST:starting at:88244 (0x158b4):sizeIncHeader:12
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.audio.wav.WavTagReader readChunk
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav Reading Chunk:id3 :starting at:88256 (0x158c0):sizeIncHeader:42
+Oct 31, 2026 6:11:52 AM org.jaudiotagger.tag.id3.ID3v23Tag readFrames
+INFO: C:\Users\steve\AppData\Local\Temp\ocbp12531975648783520755.wav:Found padding starting at:23
+]]></system-err>
+</testsuite>

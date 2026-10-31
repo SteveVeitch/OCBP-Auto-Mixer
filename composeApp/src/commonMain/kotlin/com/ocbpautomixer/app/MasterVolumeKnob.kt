@@ -3,7 +3,8 @@ package com.ocbpautomixer.app
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
@@ -19,12 +20,14 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.ocbpautomixer.app.ui.UiColors
 import com.ocbpautomixer.app.ui.UiSpacing
 import com.ocbpautomixer.app.ui.UiType
@@ -37,9 +40,10 @@ import kotlin.math.sin
 /** Story 2.29: the knob's visual + touch diameter — the visual circle IS the touch target here, same "no inner/outer split needed" reasoning [TransportButton] already documents for its own 48dp circle. */
 private val KNOB_DIAMETER = 48.dp
 
-/** Story 2.29: length of the drawn indicator line, from the knob's center toward its rim. */
-private val KNOB_INDICATOR_LENGTH = 16.dp
-private val KNOB_INDICATOR_STROKE_WIDTH = 3.dp
+/** Approved short rim indicator and outlined 48dp shell; angle/brightness math is unchanged. */
+private val KNOB_INDICATOR_LENGTH = 11.dp
+private val KNOB_INDICATOR_STROKE_WIDTH = 2.dp
+private val KNOB_OUTLINE_WIDTH = 2.dp
 
 /**
  * Story 2.29 (AC-3): total horizontal drag distance mapped across the full `0f..1f` range —
@@ -158,14 +162,17 @@ fun MasterVolumeKnob(
     val indicatorColor = UiColors.InkPrimary.copy(alpha = glowAlpha)
     // Story 5.9 (AC-1): capture token colour for use in drawBehind (DrawScope is not composable).
     val knobBackgroundColor = UiColors.SurfaceRaised
+    val knobRimColor = UiColors.ControlTick
 
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(UiSpacing.S1 / 2),
     ) {
         Box(
             modifier = Modifier
                 .size(KNOB_DIAMETER)
+                .testTag("Master knob")
                 .pointerInput(Unit) {
                     val dragRangePx = KNOB_DRAG_RANGE.toPx()
                     val touchSlopPx = TAP_TO_SET_TOUCH_SLOP.toPx()
@@ -244,26 +251,46 @@ fun MasterVolumeKnob(
                     val radiusPx = size.minDimension / 2f
                     val center = Offset(size.width / 2f, size.height / 2f)
                     drawCircle(color = knobBackgroundColor, radius = radiusPx)
+                    val outlinePx = KNOB_OUTLINE_WIDTH.toPx()
+                    drawCircle(color = knobRimColor, radius = radiusPx - outlinePx / 2f, style = Stroke(outlinePx))
                     val angleRadians = angleDegrees * (PI / 180.0).toFloat()
                     val indicatorLengthPx = KNOB_INDICATOR_LENGTH.toPx().coerceAtMost(radiusPx)
+                    val endRadiusPx = radiusPx - 3.dp.toPx()
+                    val startRadiusPx = (endRadiusPx - indicatorLengthPx).coerceAtLeast(0f)
                     val end = Offset(
-                        x = center.x + indicatorLengthPx * cos(angleRadians),
-                        y = center.y + indicatorLengthPx * sin(angleRadians),
+                        x = center.x + endRadiusPx * cos(angleRadians),
+                        y = center.y + endRadiusPx * sin(angleRadians),
+                    )
+                    val start = Offset(
+                        x = center.x + startRadiusPx * cos(angleRadians),
+                        y = center.y + startRadiusPx * sin(angleRadians),
                     )
                     drawLine(
                         color = indicatorColor,
-                        start = center,
+                        start = start,
                         end = end,
                         strokeWidth = KNOB_INDICATOR_STROKE_WIDTH.toPx(),
                         cap = Stroke.DefaultCap,
                     )
                 },
-        )
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = readout,
+                color = UiColors.InkPrimary,
+                style = UiType.Display.copy(fontSize = 10.sp),
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.offset(y = UiSpacing.S1 / 2).testTag("Master readout"),
+            )
+        }
         Text(
-            text = readout,
-            color = UiColors.InkPrimary,
-            style = UiType.ControlLabel,
-            modifier = Modifier.padding(top = UiSpacing.S1),
+            text = "MASTER",
+            color = UiColors.InkSecondary,
+            style = UiType.ControlLabel.copy(fontSize = 9.sp),
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.testTag("Master label"),
         )
     }
 }

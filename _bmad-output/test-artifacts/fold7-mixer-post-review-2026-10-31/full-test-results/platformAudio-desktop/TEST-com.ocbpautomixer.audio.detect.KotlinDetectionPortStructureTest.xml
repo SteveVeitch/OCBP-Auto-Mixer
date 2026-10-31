@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ocbpautomixer.audio.detect.KotlinDetectionPortStructureTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-10-31T06:09:13.310Z" hostname="RIP-ROGPC" time="0.06">
+  <properties/>
+  <testcase name="the shipped port exposes a structure capture that captures real audio[desktop]" classname="com.ocbpautomixer.audio.detect.KotlinDetectionPortStructureTest" time="0.06"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
