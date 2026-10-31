@@ -1197,13 +1197,27 @@ class MixerController(
     private fun isTrackActive(trackId: Long): Boolean = synchronized(activationLock) { isTrackActiveLocked(trackId) }
 
     /** Story 7.3: one promotion per track at a time, deduplicated with optional refresh jobs.
-     * Returns null when another structure job already owns the track. */
-    private suspend fun promoteTrack(trackId: Long, source: AudioSource): TrackAnalysisResolver.PromotionOutcome? {
+     * Returns null when another structure job already owns the track.
+     *
+     * [pacingMs] is the capture pace handed to [TrackAnalysisResolver.promoteIfEligible]; `null`
+     * (the warm-up's case — it deliberately runs during a live set) means "the resolver's own
+     * live-safe pace". The scan passes [SCAN_STRUCTURE_PACING_MS]. */
+    private suspend fun promoteTrack(
+        trackId: Long,
+        source: AudioSource,
+        pacingMs: Long? = null,
+    ): TrackAnalysisResolver.PromotionOutcome? {
         val job = synchronized(structureRefreshJobs) {
             if (structureRefreshJobs[trackId]?.isActive == true || promotionJobs[trackId]?.isActive == true) return null
             val guard = promotionGuardFor(trackId)
             val job = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                withContext(ANALYSIS_DISPATCHER) { trackAnalysisResolver.promoteIfEligible(trackId, source, guard) }
+                withContext(ANALYSIS_DISPATCHER) {
+                    if (pacingMs == null) {
+                        trackAnalysisResolver.promoteIfEligible(trackId, source, guard)
+                    } else {
+                        trackAnalysisResolver.promoteIfEligible(trackId, source, guard, pacingMs)
+                    }
+                }
             }
             promotionJobs[trackId] = job
             job.invokeOnCompletion { promotionJobs.remove(trackId, job) }
@@ -1875,6 +1889,12 @@ class MixerController(
      * method exposes no cancel entry point itself — cancellation today only happens if the whole
      * controller/its `scope` is torn down. A user-facing "cancel scan" affordance is a reasonable
      * follow-up, deliberately not built here (not requested).
+     *
+     * Scan pacing: every decode this scan drives uses the scan-only constants
+     * ([SCAN_STRUCTURE_PACING_MS], [SCAN_VERIFY_PACING_MS]) instead of the live-safe 50 ms analysis
+     * pace the on-load/warm-up lanes keep — sound only because no deck is playing, which the entry
+     * guard establishes and [anyDeckPlaying] re-checks per track (a scan that hits a now-playing
+     * deck stops instead of contending with it).
      */
     fun onScanLibrary(
         onProgress: (tracksProcessed: Int, totalTracks: Int) -> Unit,
@@ -1882,7 +1902,7 @@ class MixerController(
     ): Boolean {
         if (libraryScanJob?.isActive == true) return false
         val libraryRepository = libraryRepository ?: return false
-        if (store.state.value.decks.values.any { it.transportState == DeckTransportState.PLAYING }) return false
+        if (anyDeckPlaying()) return false
         libraryScanJob = scope.launch {
             val tracks = runCatching { libraryRepository.list() }.getOrDefault(emptyList())
             val total = tracks.size
@@ -1890,12 +1910,20 @@ class MixerController(
             var verifiedCount = 0
             for ((index, track) in tracks.withIndex()) {
                 if (!isActive) break
+                // Scan-pacing safety (see SCAN_STRUCTURE_PACING_MS): the fast scan pace is only
+                // sound because no deck is playing. The entry guard checked that once; if playback
+                // starts mid-scan, stop rather than decode whole tracks at 2 ms pacing underneath a
+                // live deck. Progress is durable — completed rows are instant on the next scan, so
+                // resuming costs only the re-walk.
+                if (anyDeckPlaying()) break
                 val source = audioSourceFor(track.uri)
                 val resolution = runCatching { trackAnalysisResolver.resolve(track.id, source) }.getOrNull()
                 when (resolution) {
                     is TrackAnalysisResolver.Resolution.NeedsDetection -> {
                         val detected = withContext(ANALYSIS_DISPATCHER) {
-                            runCatching { trackAnalysisResolver.detectAndPersist(track.id, source) }.getOrNull()
+                            runCatching {
+                                trackAnalysisResolver.detectAndPersist(track.id, source, SCAN_STRUCTURE_PACING_MS)
+                            }.getOrNull()
                         }
                         if (detected is TrackAnalysisResolver.Resolution.Detected) analyzedCount++
                     }
@@ -1916,7 +1944,7 @@ class MixerController(
                         val promoted = if (trackAnalysisResolver.isPromotionEligible(resolution.result) && !isTrackActive(track.id)) {
                             // Story 7.3: one promotion lane — the scan upgrades inactive fallback
                             // grids through the same guarded, deduplicated path as warm-up.
-                            promoteTrack(track.id, source).let {
+                            promoteTrack(track.id, source, SCAN_STRUCTURE_PACING_MS).let {
                                 it == TrackAnalysisResolver.PromotionOutcome.Promoted ||
                                     it == TrackAnalysisResolver.PromotionOutcome.LowConfidence
                             }
@@ -1924,7 +1952,11 @@ class MixerController(
                         // No capture (or not promotable): the 7.2 optional maintenance still repairs
                         // grid provenance markers and outro/phrase documents.
                         if (!promoted && resolution.structureRefreshNeeded) {
-                            withContext(ANALYSIS_DISPATCHER) { trackAnalysisResolver.refreshStructureIfNeeded(track.id, source) }
+                            withContext(ANALYSIS_DISPATCHER) {
+                                trackAnalysisResolver.refreshStructureIfNeeded(
+                                    track.id, source, SCAN_STRUCTURE_PACING_MS,
+                                )
+                            }
                         }
                     }
                     // Detected (already persisted by this scan) or Failed (this scan checked it,
@@ -1938,6 +1970,11 @@ class MixerController(
         libraryScanJob?.invokeOnCompletion { wakeLibraryWarmUp() }
         return true
     }
+
+    /** The scan's play-state predicate: [onScanLibrary] refuses to start while any deck is PLAYING
+     * and stops mid-run if one starts (see [SCAN_STRUCTURE_PACING_MS]). */
+    private fun anyDeckPlaying(): Boolean =
+        store.state.value.decks.values.any { it.transportState == DeckTransportState.PLAYING }
 
 
     /**
@@ -3697,6 +3734,20 @@ if (decks[freedDeckId]?.transportState != DeckTransportState.HELD ||
          * decodes per 2 ms) finishes a 3-minute track's length check in a handful of seconds.
          */
         const val SCAN_VERIFY_PACING_MS = 2L
+
+        /**
+         * Pacing for every structure/analysis decode a [onScanLibrary] scan drives
+         * ([TrackAnalysisResolver.detectAndPersist], [TrackAnalysisResolver.promoteIfEligible],
+         * [TrackAnalysisResolver.refreshStructureIfNeeded]) — same rationale and the same value as
+         * [SCAN_VERIFY_PACING_MS]: the scan's guard refuses to start while any deck is PLAYING, so
+         * the live-safe 50 ms pace buys nothing there, while it costs ~2.2 minutes of wall-clock
+         * per track (a 225 s track is 2 638 chunks; 50 ms each) and turned a full-library
+         * structure pass into a 5+ hour job. At 2 ms the pace stops being the bottleneck — what
+         * remains per track is the decode itself plus the DSP — and `onScanLibrary` additionally
+         * stops the scan if a deck starts playing mid-run, so this pace never competes with
+         * playback. Never a default anywhere: only the scan may pass it.
+         */
+        const val SCAN_STRUCTURE_PACING_MS = 2L
 
         /**
          * Story 2.26: how far a static user HOLD ramp extends (48 kHz frames). ~1 hour of output

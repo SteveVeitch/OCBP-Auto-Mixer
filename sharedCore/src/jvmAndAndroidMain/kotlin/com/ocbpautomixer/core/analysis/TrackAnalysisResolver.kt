@@ -372,10 +372,15 @@ class TrackAnalysisResolver(
      * independent decoder purely for sampling (never touches `Deck`'s own playback decode-ahead
      * ring — see class KDoc), runs the single [Analyzer] lane, and persists to the sidecar (always)
      * plus the tag (best-effort — see [TagWriter]'s own contract).
+     *
+     * [pacingMs] is the per-chunk decode pace, same contract as [sampleForAnalysis]'s and
+     * [verifyDecodedLength]'s: the default ([chunkPacingMs]) is the only value a caller that does
+     * not hold the "no deck is playing" guarantee may use. `MixerController.onScanLibrary` passes
+     * its scan-only constant because it refuses to run while a deck is PLAYING.
      */
-    fun detectAndPersist(trackId: Long, source: AudioSource): Resolution {
+    fun detectAndPersist(trackId: Long, source: AudioSource, pacingMs: Long = chunkPacingMs): Resolution {
         return try {
-            val decoded = sampleForAnalysis(source) ?: return Resolution.Failed
+            val decoded = sampleForAnalysis(source, pacingMs = pacingMs) ?: return Resolution.Failed
             val samples = decoded.samples
             if (samples.isEmpty()) return Resolution.Failed
             val sampleRate = decoded.sampleRate
@@ -517,8 +522,15 @@ class TrackAnalysisResolver(
     /** Story 7.2: repair provenance for the retained MVP grid, then refresh optional timing docs
      * in one capture. A valid weak document is completed, not pending; a missing capture fingerprint
      * alone does not schedule another pass. A different measured grid is adopted only by required
-     * detection, never asynchronously over the grid a live deck is already using. */
-    suspend fun refreshStructureIfNeeded(trackId: Long, source: AudioSource): Boolean = runCatching {
+     * detection, never asynchronously over the grid a live deck is already using.
+     *
+     * [pacingMs] paces the optional capture exactly as [detectAndPersist]'s does — see its KDoc.
+     * `MixerController.onScanLibrary` is the one caller that passes the scan-only constant. */
+    suspend fun refreshStructureIfNeeded(
+        trackId: Long,
+        source: AudioSource,
+        pacingMs: Long = chunkPacingMs,
+    ): Boolean = runCatching {
         var cached = analysisRepository.loadAnalysis(trackId) ?: return false
         if (cached.analysisVersion != AnalysisResult.CURRENT_VERSION || cached.waveformOverview == null) return false
         var markerRepaired = false
@@ -548,7 +560,7 @@ class TrackAnalysisResolver(
         val needsPhrase = PhraseMapDoc.decode(cached.phraseMapDoc, cached.beatGrid) == null
         val needsOutro = OutroAnatomyDoc.decode(cached.outroAnatomyDoc) == null
         if (!needsPhrase && !needsOutro) return markerRepaired
-        val signals = captureOptionalStructure(source) ?: return markerRepaired
+        val signals = captureOptionalStructure(source, pacingMs) ?: return markerRepaired
         val grid = BeatGridDerivation.derive(signals, cached.bpm)
         val derived = PhraseDerivation.derive(signals, grid) ?: PhraseMapDoc(emptyList(), 0f)
         val committedGrid = cached.beatGrid
@@ -592,16 +604,21 @@ class TrackAnalysisResolver(
     /** Story 7.3 (AD-27 amendment): promote an inactive track's committed grid to a confident
      * measured grid, with phrase map and outro derived from the same capture, in one guarded
      * write. Never runs BPM/key detection and never touches tags. A weak capture records a
-     * LOW_CONFIDENCE marker and keeps the committed grid. */
+     * LOW_CONFIDENCE marker and keeps the committed grid.
+     *
+     * [pacingMs] paces that capture exactly as [detectAndPersist]'s does — see its KDoc. The
+     * background warm-up leaves it at the default (it deliberately runs during a live set,
+     * SM-C1); `MixerController.onScanLibrary` passes the scan-only constant. */
     suspend fun promoteIfEligible(
         trackId: Long,
         source: AudioSource,
         guard: PromotionGuard = PromotionGuard.ALWAYS_INACTIVE,
+        pacingMs: Long = chunkPacingMs,
     ): PromotionOutcome = runCatching {
         val cached = analysisRepository.loadAnalysis(trackId) ?: return PromotionOutcome.NotEligible
         if (!isPromotionEligible(cached)) return PromotionOutcome.NotEligible
         if (!guard.isInactive(trackId)) return PromotionOutcome.Discarded
-        val signals = captureOptionalStructure(source) ?: return PromotionOutcome.Unavailable
+        val signals = captureOptionalStructure(source, pacingMs) ?: return PromotionOutcome.Unavailable
         if (signals == StructureSignals.EMPTY) return PromotionOutcome.Unavailable
         val gridDoc = BeatGridDerivation.derive(signals, cached.bpm)
         val phrase = PhraseDerivation.derive(signals, gridDoc) ?: PhraseMapDoc(emptyList(), 0f)
@@ -649,8 +666,10 @@ class TrackAnalysisResolver(
     }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it else PromotionOutcome.Failed }
 
     /** Yield the serial analysis worker between optional chunks; required analysis can run
-     * without a second concurrent decoder/DSP lane. Cancellation closes the paused capture. */
-    private suspend fun captureOptionalStructure(source: AudioSource): StructureSignals? {
+     * without a second concurrent decoder/DSP lane. Cancellation closes the paused capture.
+     * [pacingMs] is the caller's pace — the live-safe default, or the scan-only constant from
+     * [promoteIfEligible]/[refreshStructureIfNeeded]'s callers. */
+    private suspend fun captureOptionalStructure(source: AudioSource, pacingMs: Long): StructureSignals? {
         if (!decodePort.canDecode(source)) return null
         val capture = analyzer.openStructureCapture(OUTPUT_SAMPLE_RATE) ?: return null
         val decoder = decodePort.openDecoder(source)
@@ -662,7 +681,7 @@ class TrackAnalysisResolver(
                 if (frames <= 0) break
                 val mono = stereoToMono(chunk, frames)
                 capture.accept(mono, mono.size)
-                kotlinx.coroutines.delay(chunkPacingMs.coerceAtLeast(1L))
+                kotlinx.coroutines.delay(pacingMs.coerceAtLeast(1L))
             }
             return capture.finish()
         } finally {
@@ -742,8 +761,19 @@ class TrackAnalysisResolver(
      * pass adds roughly `(trackLength − 60 s) × pacing` to the one-time analysis wall-clock (a
      * 3-minute track ≈ 2 extra minutes in the background, never on the playing thread — a once per
      * never-analyzed track cost, cached forever afterward).
+     *
+     * [pacingMs] is the per-chunk decode pace (both loops). The default ([chunkPacingMs], 50 ms) is
+     * the live-safe value: a decode session that competes with a *playing* deck's decoder must
+     * yield between chunks (see the class KDoc). Only a caller that structurally excludes
+     * concurrent playback may pass a smaller value — today that is
+     * `MixerController.onScanLibrary`, whose guard refuses to start while any deck is PLAYING
+     * (same rationale as [verifyDecodedLength]'s `pacingMs`).
      */
-    private fun sampleForAnalysis(source: AudioSource, captureOnly: Boolean = false): AnalysisDecode? {
+    private fun sampleForAnalysis(
+        source: AudioSource,
+        captureOnly: Boolean = false,
+        pacingMs: Long = chunkPacingMs,
+    ): AnalysisDecode? {
         if (!decodePort.canDecode(source)) return null
         val structureCapture = analyzer.openStructureCapture(OUTPUT_SAMPLE_RATE)
         if (captureOnly && structureCapture == null) return null
@@ -757,7 +787,7 @@ class TrackAnalysisResolver(
             val chunk = FloatArray(CHUNK_FRAMES * CHANNELS)
             // Story 6-1 (AD-26/AD-13 amendment): open the structure raw-signal accumulator for the
             // whole-track pass. This is the SAME paced side decode (fresh independent decoder, the
-            // same chunkPacingMs yield) — no second decoder, no playback-ring access. Null when the
+            // same per-chunk pacing yield) — no second decoder, no playback-ring access. Null when the
             // port produces no structure capture (default implementations/test fakes); the pass is
             // then byte-identical to before, so only a structure-capable port (KotlinDetectionPort)
             // changes any output.
@@ -794,7 +824,7 @@ class TrackAnalysisResolver(
                 // Paced, not back-to-back (see class KDoc): yields codec/CPU time between chunks
                 // so a concurrently *playing* deck's own decoder is never starved by this
                 // analysis-only decode session competing for the same limited platform resources.
-                Thread.sleep(chunkPacingMs)
+                Thread.sleep(pacingMs)
             }
             // Diagnosis fix 2026-09-15: the sampling window is collected; now drain the SAME open
             // decoder to genuine end-of-stream (this is the one place a real full-stream decode
@@ -815,7 +845,7 @@ class TrackAnalysisResolver(
                     val mono = stereoToMono(chunk, framesDecoded)
                     structureCapture.accept(mono, mono.size)
                 }
-                Thread.sleep(chunkPacingMs)
+                Thread.sleep(pacingMs)
             }
             return AnalysisDecode(
                 samples = monoFrames.copyOf(framesCollected),
