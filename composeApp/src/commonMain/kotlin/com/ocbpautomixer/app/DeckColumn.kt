@@ -44,6 +44,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.ocbpautomixer.app.ui.UiColors
 import com.ocbpautomixer.app.ui.UiShapes
 import com.ocbpautomixer.app.ui.UiSpacing
@@ -107,6 +108,17 @@ internal fun eqDoubleTapToggle(value: Float): Float = when (value) {
  * literal spec (designer-facing shorthand); the applied multiplier delta is this constant.
  */
 private const val SPEED_BUMP_DELTA = 0.01f
+
+/**
+ * The speed-bump label's own text style — deliberately smaller than [UiType.ControlLabel]'s 14sp.
+ * Owner-reported on the Fold7: at 14sp the "−0.1"/"+0.1" glyphs wrapped onto a second line inside
+ * the 40dp visual circle (the device's larger system font scale pushes the label's measured width
+ * past the circle's inner width). 11sp keeps the label on a single line at the font scales the
+ * Fold7 offers while staying legible; [SpeedBumpButton] additionally pins `maxLines = 1` +
+ * `softWrap = false` so no future type-scale change can silently re-wrap it — the label may clip
+ * at extreme scales, but it never breaks onto a new line.
+ */
+private val SPEED_BUMP_LABEL_STYLE = UiType.ControlLabel.copy(fontSize = 11.sp)
 
 /**
  * Story 2.20 (AC-3): the jog cluster's concentric-circle dimensions/stroke — DESIGN.md's `jog`
@@ -975,7 +987,13 @@ private fun SpeedBumpButton(label: String, onClick: () -> Unit) {
                 .background(if (pressed) UiColors.AccentBrand else UiColors.SurfaceRaised, UiShapes.Full),
             contentAlignment = Alignment.Center,
         ) {
-            Text(label, color = UiColors.InkPrimary, style = UiType.ControlLabel)
+            Text(
+                text = label,
+                color = UiColors.InkPrimary,
+                style = SPEED_BUMP_LABEL_STYLE,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }

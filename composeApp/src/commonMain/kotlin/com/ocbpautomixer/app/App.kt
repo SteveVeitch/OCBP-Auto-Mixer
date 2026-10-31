@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.Button
 import androidx.compose.material.MaterialTheme
@@ -457,7 +458,14 @@ fun App(
 
 
     UiTheme(preference = themePreference) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        // Owner-reported on the Fold7 (Android 15+/API 36 enforced edge-to-edge): the bottom-most
+        // row of every screen (the mixer's crossfader + transport/fade-length cluster, the library
+        // list's last rows, Settings' last control) rendered UNDER the system navigation/taskbar
+        // icon strip, which both hid it and swallowed its taps. The individual screens already
+        // self-inset the TOP edge (statusBarsPadding in MixerScreen/LibraryScreen) - the matching
+        // bottom inset belongs here, once, so every screen clears the system icon bar by exactly
+        // its own height and nothing has to be nudged by hand. Zero on desktop (no insets).
+        Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
             // Re-grant flag (AC-1, UX-DR24): failure-token border + glyph, no fills — visible above
             // both the browse list and the empty state, never silently dropped. Tapping it re-runs
             // the existing grant flow; a successful grant clears the flag (persistConfig).
