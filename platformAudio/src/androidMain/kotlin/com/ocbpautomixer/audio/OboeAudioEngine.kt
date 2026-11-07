@@ -2,14 +2,35 @@ package com.ocbpautomixer.audio
 
 import android.util.Log
 import com.ocbpautomixer.core.audio.AudioEnginePort
+import com.ocbpautomixer.core.audio.BlendControl
+import com.ocbpautomixer.core.audio.BlendOutcome
+import com.ocbpautomixer.core.audio.BlendProgram
 import com.ocbpautomixer.core.audio.DeckEqCoefficients
+import com.ocbpautomixer.core.audio.DeckProgramFeedback
+import com.ocbpautomixer.core.audio.ProgramActivation
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.audio.SnapshotHolder
 import com.ocbpautomixer.core.core.DeckId
+import com.ocbpautomixer.core.core.EqBand
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "OboeAudioEngine"
 private const val UNDERRUN_WATCH_INTERVAL_MS = 250L
+
+/** Fixed native record widths - must match `OboeEngine.h`'s blend contract exactly. */
+private const val BLEND_MAX_GAIN_KNOTS = 64
+private const val BLEND_MAX_EQ_KNOTS = 512
+private const val BLEND_EQ_BANDS = 3
+private const val BLEND_DECK_META_STRIDE = 16
+private const val BLEND_FEEDBACK_FIELDS = 10
+/** `DeckProgramFeedback`'s "absent" marker for its optional Long fields (never a real position). */
+private const val BLEND_FIELD_ABSENT = -1L
+
+// AD-34 ownership-mask bits - the same order as `OboeEngine.h`'s kBlendOwned* constants.
+private const val OWNED_GAIN = 1
+private const val OWNED_EQ_BASS = 1 shl 1
+private const val OWNED_EQ_MID = 1 shl 2
+private const val OWNED_EQ_TREBLE = 1 shl 3
 
 /**
  * Android real-time output engine (Story 2.1 build spike).
@@ -63,6 +84,9 @@ class OboeAudioEngine : AudioEnginePort {
     override fun stop() {
         if (!running.getAndSet(false)) return
         nativeStop()
+        // Story 7.4 (AD-32): the native record is withdrawn with the stream (OboeEngine::stop), so
+        // this mirror must not keep pointing at a program that no longer exists.
+        activeBlendProgram = null
         underrunWatcherThread?.join(2_000)
         underrunWatcherThread = null
     }
@@ -132,6 +156,179 @@ class OboeAudioEngine : AudioEnginePort {
                 nativeSetDeckJogBend(deckId.deckIndex(), bend.startFrame, bend.durationFrames, bend.netShiftFrames)
             }
         }
+    }
+
+    // --- Story 7.4 (AD-29/AD-30/AD-32/AD-33): one whole-program delivery channel ---
+
+    /** The record most recently accepted by the native engine (control-thread only), so a partial
+     *  cancellation can be republished without re-deriving it. */
+    private var activeBlendProgram: BlendProgram? = null
+
+    /**
+     * Activates one whole blend program in a single JNI call. Every check that control can make is
+     * made HERE, so an unusable program is reported as a result and degrades to the legacy
+     * per-phase publish instead of being silently dropped or thrown into the blend cycle.
+     *
+     * `program.revision` is the fence: the native side only adopts a revision newer than the one it
+     * holds, and feedback is only accepted while it still matches.
+     */
+    override fun activateBlendProgram(program: BlendProgram): ProgramActivation {
+        if (program.decks.isEmpty()) return ProgramActivation.Rejected("blend program carries no deck entries")
+        if (program.decks.size > BlendProgram.MAX_DECKS) {
+            return ProgramActivation.Rejected(
+                "blend program carries ${program.decks.size} decks, max ${BlendProgram.MAX_DECKS}",
+            )
+        }
+        val gate = program.gate
+        if (gate != null && program.decks[gate.deck] == null) {
+            return ProgramActivation.Rejected("release gate owner ${gate.deck} has no program entry")
+        }
+        for ((deckId, deckProgram) in program.decks) {
+            val generation = deckSourceGeneration(deckId)
+            if (deckProgram.sourceGeneration != generation) {
+                return ProgramActivation.Rejected(
+                    "$deckId program generation ${deckProgram.sourceGeneration} is stale (source is at $generation)",
+                )
+            }
+            if (deckProgram.gain.knotCount !in 2..BLEND_MAX_GAIN_KNOTS) {
+                return ProgramActivation.Rejected(
+                    "$deckId gain polyline has ${deckProgram.gain.knotCount} knots, native holds 2..$BLEND_MAX_GAIN_KNOTS",
+                )
+            }
+            for ((band, curve) in deckProgram.eq) {
+                if (curve.knotCount !in 1..BLEND_MAX_EQ_KNOTS) {
+                    return ProgramActivation.Rejected(
+                        "$deckId $band curve has ${curve.knotCount} knots, native holds 1..$BLEND_MAX_EQ_KNOTS",
+                    )
+                }
+            }
+        }
+        if (!publishToNative(program)) {
+            return ProgramActivation.Rejected("native engine refused the program (capacity)")
+        }
+        activeBlendProgram = program
+        return ProgramActivation.Activated(program.revision)
+    }
+
+    override fun readBlendFeedback(deckId: DeckId): DeckProgramFeedback? {
+        val raw = nativeReadBlendFeedback(deckId.deckIndex()) ?: return null
+        if (raw.size < BLEND_FEEDBACK_FIELDS) return null
+        val outcome = BlendOutcome.entries.firstOrNull { it.ordinal == raw[8].toInt() } ?: BlendOutcome.NOT_READY
+        return DeckProgramFeedback(
+            revision = raw[0],
+            sourceGeneration = raw[1],
+            sourceOriginFrames = raw[2],
+            audibleOriginFrames = raw[3],
+            audiblePositionFrames = raw[4],
+            sourcePositionFrames = if (raw[5] == BLEND_FIELD_ABSENT) null else raw[5],
+            rateEpoch = Float.fromBits(raw[6].toInt()),
+            releaseFrame = if (raw[7] == BLEND_FIELD_ABSENT) null else raw[7],
+            outcome = outcome,
+            completedAtFrame = if (raw[9] == BLEND_FIELD_ABSENT) null else raw[9],
+        )
+    }
+
+    override fun deckSourceGeneration(deckId: DeckId): Long = nativeGetDeckSourceGeneration(deckId.deckIndex())
+
+    /**
+     * Withdraws [deckId]'s entry by republishing the program without it - the same whole-record
+     * swap, so the render side never sees a half-cancelled revision. The revision number is
+     * preserved so feedback stays correlatable with what control actually activated; the native
+     * side turns the disappearance into a latched [BlendOutcome.CANCELLED] (AD-32), which is what
+     * keeps a cancelled fade from un-muting the deck.
+     *
+     * Cancelling the **gate owner** leaves a gate pointing at a deck with no entry (invalid by
+     * construction) and cancelling the **last** remaining deck leaves no program at all, so both
+     * shapes drop the whole record.
+     */
+    override fun cancelBlendProgram(deckId: DeckId) {
+        val current = activeBlendProgram ?: return
+        if (!current.decks.containsKey(deckId)) return
+        val remaining = current.decks.filterKeys { it != deckId }
+        if (remaining.isEmpty() || current.gate?.deck == deckId) {
+            activeBlendProgram = null
+            nativeClearBlendProgram()
+            return
+        }
+        val cancelled = BlendProgram(revision = current.revision, gate = current.gate, decks = remaining)
+        activeBlendProgram = cancelled
+        if (!publishToNative(cancelled)) {
+            // The native side cannot refuse a validated subset, but if it ever did, withdraw the
+            // whole record rather than leaving the cancelled deck's curve live.
+            activeBlendProgram = null
+            nativeClearBlendProgram()
+        }
+    }
+
+    /**
+     * Serializes [program] into the native fixed-width record and publishes it in ONE call. Layout
+     * (mirrored exactly by `OboeEngine.h`/`OboeEngineJni.cpp`):
+     *  - `deckMeta` per deck (stride [BLEND_DECK_META_STRIDE]): generation, paired origins,
+     *    owned mask, gain knot count, then per-band knot count / start / interval;
+     *  - `gainFrames`/`gainValues`: [BLEND_MAX_GAIN_KNOTS] slots per deck;
+     *  - `eqCoefficients`: band-major, then knot, then `b0,b1,b2,a1,a2`.
+     */
+    private fun publishToNative(program: BlendProgram): Boolean {
+        val gate = program.gate
+        val decks = program.decks.entries.toList()
+        val deckIndices = IntArray(decks.size) { decks[it].key.deckIndex() }
+        val meta = LongArray(decks.size * BLEND_DECK_META_STRIDE)
+        val gainFrames = LongArray(decks.size * BLEND_MAX_GAIN_KNOTS)
+        val gainValues = FloatArray(decks.size * BLEND_MAX_GAIN_KNOTS)
+        val eqCoefficients = FloatArray(decks.size * BLEND_MAX_EQ_KNOTS * BLEND_EQ_BANDS * 5)
+        decks.forEachIndexed { slot, (_, deckProgram) ->
+            val metaBase = slot * BLEND_DECK_META_STRIDE
+            meta[metaBase + 0] = deckProgram.sourceGeneration
+            meta[metaBase + 1] = deckProgram.sourceOriginFrames
+            meta[metaBase + 2] = deckProgram.audibleOriginFrames
+            var ownedMask = 0
+            for (control in deckProgram.ownedControls) {
+                ownedMask = ownedMask or when (control) {
+                    BlendControl.GAIN -> OWNED_GAIN
+                    BlendControl.EQ_BASS -> OWNED_EQ_BASS
+                    BlendControl.EQ_MID -> OWNED_EQ_MID
+                    BlendControl.EQ_TREBLE -> OWNED_EQ_TREBLE
+                }
+            }
+            meta[metaBase + 4] = ownedMask.toLong()
+            meta[metaBase + 5] = deckProgram.gain.knotCount.toLong()
+            val gainBase = slot * BLEND_MAX_GAIN_KNOTS
+            for (i in 0 until deckProgram.gain.knotCount) {
+                gainFrames[gainBase + i] = deckProgram.gain.frameAt(i)
+                gainValues[gainBase + i] = deckProgram.gain.gainAtKnot(i)
+            }
+            for (band in 0 until BLEND_EQ_BANDS) {
+                val eqBand = when (band) {
+                    0 -> EqBand.BASS
+                    1 -> EqBand.MID
+                    else -> EqBand.TREBLE
+                }
+                val curve = deckProgram.eq[eqBand] ?: continue
+                meta[metaBase + 6 + band] = curve.knotCount.toLong()
+                meta[metaBase + 9 + band] = curve.knotStartFrame
+                meta[metaBase + 12 + band] = curve.knotIntervalFrames
+                val bandBase = slot * BLEND_MAX_EQ_KNOTS * BLEND_EQ_BANDS * 5 + band * BLEND_MAX_EQ_KNOTS * 5
+                for (knot in 0 until curve.knotCount) {
+                    val c = curve.knotAt(knot)
+                    val at = bandBase + knot * 5
+                    eqCoefficients[at] = c.b0
+                    eqCoefficients[at + 1] = c.b1
+                    eqCoefficients[at + 2] = c.b2
+                    eqCoefficients[at + 3] = c.a1
+                    eqCoefficients[at + 4] = c.a2
+                }
+            }
+        }
+        return nativeSetBlendProgram(
+            program.revision,
+            gate?.deck?.deckIndex() ?: -1,
+            gate?.frameInclusive ?: 0L,
+            deckIndices,
+            meta,
+            gainFrames,
+            gainValues,
+            eqCoefficients,
+        )
     }
 
     override fun currentFrame(): Long = nativeGetFrameCount()
@@ -238,6 +435,19 @@ class OboeAudioEngine : AudioEnginePort {
     private external fun nativeClearDecodedTrackSource(deckIndex: Int)
     private external fun nativeSetDecodedSourcePaused(deckIndex: Int, paused: Boolean)
     private external fun nativeSeekResetDeckPosition(deckIndex: Int, audibleTargetFrame: Long)
+    private external fun nativeSetBlendProgram(
+        revision: Long,
+        gateDeckIndex: Int,
+        gateFrameInclusive: Long,
+        deckIndices: IntArray,
+        deckMeta: LongArray,
+        gainFrames: LongArray,
+        gainValues: FloatArray,
+        eqCoefficients: FloatArray,
+    ): Boolean
+    private external fun nativeClearBlendProgram()
+    private external fun nativeReadBlendFeedback(deckIndex: Int): LongArray?
+    private external fun nativeGetDeckSourceGeneration(deckIndex: Int): Long
 
     /** Story 2.10: maps a [DeckId] to the native per-deck index (DECK_1 -> 0, DECK_2 -> 1). */
     private fun DeckId.deckIndex(): Int = when (this) {

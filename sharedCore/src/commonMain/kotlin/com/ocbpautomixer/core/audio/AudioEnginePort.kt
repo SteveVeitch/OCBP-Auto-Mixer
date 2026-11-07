@@ -177,6 +177,80 @@ interface AudioEnginePort {
     fun setDecodedSourcePaused(deckId: DeckId, paused: Boolean)
 
     /**
+     * Story 7.4 (AD-30): [deckId]'s decode-source **continuity generation** — a monotonic counter
+     * bumped by the engine whenever that deck's decoded stream is legitimately repositioned
+     * underneath a committed program (track load, [clearDecodedTrackSource], [seekResetDeckPosition],
+     * a rebind, or an engine stop/start). Pause/resume without data loss, a tempo change, a jog bend
+     * and a new program revision are **not** generation events: the ring and the audible position
+     * survive them, so a program compiled against them is still describing the same audio.
+     *
+     * Control reads this once, immediately before compiling a blend, and carries it into
+     * [DeckBlendProgram.sourceGeneration]. The engine's activation then rejects a program whose
+     * generation no longer matches, which is what makes AD-30's "genuine paired origins" honest: an
+     * origin cannot silently describe a stream that was replaced between planning and activation.
+     *
+     * Read-only and allocation-free; safe from the control thread at any time. The default `0`
+     * matches an engine that never repositions a decoded source (every test double), so no existing
+     * implementer has to change to keep behaving identically.
+     */
+    fun deckSourceGeneration(deckId: DeckId): Long = 0L
+
+    /**
+     * Story 7.4 (AD-29/AD-32): activates **one whole blend program** — the complete, bounded,
+     * already-validated release/gain/EQ movement for a live blend — in a single revision-fenced
+     * operation. This is the *only* way a blend's musical targets reach the render side; the
+     * per-field [publish]/[pushDecodedFrames] paths stay for non-blend state (master volume,
+     * crossfader, tempos, jog bends, schedules, manual EQ) and are never used to deliver a blend.
+     *
+     * **Precedence (do not multiply two owners).** While a deck has an entry in the activated
+     * [BlendProgram], that deck's gain comes from
+     * [DeckBlendProgram.gain] and its EQ from [DeckBlendProgram.eq] — `RenderSnapshot.envelopes` /
+     * `RenderSnapshot.eqCoefficients` are **inert for that deck** except where
+     * [DeckBlendProgram.ownedControls] masks a control, in which case the snapshot's authoritative
+     * user value is used *instead of* (never multiplied by) the program's curve. A deck absent from
+     * the program keeps the pre-7.4 behaviour exactly.
+     *
+     * Must be safe to call from the control thread while the render callback runs (AD-14): the
+     * implementation publishes the whole record atomically (the existing seqlock / whole-object
+     * swap discipline), so the render side never observes a partially applied revision. Never
+     * blocks on the callback, never allocates on the render side.
+     *
+     * **Rejection is a result, not a fault.** An engine that cannot accept the program — unsupported
+     * (this default), over capacity, stale source generation, invalid content — returns
+     * [ProgramActivation.Rejected] with a short reason. The control side surfaces that as a message
+     * and degrades to the legacy single-window publish; nothing is thrown onto the audio path and
+     * nothing is silently dropped (AD-32).
+     */
+    fun activateBlendProgram(program: BlendProgram): ProgramActivation =
+        ProgramActivation.Rejected("this engine does not support blend programs")
+
+    /**
+     * Story 7.4 (AD-30/AD-33): reads [deckId]'s whole render feedback record for the active program
+     * revision, or `null` when that deck has no program/feedback.
+     *
+     * This is one call returning one snapshot of facts captured **in the same render callback** —
+     * paired source and audible coordinates, the rate epoch in force, the actual release frame,
+     * and the latched [BlendOutcome]. Per-field getters ([audiblePositionFrames],
+     * [completedScheduleTargets]) are not evidence about a blend and must never be stitched
+     * together into one. Reading never disturbs the render side.
+     *
+     * The default returns `null`, which is exactly the pre-7.4 situation (no program ever
+     * activated) and keeps every existing test double/diagnostic harness behaving unchanged.
+     */
+    fun readBlendFeedback(deckId: DeckId): DeckProgramFeedback? = null
+
+    /**
+     * Story 7.4 (AD-32/AD-33): cancels [deckId]'s active program entry. The engine **latches** the
+     * last evaluated gain and EQ for that deck — a cancelled fade never snaps a deck back to unity
+     * — until a newer revision supersedes it or the deck's source generation changes (a new load,
+     * seek, clear or rebind), at which point the latch is dropped. The other deck's program entry is
+     * untouched.
+     *
+     * Safe to call from the control thread at any time, including when no program is active.
+     */
+    fun cancelBlendProgram(deckId: DeckId) = Unit
+
+    /**
      * Story 5.1: lightweight position reset for seek — flushes the decode ring, resets the
      * render-side audible position counter to [audibleTargetFrame], and retires any active
      * stretcher, but does NOT disengage the decoded source ([useDecodedTrackSource] is not

@@ -115,4 +115,38 @@ data class StructureScheduleDecision(
     val patternId: String = "classic-crossfade",
     val requestedPatternId: String = patternId,
     val incomingPreRollFrames: Long = 0L,
+    /**
+     * Story 7.5 (AD-28 as amended / AD-35): the Alignment Point A — the incoming track's first
+     * steady downbeat, aligned to an outgoing Phrase Boundary or the bar fallback — in the PLAN
+     * (playing-deck audible) space. Also the policy marker: null = a LEGACY row whose
+     * [startAudibleFrame] is the transition start (= the old alignment point) and the incoming
+     * deck was held SILENT through its pre-roll; non-null = the post-7.5 policy where
+     * [startAudibleFrame] is the Audible Blend Start S = A − run-up, the incoming curve is
+     * audibly active from S, and the total envelope covers D = max(selected window, run-up).
+     * Any reader must branch on this field, never on epoch guessing.
+     */
+    val alignmentAudibleFrame: Long? = null,
+    /**
+     * Story 7.5: the REQUESTED total audible duration at scheduling time — max(selected window,
+     * incoming run-up) per the approved rule — before any compression. Every row the 7.5+
+     * engine persists carries it (`null` only on rows the pre-7.5 engine wrote, including rows
+     * whose serialization predates this field); the actually executed duration remains
+     * `endAudibleFrame − startAudibleFrame`.
+     */
+    val requestedDurationAudibleFrames: Long? = null,
+    /**
+     * Story 7.5: which precedence class the 2026-10-31 rule selected — `full-phrase`,
+     * `extended-phrase`, `full-bar`, `extended-bar`, `compressed-bar`, `compressed-phrase`,
+     * `missed-alignment` (a compressed handoff that lands before A), or `prompt` (the
+     * emergency survival floor). `null` on legacy rows. Vocabulary is additive; readers treat
+     * unknown strings honestly ("other recorded outcome") rather than guessing.
+     */
+    val selectionOutcome: String? = null,
+    /**
+     * Story 7.5: the honest degradation reason when the requested full/extended window could
+     * not be honored (ceiling unreachable, alignment unanchored, runway exhausted at the
+     * minimum-envelope floor, ...). Short, log-safe; `null` when the full fit succeeded or on
+     * legacy rows.
+     */
+    val degradeReason: String? = null,
 )

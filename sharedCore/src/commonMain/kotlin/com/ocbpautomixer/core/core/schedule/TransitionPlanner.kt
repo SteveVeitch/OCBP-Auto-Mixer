@@ -7,22 +7,24 @@ import com.ocbpautomixer.core.audio.GainRamp
  * One phase of a [TransitionPlan]: the gain movements for BOTH decks over this portion of the
  * mix window, plus each deck's optional EQ-automation overlay (mix-patterns).
  *
- * @param startFrame bar boundary (playing deck's audible space) at which this phase begins —
- *   always exactly the outgoing ramp's own start.
+ * @param startFrame audible-space frame (playing deck) at which this phase begins —
+ *   always exactly the outgoing ramp's own start. Story 7.5: with run-up-aware plans this is a
+ *   window-interior boundary between phases, not necessarily a bar or phrase line.
  * @param outgoing ramp in the PLAYING deck's audible-position space: identity at [startFrame] ->
  *   its own end value at its [GainRamp.endFrame]. Holds [GainRamp.startGain] below [startFrame]
  *   (a "hold" phase starting the window relies on exactly that, e.g. pattern 1's flat first half),
  *   so publishing the next phase's ramps early is always safe.
- * @param incoming ramp in the INCOMING deck's OWN audible-position space, counted from frame 0
- *   (the same space discipline as the pre-phase-roll plan — the controller shifts it by the pre-roll
- *   before publishing). Holds [GainRamp.startGain] below its own start, so consecutive phases are
- *   value-continuous at the boundary by construction (phase N's end value == phase N+1's start
- *   value).
+ * @param incoming ramp in the INCOMING deck's OWN audible-position space, counted from frame 0.
+ *   Story 7.5: published (and program-compiled) UNSHIFTED — Story 3.10's pre-roll shift is gone;
+ *   the plan's start boundary IS the deck-start frame, so the incoming ramp's deck-local frames
+ *   map 1:1 onto what the engine evaluates. Holds [GainRamp.startGain] below its own start, so
+ *   consecutive phases are value-continuous at the boundary by construction (phase N's end value
+ *   == phase N+1's start value).
  * @param outgoingEq optional EQ-automation curve for the playing deck over this phase (playing
  *   deck's audible space); null = leave the deck's EQ alone.
  * @param incomingEq optional EQ-automation curve for the incoming deck over this phase (INCOMING
- *   deck's unshifted frame space, frame 0 == the moment it starts sounding — the controller shifts
- *   it by the pre-roll exactly like the gain ramps); null = leave the deck's EQ alone.
+ *   deck's frame space, frame 0 == the moment it starts sounding — published unshifted, like the
+ *   gain ramps, since Story 7.5); null = leave the deck's EQ alone.
  */
 data class TransitionPhase(
     val startFrame: Long,
@@ -50,8 +52,10 @@ data class TransitionPhase(
  * [incoming] properties — the classic single-phase plan and every pre-mix-patterns caller see
  * exactly the shapes they always did.
  *
- * @param startBoundaryFrame bar boundary (playing deck's audible space) at which the transition
- *   begins — also the frame the incoming deck is started.
+ * @param startBoundaryFrame the playing-deck audible frame at which the transition begins — the
+ *   frame the incoming deck is started. Story 7.5: for run-up-aware plans this is the Audible
+ *   Blend Start S = A − R, generally NOT a bar/phrase boundary; the-bar-alignment now measures the
+ *   window-interior Alignment Point A at `startBoundaryFrame + run-up`.
  * @param phases the ordered phases covering the whole window back-to-back. Phase N's end frame
  *   (its outgoing ramp's [GainRamp.endFrame]) is phase N+1's [TransitionPhase.startFrame], so the
  *   controller can step through them with no gaps or overlaps.

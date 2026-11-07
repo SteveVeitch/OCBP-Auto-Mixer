@@ -246,6 +246,96 @@ public:
     // accepted cost of the single-header copy below.
     void setDeckEqCoefficients(int32_t deckIndex, const float *coefficients15);
 
+    // --- Story 7.4 (AD-29/AD-30/AD-31/AD-32/AD-33/AD-34): one whole committed blend program ---
+    //
+    // The platformAudio desktop twin of everything below is DesktopAudioEngine's
+    // activateBlendProgram/resolveDeckProgram/mixDeckChunk blend path. This header stores the SAME
+    // bounded record with fixed-capacity arrays (no allocation after construction, AD-14) and the
+    // render callback evaluates it with the SAME hold/interpolate/hold gain semantics and the SAME
+    // piecewise-constant EQ knot indexing, so the two targets cannot drift (AD-31 "sinks add no
+    // normalisation"). Neither target normalises, validates or rescales: core already did.
+    //
+    // Precedence (AD-29/AD-34) is identical to desktop: while a deck has an entry in the activated
+    // program, its render-side gain/EQ come from the program unless the matching ownership-mask bit
+    // is set, in which case the deck's ordinary per-field channels (the envelope setter above and
+    // the EQ coefficients above) are used INSTEAD of (never multiplied by) the program's curve.
+    // A deck absent from the program keeps the pre-7.4 behaviour byte-for-byte (AC-5), which is why
+    // every existing per-field setter above is deliberately untouched.
+
+    /** AD-29 bound: a blend's gain polyline can never exceed this many knots (GainPolyline parity). */
+    static constexpr int32_t kMaxGainKnots = 64;
+    /** AD-31 bound: one EQ band's knot table can never exceed this many knots (EqBandCurve parity). */
+    static constexpr int32_t kMaxEqKnots = 512;
+    /** Bass, mid, treble - the same order as the deck EQ chain and the 15-float setter above. */
+    static constexpr int32_t kBlendEqBands = 3;
+    /** Per-deck metadata stride handed to setBlendProgram (see the layout in OboeEngineJni.cpp). */
+    static constexpr int32_t kBlendDeckMetaStride = 16;
+    /** Width of the one-call feedback record returned by readBlendFeedback (indices 0..9). */
+    static constexpr int32_t kBlendFeedbackFields = 10;
+
+    // AD-34 ownership-mask bits (BlendControl order: GAIN, EQ_BASS, EQ_MID, EQ_TREBLE).
+    static constexpr int32_t kBlendOwnedGain = 1 << 0;
+    static constexpr int32_t kBlendOwnedEqBass = 1 << 1;
+    static constexpr int32_t kBlendOwnedEqMid = 1 << 2;
+    static constexpr int32_t kBlendOwnedEqTreble = 1 << 3;
+
+    /**
+     * AD-29/AD-32: activates ONE whole program in a single control-thread call. The record is
+     * published by whole-record double buffering: the control thread always fills the buffer the
+     * render side is NOT reading and then flips one atomic index, so a render callback either sees
+     * the previous revision or the new one - never a mixture, never a partially written record, and
+     * with no retry loop or consistency bookkeeping on the audio thread (AD-14). Both buffers are
+     * allocated once at construction and never freed, so a callback that captured the previous
+     * index keeps a valid record for its whole duration. Nothing here validates musical content -
+     * core already did - only the structural capacity this fixed storage can hold; a structural
+     * problem is refused (returns false) rather than silently truncated.
+     *
+     * Review decision D1 (2026-11-07, owner-confirmed): the 2-knot gain minimum is INTENTIONAL -
+     * a constant gain is expressed as two identical knots, and the compiled programs always
+     * carry start + end, so the minimum matches the contract rather than supporting a
+     * single-knot encoding.
+     *
+     * @param deckMeta per deck (stride kBlendDeckMetaStride):
+     *   [0] sourceGeneration, [1] sourceOriginFrames, [2] audibleOriginFrames, [3] reserved,
+     *   [4] ownedMask, [5] gainKnotCount, [6..8] eqKnotCount[bass,mid,treble],
+     *   [9..11] eqStartFrame[bass,mid,treble], [12..14] eqIntervalFrames[bass,mid,treble],
+     *   [15] reserved.
+     * @param gainFrames per deck: kMaxGainKnots slots (the first gainKnotCount are meaningful).
+     * @param gainValues per deck: kMaxGainKnots slots, the same knot order.
+     * @param eqCoefficients per deck: kBlendEqBands * kMaxEqKnots * 5 floats
+     *   (band-major, then knot, then b0,b1,b2,a1,a2 - the same 5-float order as the existing setter).
+     */
+    bool setBlendProgram(
+            int64_t revision,
+            int32_t gateDeckIndex,
+            int64_t gateFrameInclusive,
+            int32_t deckCount,
+            const int32_t *deckIndices,
+            const int64_t *deckMeta,
+            const int64_t *gainFrames,
+            const float *gainValues,
+            const float *eqCoefficients);
+
+    /** Withdraws the whole record (revision 0 = none). Every deck then latches its last evaluated
+     *  gain/EQ once (AD-32), exactly like DesktopAudioEngine's whole-record withdrawal. */
+    void clearBlendProgram();
+
+    /**
+     * AD-33: one call returning this deck's WHOLE feedback record - values captured in the SAME
+     * render callback, never stitched together from per-field getters. Returns false when the deck
+     * has no evidence (no program ever adopted for it).
+     *
+     * out[0] revision, [1] sourceGeneration, [2] sourceOriginFrames, [3] audibleOriginFrames,
+     * [4] audiblePositionFrames, [5] sourcePositionFrames (-1 = absent), [6] rateEpoch raw float
+     * bits, [7] releaseFrame (-1 = still held / no gate), [8] BlendOutcome ordinal,
+     * [9] completedAtFrame (-1 = not completed).
+     */
+    bool readBlendFeedback(int32_t deckIndex, int64_t out[kBlendFeedbackFields]) const;
+
+    /** AD-30: this deck's decode-source continuity generation (bumped on load/seek/clear/rebind/
+     *  restart, never on pause/resume). Control reads it once before compiling a blend. */
+    int64_t deckSourceGeneration(int32_t deckIndex) const;
+
     int32_t sampleRate() const;
     int32_t framesPerBurst() const;
     bool isUsingLowLatencyPath() const;
@@ -499,6 +589,98 @@ private:
     std::array<int64_t, kMaxDecks> mJogAppliedStart{};
     std::array<int64_t, kMaxDecks> mJogAppliedDuration{};
     std::array<int64_t, kMaxDecks> mJogAppliedNetShift{};
+
+    // --- Story 7.4 (AD-29/AD-30/AD-31/AD-32/AD-33/AD-34): whole committed blend program ---
+    //
+    // PUBLISHED RECORD (control-thread writer, render-thread reader, whole-record double buffered).
+    // Two complete copies live here; setBlendProgram() fills the one the render side is NOT reading
+    // and then flips mBlendPublished with a release store. The render callback reads that index once
+    // per callback and uses the resulting buffer for its whole duration, so it never observes a
+    // half-written revision and never needs a retry loop (AD-14). Capacity is fixed and validated at
+    // the crossing: over-capacity input is refused, never truncated (AD-29).
+    struct BlendProgramRecord {
+        int64_t revision = 0;                 // 0 = no program
+        int32_t gateDeck = -1;                // -1 = no release gate
+        int64_t gateFrameInclusive = 0;
+        int32_t deckCount = 0;
+        std::array<int32_t, kMaxDecks> deckIndices{{-1, -1}};
+        std::array<std::array<int64_t, kBlendDeckMetaStride>, kMaxDecks> meta{};
+        std::array<std::array<int64_t, kMaxGainKnots>, kMaxDecks> gainFrames{};
+        std::array<std::array<float, kMaxGainKnots>, kMaxDecks> gainValues{};
+        // band-major, then knot, then the fixed 5-float b0,b1,b2,a1,a2 order.
+        std::array<std::array<std::array<float, 5>, kMaxEqKnots * kBlendEqBands>, kMaxDecks> eqCoefficients{};
+    };
+    std::array<BlendProgramRecord, 2> mBlendPrograms{};
+    std::atomic<int32_t> mBlendPublished{0};
+    /** Control-thread-only mirror of what it last published (revisions match mBlendPrograms' active). */
+    BlendProgramRecord &blendWriteBuffer() {
+        return mBlendPrograms[static_cast<size_t>(mBlendPublished.load(std::memory_order_relaxed) ^ 1)];
+    }
+
+    /**
+     * AD-30/AD-32: per-deck render-side adoption state. Written ONLY by the render thread
+     * (resolveDeckProgram / the chunk body), plus the control-side rese||t on a genuine source
+     * discontinuity (resetBlendStateForSourceChange, called after the deck's using-flag is cleared -
+     * the same accepted one-callback TOCTOU this class documents for the stretcher/EQ resets).
+     */
+    struct DeckBlendState {
+        int64_t revision = 0;             // adopted program revision (0 = none)
+        int64_t programGeneration = 0;
+        int64_t sourceOrigin = 0;
+        int64_t audibleOrigin = 0;
+        float rateEpoch = 1.0f;
+        int64_t releasedFrame = -1;       // -1 = still held (or never gated)
+        int64_t completedFrame = -1;
+        int32_t lastOutcome = 0;          // BlendOutcome.NOT_READY ordinal
+        bool latchActive = false;
+        float latchGain = 1.0f;
+        // Latched per-band coefficients (identity = 1,0,0,0,0) so a cancelled blend never reverts a
+        // faded deck to the user's value mid-fade (AD-32).
+        std::array<std::array<float, 5>, kBlendEqBands> latchEq{{
+            {{1.0f, 0.0f, 0.0f, 0.0f, 0.0f}},
+            {{1.0f, 0.0f, 0.0f, 0.0f, 0.0f}},
+            {{1.0f, 0.0f, 0.0f, 0.0f, 0.0f}},
+        }};
+    };
+    std::array<DeckBlendState, kMaxDecks> mDeckBlend{};
+
+    // AD-30: decode-source continuity generation per deck. Control reads it before compiling; a
+    // mismatch at activation (or at adoption time) invalidates the program. Bumped on load, clear,
+    // seek and engine stop - never on pause/resume, tempo change, jog or a new revision.
+    std::array<std::atomic<int64_t>, kMaxDecks> mDeckSourceGeneration{};
+
+    /** AD-33: published feedback records, one seqlock per deck (fixed-width primitive writes only).
+     *  Wrapped in a struct so the fields can be plain (the seqlock orders them) while the version
+     *  stays atomic. */
+    struct BlendFeedbackSlot {
+        std::atomic<uint32_t> seq{0};
+        std::array<int64_t, kBlendFeedbackFields> fields{};
+        std::atomic<bool> valid{false};
+    };
+    std::array<BlendFeedbackSlot, kMaxDecks> mBlendFeedback{};
+
+    static bool blendOutcomeIsTerminal(int32_t outcome);
+    /** AD-33: fixed-precedence outcome latch - a terminal outcome is never overwritten. */
+    void recordBlendOutcome(int32_t deck, int32_t outcome);
+    /** AD-33: writes this deck's whole evidence record (one seqlock write, no allocation). */
+    void publishBlendFeedback(int32_t deck);
+    /** AD-32: latch the last evaluated gain/EQ and report CANCELLED once. Render-thread only. */
+    void latchCancelledBlend(int32_t deck, int64_t revision);
+    /** AD-29/AD-30/AD-32: adoption / staleness / cancellation for one deck. Render-thread only. */
+    const BlendProgramRecord *resolveDeckProgram(int32_t deck, const BlendProgramRecord *program);
+    /** AD-30: forget every blend fact that described this deck's previous stream. */
+    void resetBlendStateForSourceChange(int32_t deck);
+    /** AD-29 parity with sharedCore's GainPolyline.gainAt (hold/interpolate/hold). [cursor] is
+     *  advanced monotonically so a whole chunk costs O(frames + knots), not O(frames * knots). */
+    static float gainPolylineAt(const int64_t *frames, const float *gains, int32_t count, int64_t frame, int32_t &cursor);
+    /** AD-31: one band's precomputed curve applied over the chunk, in knot-sized segments. */
+    void applyEqBandCurve(int32_t deck, int32_t band, const BlendProgramRecord &record, int32_t recordIndex,
+                          int64_t startPosition, float *target, int32_t outFrames);
+    /** AD-31: one band of fixed 5-float coefficients applied over [fromFrame, outFrames). */
+    void applyEqBandFixed(int32_t deck, int32_t band, const float *coefficients5, float *target,
+                          int32_t outFrames, int32_t fromFrame);
+    /** The render-side per-channel biquad state for one band of one deck. */
+    std::array<BiquadState, 2> &eqStateFor(int32_t deck, int32_t band);
 
     /** Story 2.19: evaluates the Direct-Form-I difference equation for one sample through one
      *  band's filter, mirroring `BiquadState.process()` in sharedCore's `Biquad.kt` EXACTLY -

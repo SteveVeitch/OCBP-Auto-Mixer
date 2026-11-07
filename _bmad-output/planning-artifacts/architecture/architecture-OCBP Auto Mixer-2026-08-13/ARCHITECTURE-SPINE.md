@@ -4,16 +4,17 @@ type: architecture-spine
 purpose: build-substrate
 altitude: initiative
 paradigm: 'layered with a pure decision core (control thread) + lock-free real-time render layer (pull-based DSP graph)'
-scope: Android Fold7 + Windows 11 auto-DJ mixer — local-file auto-mix engine, decks & control surface, sessions & persistence, Android Auto projection, functional parity across targets; analysis-lane structure awareness (beat-grid + phrase + outro) feeding phrase-aligned auto-mix
+scope: Android Fold7 + Windows 11 auto-DJ mixer — local-file auto-mix engine, decks & control surface, sessions & persistence, Android Auto projection, functional parity across targets; structure-aware audible run-up blends with phrase-aligned steady-beat points and safe exits
 status: final
 created: 2026-08-13
-updated: 2026-10-18
+updated: 2026-10-31
 binds: [product-wide]
 sources:
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-08-13/prd.md
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-08-13/addendum.md
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-10-18/prd.md
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-10-18/addendum.md
+  - planning-artifacts/sprint-change-proposal-2026-10-31.md
 companions: []
 ---
 
@@ -54,7 +55,7 @@ flowchart TD
     sharedCore[sharedCore — pure decision core]
     platformAudio[platformAudio — real-time render sinks]
     composeApp -->|reads MixerState, emits commands| sharedCore
-    sharedCore -->|audio port: graph + MixerState snapshots + frame targets| platformAudio
+    sharedCore -->|audio port: snapshots + bounded release/gain/EQ frame targets| platformAudio
     platformAudio -->|master frame clock + render callback reads latest snapshot| sharedCore
     composeApp -.->|no direct dependency - only via sharedCore audio port| platformAudio
 ```
@@ -307,6 +308,11 @@ flowchart TD
   thread publishes new targets **event-driven** (on state change / schedule slot close), never
   on a fixed polling cadence — so transitions start at their committed frame, not one control
   tick late. Audio/tests drive the clock; nothing else does.
+  **Live-blend delivery clarification (2026-10-31):** release and complete gain/EQ phase programs
+  are bounded precommitted targets, evaluated with fixed render storage. Controller observation,
+  completion cleanup and display updates do not execute musical deadlines on a polling cadence.
+  The existing stretch-priming allowance is included in release validation; no callback allocation,
+  blocking, platform/store call or target origination is introduced.
 
 ### AD-21 — Per-deck gain node owns the transition envelope
 
@@ -467,7 +473,7 @@ flowchart TD
   algorithm — and the spike gains a **license axis** (the project already ships LGPL SoundTouch;
   avoid a detector licence incompatible with distribution).
 
-### AD-28 — Scheduler consumes phrase start + Mix-Out Point; picker unchanged; control-thread-only
+### AD-28 — Audible run-up blend + aligned steady beat + safe exit; picker unchanged
 
 - **Binds:** transition scheduler (AD-20, AD-21), picker (AD-6, AD-7), MixPlan (AD-6), the
   render-snapshot boundary (AD-14), sidecar position space (AD-25, AD-26)
@@ -476,38 +482,54 @@ flowchart TD
   as if measured; a dead-air exit when phrase-start × window × Mix-Out cannot be jointly
   satisfied; a sidecar-position coordinate fracture; the new signals creeping into the audio
   thread
-- **Rule:** the enhancement signals change **transition timing and exit only**. The scheduler
-  starts a transition on a **Phrase Boundary** of the playing pattern (FR-5) and completes the
-  outgoing deck's envelope at/before its **Mix-Out Point** (FR-6). Picker scoring is
-  **untouched** — still harmonic-key + BPM (MVP FR-3.3, AD-6/AD-7) — and the no-repeat pool
-  behaviour is unchanged; a track is never excluded from the pool merely because its new analysis
-  is absent (a stated counter-metric SM-C2, not an optimization). Four further clauses make this
-  one owned function:
+- **Rule (owner-approved live amendment, 2026-10-31):** enhancement signals change **timing and
+  exit only**. One scheduler distinguishes **Audible Blend Start S**, **Alignment Point A** and
+  **Blend End E**. Available incoming intro content becomes audible gradually from S; its first
+  steady downbeat aligns at A on an outgoing **Phrase Boundary**, or the bar-phase fallback.
+  S may precede A. Gain and pattern-dependent EQ span the total audible blend; the whole intro
+  is not held at zero gain. Outgoing E is at/before the trusted **Mix-Out Point/decoded end C**
+  and no earlier than A whenever those constraints are jointly feasible. Picker scoring remains
+  **untouched**, harmonic-key + BPM (AD-6/7), and no-repeat/pool/analysis gating is unchanged.
+  No track is excluded merely for missing optional structure. The following clauses keep one owner:
   - **Coordinate space:** every sidecar position (grid anchor, Phrase Boundary, Mix-Out Point) is
     stored in **source-file frames at the 48 kHz decode anchor**. Conversion into the audible
     space — including the committed tempo and the AD-25 bend term — happens **exactly once, at
     schedule time**, in sharedCore's existing grid math. No derivation-time conversion; no second
     deck-position convention (AD-25).
-  - **Precedence when the constraints collide** (a total order, so both units build the same
-    scheduler): the **Mix-Out Point is a hard ceiling** — the envelope is never allowed to run
-    into a beatless/broken ending (UJ-2); the Mix Window is the **default envelope duration, not a
-    floor**, so it may compress to honour the ceiling; the start snaps to the **latest Phrase
-    Boundary that still allows a viable envelope**; when no phrase boundary qualifies, the
-    scheduler degrades to a **bar-phase start** (AD-10 behaviour); failing that, it exits at the
-    Mix-Out Point with a shortened envelope rather than dead-airing. A Mix-Out Point already
-    passed, or too near to fit the minimum envelope, triggers that prompt shortened exit (a defined
-    minimum-envelope floor) — never a dead-air tail. The current track is never
-    the fallback (AD-7).
-  - **Recorded:** the chosen start boundary, the Mix-Out Point, and which signals fed the decision
-    are written into the **MixPlan** (AD-6) — this is what SM-2 measures and what makes a cycle
-    replayable.
+  - **Duration and precedence:** W is the selected 16/32/64-bar intended **total audible duration**
+    (default 16), including run-up R. At a fresh file-head origin, S=A−R, D=max(W,R), E=S+D;
+    require reachable S and E≤C/E≥A for a complete feasible intro handoff. Search all full/extended
+    phrase fits latest-first within that class, then full/extended bar fits. Only afterward choose
+    genuinely necessary compression, preferring usable duration before later alignment tie-breaks.
+    Do not add another selected window after R or an unrequested post-beat minimum. The control
+    range stays capped at 64; actual duration extends only for longer run-up when safe.
+  - **Impossible constraints:** C remains the feasible hard ceiling. A passed/too-near ceiling
+    cannot be satisfied retroactively, and a click-limiting minimum must not manufacture future
+    runway past it. Record shortened/missed-alignment/late-ceiling survival explicitly rather than
+    claim all guarantees were met. No outro looping, intro trimming, pool shrinkage or dead-air
+    stall is introduced; the current track is never the fallback (AD-7).
+  - **Origins/delivery/ownership:** use genuine paired per-deck audible origins and elapsed blend
+    progress, not frame0 for an advanced/late/re-armed deck or the decode-ahead UI proxy. Convert
+    remaining distances only; never reprice consumed tempo history or double-apply jog shift.
+    Release and complete bounded gain/EQ programs are precommitted per AD-20. Reached/late/stalled/EOS
+    observations are distinct. AD-4 preserves held values and per-control hand-back onto original
+    endpoints, without phase snaps or a premature automatic handoff.
+  - **Recorded:** separately named nullable timing/provenance records carry S/A/E, requested/actual
+    duration, run-up, chosen phrase/bar, safe ceiling and fallback reason in **MixPlan**. Existing
+    serialized field meanings and legacy defaults are retained, not silently repurposed. SM-2
+    measures A's phrase alignment, not earlier S. Full production restart-restoration repair is
+    outside this live amendment; no new claim of that independently incomplete behavior is made.
   - **Boundary:** the signals are **control-thread reads only** (the `musicalKey` precedent) for
     scheduling; they are **not** mixed into the audio-thread snapshot (`DeckState`/`MixerState`
     audio-facing fields) and never a live mutation crossing the lock-free boundary (AD-14). A
-    future UI story that renders phrase markers reads them over the existing display-data path
-    (an AD-3 read projection), never by promoting them into the audio-facing state.
-  An absent or low-confidence signal degrades to current behaviour (bar-phase + time-in-track,
-  AD-10) — never dead air.
+    UI reads a controller-owned transient **source-frame S/A/E display projection**, keyed by
+    deck/track/generation, through the existing display-data path (AD-3), not raw sidecar docs.
+    Committed markers reflect the actual audible window; estimates are distinguished and stale
+    projections clear. No new control/layout or Android Auto clutter is introduced. Derived frame
+    targets may cross the render boundary; raw analysis signals/documents may not.
+  Absent/low-confidence optional signals preserve the existing eligible pool and bounded commit
+  behavior (AD-10/27), using explicit bar/time fallback without inventing a measured anchor.
+  Stories 7.4–7.5 implement this approved contract; this planning amendment is not runtime evidence.
 
 ## Consistency Conventions
 
@@ -621,8 +643,8 @@ signing, and crash reporting are deferred (see Deferred).
 | FR-3.1 Detect BPM + establish beat grid | sharedCore (analysis orchestration) + platformAudio (detect) | AD-10, AD-16 |
 | FR-3.2 Bars and phrases (structure awareness) | sharedCore (analysis) + platformAudio (detect port) | AD-10, AD-26, AD-27 — structure lane now shipping (2026-10-18 increment); detector algorithm pinned at the analysis story |
 | FR-3.3 Next-track pick: BPM ±8–10% + Camelot, fallback BPM+no-repeat | sharedCore (picker) | AD-6, AD-7, AD-8 (commit requires analysis) |
-| FR-3.4 Bar/phrase-aligned transitions + volume envelope | sharedCore (core) + platformAudio (render) | AD-2, AD-10, AD-20, AD-21, AD-28 |
-| FR-3.5 Mix window live-adjustable (16/32/64 bars, default 16) | sharedCore (core) | AD-10, AD-21 |
+| FR-3.4 Audible blend + phrase/bar-aligned steady beat + envelope | sharedCore (core) + platformAudio (render) | AD-2, AD-10, AD-20, AD-21, AD-28 |
+| FR-3.5 Total audible window (16/32/64 controls, default 16; safe long-run-up extension) | sharedCore (core) | AD-10, AD-21, AD-28 |
 | FR-3.6 Override: skip the pick / force a track | sharedCore (picker + reducer) + composeApp | AD-4, AD-6 |
 | FR-4.1 Continuous auto-DJ, no dead air | sharedCore (core) | AD-2, AD-7 |
 | FR-4.2 Session survives kill/restart | sharedCore (persist) | AD-5, AD-12 |
@@ -642,7 +664,7 @@ Rows below are the **Analysis Enhancements increment** (`prd-OCBP Auto Mixer-202
 | ENH FR-1 / FR-2 Beatgridding — true Beat Grid + Downbeat anchor + Off-Grid Intro handling | sharedCore (analysis: derivation) + platformAudio (detect port: raw signals) | AD-26, AD-27, AD-10 |
 | ENH FR-3 Outro Anatomy — ending classification + Mix-Out Point | sharedCore (analysis: derivation) + platformAudio (detect port: raw signals) | AD-26, AD-27 |
 | ENH FR-4 Phrase Analysis — labelled arrangement map (Intro/Up/Down/Drop/Outro) | sharedCore (analysis: derivation) + platformAudio (detect port: raw signals) | AD-26, AD-27 |
-| ENH FR-5 / FR-6 Phrase-aligned transition start + Mix-Out-Point exit | sharedCore (core: transition scheduler) + platformAudio (render envelope) | AD-28, AD-21, AD-20, AD-2 |
+| ENH FR-5 / FR-6 Audible run-up + phrase-aligned steady beat + safe Blend End | sharedCore (core: transition scheduler) + platformAudio (render envelope) | AD-28, AD-21, AD-20, AD-2 |
 | ENH FR-7 / FR-8 Graceful degradation + picker unchanged | sharedCore (core: scheduler + picker) | AD-28, AD-7, AD-8, AD-10 |
 | ENH NFR-A–E Lazy + bounded analysis, sidecar-versioned, tag behaviour unchanged, parity | all modules | AD-8, AD-9, AD-11, AD-14, AD-26 |
 

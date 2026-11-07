@@ -39,7 +39,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -64,6 +66,7 @@ import com.ocbpautomixer.app.ui.UiSpacing
 import com.ocbpautomixer.app.ui.UiType
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.core.Command
+import com.ocbpautomixer.core.core.BlendTimingMarkers
 import com.ocbpautomixer.core.core.ControlId
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.DeckState
@@ -299,6 +302,12 @@ fun DeckColumn(
     // (FaderTapToSetTest.kt) compile unchanged — a null value renders no strip (Story 5-1's
     // parameter-threading precedent). Deliberately NOT MixerState (Dev Notes contract boundary).
     waveform: List<Float>? = null,
+    // Story 7.5 (AD-35): the controller's committed blend-timing projection for THIS deck
+    // (source-frame S/A/E from the active blend decision). Side-band display data - deliberately
+    // NOT MixerState (same contract boundary as [waveform]). `null` = no valid committed
+    // projection: the strip falls back to the Story 5-4 preview markers, visibly labeled as an
+    // estimate. Defaulted so pre-existing test call sites compile unchanged.
+    blendMarkers: BlendTimingMarkers? = null,
     // Story 5.11 (FR-2.6 AC-1/AC-6): per-deck START/STOP + CUE transport group. `autoDjEngaged`
     // is the control-mode gate (D3/D4): engaged → THIS group hidden (the shared transport row +
     // fade-length chips own the bar), disengaged → group shown. `onStartStop` routes to
@@ -381,6 +390,7 @@ fun DeckColumn(
                 onSeekRequested = onSeekRequested,
                 mixWindowBars = mixWindowBars,
                 waveform = waveform,
+                blendMarkers = blendMarkers,
             )
         }
         val jogTransport: @Composable () -> Unit = {
@@ -1302,10 +1312,12 @@ internal fun beatGridTickFractions(grid: BeatGrid?, tempo: Float, totalFrames: L
 
 /**
  * Story 5-4 (Task 1): the mix-start marker's fraction-of-track position — the engine's predicted
- * transition start, computed by the IDENTICAL pure search [TransitionPlanner.previewMixStartFrame]
- * that `MixerController.armCommittedTransition` performs (DRY: the UI never reimplements the
- * bar-boundary search, so the marker and the engine cannot drift). SOURCE-frame result divided by
- * [totalFrames], clamped to `0f..1f`.
+ * transition start under the PLAIN MVP search [TransitionPlanner.previewMixStartFrame]. Story 7.5:
+ * this is now only the ESTIMATE fallback — the committed arm plans through
+ * [StructureAwareTransitionPlanner] with the run-up included, so a live committed projection (when
+ * one exists) supersedes this preview in [ProgressLine]; between commits the estimate remains the
+ * best available pure prediction. SOURCE-frame result divided by [totalFrames], clamped to
+ * `0f..1f`.
  *
  * Fail-closed to `null` — null [grid], unknown/non-positive [totalFrames], degenerate [tempo], or
  * a degenerate grid/window (`previewMixStartFrame`'s own fail-closed cases) yield NO line (AC:
@@ -1364,6 +1376,7 @@ private fun ProgressLine(
     onSeekRequested: (Long) -> Unit,
     mixWindowBars: Int,
     waveform: List<Float>? = null,
+    blendMarkers: BlendTimingMarkers? = null,
 ) {
     val totalFrames = state.totalFrames
     val seekable = totalFrames > 0
@@ -1377,15 +1390,39 @@ private fun ProgressLine(
     val totalMmSs = if (seekable) framesToMmSs(totalFrames) else "--:--"
 
     val grid = state.beatGrid
+    // Story 7.5 (AD-35): a CURRENT committed projection overrides the preview entirely — the
+    // marker line pair is then the ACTUAL committed S/E (source frames, E not auto-EOF), and the
+    // optional A alignment point draws its own distinct passive marker. The projection must be
+    // current (deck's track + positive duration); anything else leaves the preview in place and
+    // the strip labels it an estimate. All fractions are simple source/total reads — the UI
+    // derives nothing (no planner re-run here under a live decision).
+    val committed = blendMarkers?.takeIf { it.trackId == state.nowPlayingTrackId && seekable }
+    val fractionFrom = { source: Long -> (source.toFloat() / totalFrames).coerceIn(0f, 1f) }
+    val committedStart = committed?.let { fractionFrom(it.startSourceFrame) }
+    // Review patch (2026-11-07): clamp E symmetrically with A — an end past the deck's duration
+    // would draw the "actual E" marker exactly at EOF; the clamp keeps the marker honest (at or
+    // before track end) while never shipping a pre-EOF-less committed claim alone.
+    val committedEnd = committed?.let {
+        if (it.endSourceFrame > 0L && it.endSourceFrame <= state.totalFrames) fractionFrom(it.endSourceFrame) else null
+    }
+    val committedAlignment = committed?.alignmentSourceFrame
+        ?.takeIf { it > 0L }
+        ?.let { if (it <= state.totalFrames) fractionFrom(it) else null }
     // remember-keyed on only the inputs that actually change the result (never state.positionFrames,
     // which ticks ~5x/second via the transport-sync loop and would otherwise re-run this bar-
     // boundary search on every recomposition for no reason - the mix-start fraction is a pure
     // function of grid/tempo/duration/window alone, see the helper KDoc's "now = 0" contract).
     // Story 5-4: delegates to the extracted `mixStartFraction` helper — the same
-    // previewMixStartFrame search `MixerController.armCommittedTransition` performs (DRY).
-    val mixStart = remember(grid, state.tempo, totalFrames, mixWindowBars, seekable) {
+    // previewMixStartFrame search `MixerController.armCommittedTransition` performed PRE-7.5.
+    // Story 7.5: the committed arm no longer runs this preview at all (the run-up-aware planner
+    // with full-fits-first precedence decides the real window), so a preview marker is exactly
+    // that — an estimate, automatically superseded the moment a committed projection exists.
+    val previewMixStart = remember(grid, state.tempo, totalFrames, mixWindowBars, seekable) {
         if (seekable) mixStartFraction(grid, state.tempo, totalFrames, mixWindowBars) else null
     }
+    val mixStart = committedStart ?: previewMixStart
+    val mixEnd = committedEnd ?: mixEndFraction(totalFrames)
+    val hasCommittedMarkers = committedStart != null
 
     var widthPx by remember { mutableStateOf(0) }
     val currentOnSeekRequested = rememberUpdatedState(onSeekRequested)
@@ -1405,6 +1442,9 @@ private fun ProgressLine(
             tempo = state.tempo,
             totalFrames = totalFrames,
             mixStartFraction = mixStart,
+            mixEndFraction = mixEnd,
+            alignmentFraction = committedAlignment,
+            committed = hasCommittedMarkers,
         )
         Box(
             modifier = Modifier
@@ -1459,13 +1499,25 @@ private fun ProgressLine(
                     .background(UiColors.ControlTrack),
             ) {
                 // Mix-zone highlight, drawn FIRST (bottom layer) so the position fill below can
-                // naturally overlay it once playback reaches that section - aligned to the END of
-                // the track (CenterEnd) since it always spans through to the track's own end.
-                if (mixStart != null) {
+                // naturally overlay it once playback reaches that section. Story 7.5 (review
+                // patch 2026-11-07): the band MUST span exactly [mixStart, mixEnd] - the committed
+                // E is NOT auto-EOF, so a plain `CenterEnd + fillMaxWidth(width)` would render the
+                // band at [1-(E-S), 1] (right-anchored at EOF, the review's headline bug). This
+                // layout modifier places the child at `mixStart * width` with exact width
+                // `(mixEnd - mixStart) * width`, in the same fraction space as the marker lines.
+                if (mixStart != null && mixEnd != null && mixEnd > mixStart) {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxWidth(1f - mixStart)
+                            .then(
+                                Modifier.layout { measurable, constraints ->
+                                    val width = constraints.maxWidth
+                                    val leftPx = (mixStart * width).roundToInt()
+                                    val bandWidth = (((mixEnd - mixStart) * width).roundToInt()).coerceAtLeast(1)
+                                    val bandConstraints = constraints.copy(minWidth = bandWidth, maxWidth = bandWidth)
+                                    val placeable = measurable.measure(bandConstraints)
+                                    layout(width, placeable.height) { placeable.place(leftPx, 0) }
+                                },
+                            )
                             .height(4.dp)
                             .background(UiColors.AccentActive),
                     )
@@ -1514,6 +1566,15 @@ private fun WaveformStrip(
     tempo: Float,
     totalFrames: Long,
     mixStartFraction: Float?,
+    // Story 7.5: the committed (or fallback preview) end fraction — the preview path keeps the
+    // legacy EOF end, the committed path draws the ACTUAL E (never auto-assumed track end).
+    mixEndFraction: Float?,
+    // Story 7.5: the distinct passive Alignment Point A marker, when the committed projection
+    // carries one for this deck.
+    alignmentFraction: Float? = null,
+    // Story 7.5: true when the marker pair is the ACTUAL committed window (AD-35); false labels
+    // the fallback preview visibly as an estimate.
+    committed: Boolean = false,
 ) {
     if (waveform == null) return
     // Tick positions are a pure function of grid/tempo/duration alone - never positionFrames, so
@@ -1521,16 +1582,24 @@ private fun WaveformStrip(
     // own mix-start remember above; positionFrames ticks ~5x/second and must not re-derive the map).
     val tickFractions = remember(grid, tempo, totalFrames) { beatGridTickFractions(grid, tempo, totalFrames) }
     val hasTicks = tickFractions.isNotEmpty()
-    val hasMixMarkers = mixStartFraction != null
-    val endFraction = mixEndFraction(totalFrames)
+    val hasMixMarkers = mixStartFraction != null && mixEndFraction != null
+    val markerDescription = when {
+        committed && hasMixMarkers -> when (alignmentFraction) {
+            null -> "committed mix window shown"
+            else -> "committed mix window shown with alignment point"
+        }
+        hasMixMarkers -> "predicted mix markers shown (estimate)"
+        else -> "no mix markers"
+    }
     val waveformDescription = "Waveform, " +
         (if (hasTicks) "beat grid visible, " else "no beat grid, ") +
-        (if (hasMixMarkers) "mix markers shown" else "no mix markers")
+        markerDescription
     // Story 5.9 (AC-1): capture token colours in composable scope before the DrawScope lambda —
     // UiColors is a @Composable property and cannot be called from inside drawBehind.
     val waveformBarColor = UiColors.AccentBrand
     val tickColor = UiColors.InkSecondary
     val markerColor = UiColors.AccentActive
+    val alignmentColor = UiColors.InkPrimary
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1566,14 +1635,25 @@ private fun WaveformStrip(
                     )
                 }
                 // Mix markers: 2px lines delimiting the existing accent-active mix-zone band. The
-                // pair renders together — the end line sits at the track end fraction (Dev Notes).
-                if (hasMixMarkers && endFraction != null) {
+                // pair renders together — the end line sits at the (committed or preview) end
+                // fraction, NOT auto-EOF (Story 7.5). The committed projection adds the distinct
+                // passive alignment marker A: a thin InkPrimary pin, visually distinct from the
+                // full-height accent-active S/E pair.
+                if (hasMixMarkers) {
                     val markerWidth = WAVEFORM_STRIP_MARKER_WIDTH.toPx()
                     val maxX = (stripWidth - markerWidth).coerceAtLeast(0f)
                     val startX = (stripWidth * mixStartFraction).coerceIn(0f, maxX)
                     drawRect(color = markerColor, topLeft = Offset(startX, 0f), size = Size(markerWidth, stripHeight))
-                    val endX = (stripWidth * endFraction).coerceIn(0f, maxX)
+                    val endX = (stripWidth * mixEndFraction).coerceIn(0f, maxX)
                     drawRect(color = markerColor, topLeft = Offset(endX, 0f), size = Size(markerWidth, stripHeight))
+                    if (alignmentFraction != null) {
+                        val alignmentX = (stripWidth * alignmentFraction).coerceIn(0f, maxX)
+                        drawRect(
+                            color = alignmentColor,
+                            topLeft = Offset(alignmentX, stripHeight / 3f),
+                            size = Size(markerWidth, stripHeight / 3f),
+                        )
+                    }
                 }
             }
             .semantics { contentDescription = waveformDescription },

@@ -315,7 +315,20 @@ void OboeEngine::stop() {
         mStretchEverSounded[static_cast<size_t>(deck)].store(false, std::memory_order_relaxed);
         // Story 5.13 (AD-25): drop any jog staging carry on restart (desktop parity).
         resetJogState(deck);
+        // Story 7.4 (AD-30): a restarted engine is a fresh stream - any program committed against
+        // the previous run is stale, and no feedback about it may survive.
+        resetBlendStateForSourceChange(deck);
+        // Instrumented-parity finding (2026-11-07, first on-device run): a per-field TRANSITION
+        // envelope published before stop() survived the restart, so a post-restart deck rendered
+        // at the PREVIOUS render's envelope value instead of identity (the parity test measured
+        // source * 0.6 from a stale 0.6 envelope). A stopped stream drops its own render state -
+        // the same "never stuck at the faded gain of the audio it replaced" identity discipline
+        // resetBlendStateForSourceChange applies to the blend latch. Control re-arms any envelope
+        // it wants on the next session; a restarted engine starts silent-at-identity.
+        clearDeckEnvelope(deck);
     }
+    // Story 7.4 (AD-32): the whole record is withdrawn with the stream; the next session re-arms.
+    clearBlendProgram();
 }
 
 void OboeEngine::setTestSignal(float amplitude, float frequencyHz) {
@@ -331,7 +344,11 @@ int32_t OboeEngine::pushDecodedFrames(int32_t deckIndex, const float *frames, in
 }
 
 void OboeEngine::useDecodedTrackSource(int32_t deckIndex) {
-    mUsingDecodedTrackSource[static_cast<size_t>(clampedDeckIndex(deckIndex))].store(true, std::memory_order_relaxed);
+    const size_t deck = static_cast<size_t>(clampedDeckIndex(deckIndex));
+    // Story 7.4 (AD-30): a track load is a genuine decode-source discontinuity - a program compiled
+    // against the previous stream must never be applied to this one.
+    resetBlendStateForSourceChange(static_cast<int32_t>(deck));
+    mUsingDecodedTrackSource[deck].store(true, std::memory_order_relaxed);
 }
 
 void OboeEngine::clearDecodedTrackSource(int32_t deckIndex) {
@@ -363,6 +380,9 @@ void OboeEngine::clearDecodedTrackSource(int32_t deckIndex) {
     mStretchEverSounded[deck].store(false, std::memory_order_relaxed);
     // Story 5.13 (AD-25): nor a jog staging carry from the previous track.
     resetJogState(static_cast<int32_t>(deck));
+    // Story 7.4 (AD-30): the deck's stream is being replaced - bump its continuity generation,
+    // forget every blend fact about the old stream, and drop its feedback record.
+    resetBlendStateForSourceChange(static_cast<int32_t>(deck));
 }
 
 void OboeEngine::setDecodedSourcePaused(int32_t deckIndex, bool paused) {
@@ -383,6 +403,8 @@ void OboeEngine::seekResetDeckPosition(int32_t deckIndex, int64_t audibleTargetF
     resetDeckStretcher(static_cast<int32_t>(deck));
     // Story 5.13 (AD-25): a seek invalidates any jog staging carry.
     resetJogState(static_cast<int32_t>(deck));
+    // Story 7.4 (AD-30): a seek is a genuine source discontinuity for the blend too.
+    resetBlendStateForSourceChange(static_cast<int32_t>(deck));
 }
 
 int64_t OboeEngine::frameCount() const {
@@ -965,6 +987,382 @@ float OboeEngine::envelopeGainAt(int64_t position, int64_t startFrame, int64_t e
     return startGain + (endGain - startGain) * static_cast<float>(t);
 }
 
+// --- Story 7.4 (AD-29/AD-30/AD-31/AD-32/AD-33): the whole-program delivery channel ---
+//
+// Publish: whole-record double buffering (control writes the buffer the render side is not reading,
+// then flips one atomic index). Evaluate: fixed-array index arithmetic only - no allocation, no
+// locks, no platform calls, no normalisation (AD-14/AD-31). The desktop twin of every decision here
+// is DesktopAudioEngine's activateBlendProgram/resolveDeckProgram/mixDeckChunk blend path; the two
+// are pinned to the same golden vectors by BlendProgramParityInstrumentedTest.
+
+namespace {
+constexpr int32_t kBlendOutcomeNotReady = 0;
+constexpr int32_t kBlendOutcomeStalled = 1;
+constexpr int32_t kBlendOutcomeLate = 2;
+constexpr int32_t kBlendOutcomeReached = 3;
+constexpr int32_t kBlendOutcomeEos = 4;
+constexpr int32_t kBlendOutcomeCancelled = 5;
+constexpr int32_t kBlendOutcomeCompleted = 6;
+constexpr int32_t kBlendFeedbackAbsent = -1;
+constexpr int32_t kBlendSeqRetries = 8;
+} // namespace
+
+bool OboeEngine::blendOutcomeIsTerminal(int32_t outcome) {
+    return outcome == kBlendOutcomeCancelled || outcome == kBlendOutcomeCompleted;
+}
+
+void OboeEngine::recordBlendOutcome(int32_t deck, int32_t outcome) {
+    DeckBlendState &state = mDeckBlend[static_cast<size_t>(deck)];
+    const int32_t current = state.lastOutcome;
+    if (blendOutcomeIsTerminal(current)) return;
+    if (outcome > current) state.lastOutcome = outcome;   // BlendOutcome.precedence IS the ordinal
+}
+
+void OboeEngine::publishBlendFeedback(int32_t deck) {
+    const size_t index = static_cast<size_t>(deck);
+    DeckBlendState &state = mDeckBlend[index];
+    if (state.revision == 0) return;   // nothing committed for this deck - no evidence to report
+    BlendFeedbackSlot &slot = mBlendFeedback[index];
+    // Seqlock: odd while writing, even when consistent. A reader that sees an odd or changed version
+    // simply retries a bounded number of times (control side, never the audio thread).
+    slot.seq.fetch_add(1, std::memory_order_acq_rel);
+    std::atomic_thread_fence(std::memory_order_release);
+    slot.fields[0] = state.revision;
+    slot.fields[1] = state.programGeneration;
+    slot.fields[2] = state.sourceOrigin;
+    slot.fields[3] = state.audibleOrigin;
+    slot.fields[4] = mAudibleFramesConsumed[index].load(std::memory_order_relaxed);
+    // AD-30: this engine keeps no integral of the source-stream rate, so a genuine source position
+    // cannot be served. Absence is reported rather than invented by scaling the audible position.
+    slot.fields[5] = kBlendFeedbackAbsent;
+    float epoch = state.rateEpoch;
+    int64_t epochBits = 0;
+    std::memcpy(&epochBits, &epoch, sizeof(epochBits));
+    slot.fields[6] = epochBits;
+    slot.fields[7] = state.releasedFrame;
+    slot.fields[8] = state.lastOutcome;
+    slot.fields[9] = state.completedFrame;
+    slot.valid.store(true, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    slot.seq.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void OboeEngine::latchCancelledBlend(int32_t deck, int64_t revision) {
+    DeckBlendState &state = mDeckBlend[static_cast<size_t>(deck)];
+    state.revision = revision;
+    state.latchActive = true;
+    state.lastOutcome = kBlendOutcomeCancelled;
+    publishBlendFeedback(deck);
+}
+
+const OboeEngine::BlendProgramRecord *OboeEngine::resolveDeckProgram(int32_t deck, const BlendProgramRecord *program) {
+    DeckBlendState &state = mDeckBlend[static_cast<size_t>(deck)];
+    if (program != nullptr) {
+        int32_t slot = -1;
+        for (int32_t i = 0; i < program->deckCount; ++i) {
+            if (program->deckIndices[static_cast<size_t>(i)] == deck) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0) {
+            // This revision does not carry the deck: it was cancelled/superseded (AD-32). Latch the
+            // last evaluated gain/EQ and report CANCELLED once - a cancelled fade never un-mutes.
+            if (state.revision != 0 && program->revision >= state.revision &&
+                !blendOutcomeIsTerminal(state.lastOutcome)) {
+                latchCancelledBlend(deck, program->revision);
+            }
+            return nullptr;
+        }
+        const std::array<int64_t, kBlendDeckMetaStride> &meta = program->meta[static_cast<size_t>(slot)];
+        const int64_t generation = mDeckSourceGeneration[static_cast<size_t>(deck)].load(std::memory_order_acquire);
+        if (meta[0] != generation) {
+            // AD-30: the stream was repositioned underneath the program (load/seek/clear/restart).
+            // Its origins and curves no longer describe this audio, so drop it - reported as
+            // CANCELLED, because a committed blend that never executed is exactly the "invented
+            // outcome" AC-3 forbids. The latch is cleared too: a newly loaded track must be audible
+            // at identity, never stuck at the faded gain of the track before it.
+            state.revision = program->revision;
+            state.programGeneration = meta[0];
+            state.sourceOrigin = meta[1];
+            state.audibleOrigin = meta[2];
+            state.latchActive = false;
+            state.latchGain = 1.0f;
+            for (auto &band : state.latchEq) band = {{1.0f, 0.0f, 0.0f, 0.0f, 0.0f}};
+            state.releasedFrame = -1;
+            state.completedFrame = -1;
+            state.lastOutcome = kBlendOutcomeCancelled;
+            publishBlendFeedback(deck);
+            return nullptr;
+        }
+        if (program->revision != state.revision && program->revision >= state.revision) {
+            // Adopt-forward only (review finding): a published record is always the newest
+            // (sharedCore revisions are monotonic), so an older head arriving here is a
+            // regression — do not let it re-arm outcomes/epochs from stale numbers.
+            const float tempo = mDeckTempo[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+            state.revision = program->revision;
+            state.programGeneration = meta[0];
+            state.sourceOrigin = meta[1];
+            state.audibleOrigin = meta[2];
+            state.rateEpoch = (std::isfinite(tempo) && tempo > 0.0f) ? tempo : 1.0f;
+            state.releasedFrame = -1;
+            state.completedFrame = -1;
+            state.lastOutcome = kBlendOutcomeNotReady;
+            state.latchActive = false;
+        }
+        return program;
+    }
+    // No record at all: either none was activated, or the whole thing was withdrawn. A deck that
+    // adopted a revision and is not terminal is cancelled here, so a whole-record withdrawal still
+    // latches (AD-32).
+    if (state.revision != 0 && !blendOutcomeIsTerminal(state.lastOutcome)) {
+        latchCancelledBlend(deck, state.revision);
+    }
+    return nullptr;
+}
+
+void OboeEngine::resetBlendStateForSourceChange(int32_t deck) {
+    // Control-side reset racing the render thread's publishBlendFeedback is safe under the
+    // reader's bounded-retry protocol (review finding, verified by protocol walk): a reader
+    // that snapshots the pre-reset even seq and reads a stale valid==true fails the final seq
+    // re-check (the two fetch_adds land the seq at old+2, still even) and retries — so a
+    // torn-but-consistent stale record is impossible, and absence is reported honestly (AD-33).
+    const size_t index = static_cast<size_t>(deck);
+    mDeckSourceGeneration[index].fetch_add(1, std::memory_order_acq_rel);
+    DeckBlendState &state = mDeckBlend[index];
+    state.revision = 0;
+    state.programGeneration = 0;
+    state.sourceOrigin = 0;
+    state.audibleOrigin = 0;
+    state.rateEpoch = 1.0f;
+    state.releasedFrame = -1;
+    state.completedFrame = -1;
+    state.lastOutcome = kBlendOutcomeNotReady;
+    state.latchActive = false;
+    state.latchGain = 1.0f;
+    for (auto &band : state.latchEq) band = {{1.0f, 0.0f, 0.0f, 0.0f, 0.0f}};
+    BlendFeedbackSlot &slot = mBlendFeedback[index];
+    slot.seq.fetch_add(1, std::memory_order_acq_rel);
+    slot.valid.store(false, std::memory_order_relaxed);
+    slot.seq.fetch_add(1, std::memory_order_acq_rel);
+}
+
+bool OboeEngine::setBlendProgram(
+        int64_t revision,
+        int32_t gateDeckIndex,
+        int64_t gateFrameInclusive,
+        int32_t deckCount,
+        const int32_t *deckIndices,
+        const int64_t *deckMeta,
+        const int64_t *gainFrames,
+        const float *gainValues,
+        const float *eqCoefficients) {
+    // Control thread only. Structural validation ONLY (core already validated musical content):
+    // a program this fixed storage cannot hold is refused, never truncated (AD-29).
+    if (revision <= 0) {
+        LOGE("setBlendProgram: non-positive revision %lld refused", static_cast<long long>(revision));
+        return false;
+    }
+    if (deckCount <= 0 || deckCount > kMaxDecks) {
+        LOGE("setBlendProgram: deckCount %d outside 1..%d refused", deckCount, kMaxDecks);
+        return false;
+    }
+    for (int32_t i = 0; i < deckCount; ++i) {
+        const int32_t deck = deckIndices[i];
+        if (deck < 0 || deck >= kMaxDecks) {
+            LOGE("setBlendProgram: deck index %d outside 0..%d refused", deck, kMaxDecks - 1);
+            return false;
+        }
+        // A deck may carry exactly ONE slot of the record (resolveDeckProgram binds by first
+        // match); a duplicate would silently overwrite the second deck's slot (review finding).
+        for (int32_t j = i + 1; j < deckCount; ++j) {
+            if (deckIndices[j] == deck) {
+                LOGE("setBlendProgram: duplicate deck index %d - refused", deck);
+                return false;
+            }
+        }
+        const int64_t *meta = deckMeta + static_cast<size_t>(i) * kBlendDeckMetaStride;
+        const int64_t gainCount = meta[5];
+        if (gainCount < 2 || gainCount > kMaxGainKnots) {
+            LOGE("setBlendProgram: gain knot count %lld outside 2..%d refused",
+                 static_cast<long long>(gainCount), kMaxGainKnots);
+            return false;
+        }
+        for (int32_t band = 0; band < kBlendEqBands; ++band) {
+            const int64_t knots = meta[6 + band];
+            if (knots < 0 || knots > kMaxEqKnots) {
+                LOGE("setBlendProgram: eq band %d knot count %lld outside 0..%d refused",
+                     band, static_cast<long long>(knots), kMaxEqKnots);
+                return false;
+            }
+            if (knots > 0 && meta[12 + band] <= 0) {
+                LOGE("setBlendProgram: eq band %d interval %lld is not positive - refused",
+                     band, static_cast<long long>(meta[12 + band]));
+                return false;
+            }
+        }
+    }
+    if (gateDeckIndex >= 0) {
+        bool found = false;
+        for (int32_t i = 0; i < deckCount; ++i) {
+            if (deckIndices[i] == gateDeckIndex) found = true;
+        }
+        if (!found) {
+            LOGE("setBlendProgram: release gate deck %d has no entry - refused", gateDeckIndex);
+            return false;
+        }
+    }
+
+    BlendProgramRecord &next = blendWriteBuffer();
+    next.revision = revision;
+    next.gateDeck = gateDeckIndex;
+    next.gateFrameInclusive = gateFrameInclusive;
+    next.deckCount = deckCount;
+    for (int32_t i = 0; i < deckCount; ++i) {
+        const size_t slot = static_cast<size_t>(i);
+        next.deckIndices[slot] = deckIndices[i];
+        std::memcpy(next.meta[slot].data(),
+                    deckMeta + slot * static_cast<size_t>(kBlendDeckMetaStride),
+                    sizeof(int64_t) * static_cast<size_t>(kBlendDeckMetaStride));
+        std::memcpy(next.gainFrames[slot].data(),
+                    gainFrames + slot * static_cast<size_t>(kMaxGainKnots),
+                    sizeof(int64_t) * static_cast<size_t>(kMaxGainKnots));
+        std::memcpy(next.gainValues[slot].data(),
+                    gainValues + slot * static_cast<size_t>(kMaxGainKnots),
+                    sizeof(float) * static_cast<size_t>(kMaxGainKnots));
+        std::memcpy(next.eqCoefficients[slot].data(),
+                    eqCoefficients + slot * static_cast<size_t>(kMaxEqKnots) * static_cast<size_t>(kBlendEqBands) * 5,
+                    sizeof(float) * static_cast<size_t>(kMaxEqKnots) * static_cast<size_t>(kBlendEqBands) * 5);
+    }
+    for (int32_t i = deckCount; i < kMaxDecks; ++i) {
+        next.deckIndices[static_cast<size_t>(i)] = -1;
+    }
+    // Payload fully written before the index flips: the render side reads the index with acquire, so
+    // a callback that observes the new buffer also observes every field in it.
+    const int32_t current = mBlendPublished.load(std::memory_order_relaxed);
+    mBlendPublished.store(current ^ 1, std::memory_order_release);
+    return true;
+}
+
+void OboeEngine::clearBlendProgram() {
+    // Withdraw the whole record. The write buffer of the newly published (inactive) side keeps its
+    // stale content, but revision 0 means "no program", and the render side latches per deck.
+    BlendProgramRecord &next = blendWriteBuffer();
+    next.revision = 0;
+    next.gateDeck = -1;
+    next.gateFrameInclusive = 0;
+    next.deckCount = 0;
+    for (auto &deck : next.deckIndices) deck = -1;
+    const int32_t current = mBlendPublished.load(std::memory_order_relaxed);
+    mBlendPublished.store(current ^ 1, std::memory_order_release);
+}
+
+bool OboeEngine::readBlendFeedback(int32_t deckIndex, int64_t out[kBlendFeedbackFields]) const {
+    const size_t deck = static_cast<size_t>(clampedDeckIndex(deckIndex));
+    const BlendFeedbackSlot &slot = mBlendFeedback[deck];
+    for (int32_t attempt = 0; attempt < kBlendSeqRetries; ++attempt) {
+        const uint32_t before = slot.seq.load(std::memory_order_acquire);
+        if ((before & 1u) != 0u) continue;   // mid-write; retry (bounded)
+        if (!slot.valid.load(std::memory_order_relaxed)) return false;
+        for (int32_t i = 0; i < kBlendFeedbackFields; ++i) out[i] = slot.fields[static_cast<size_t>(i)];
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (slot.seq.load(std::memory_order_relaxed) == before) return true;
+    }
+    return false;   // torn for longer than the retry budget: report absence, never a half record
+}
+
+int64_t OboeEngine::deckSourceGeneration(int32_t deckIndex) const {
+    return mDeckSourceGeneration[static_cast<size_t>(clampedDeckIndex(deckIndex))].load(std::memory_order_acquire);
+}
+
+float OboeEngine::gainPolylineAt(const int64_t *frames, const float *gains, int32_t count, int64_t frame,
+                                 int32_t &cursor) {
+    // The knot contract guarantees count >= 2 (setBlendProgram refuses anything below it — review
+    // decision D1: the 2-knot minimum IS the constant-gain encoding, two identical knots) — this
+    // guard only stop-gaps a future caller regression, never an audio-path decision.
+    if (count < 1) return 1.0f;
+    if (frame <= frames[0]) return gains[0];
+    const int32_t last = count - 1;
+    if (frame >= frames[last]) return gains[last];
+    if (cursor < 0) cursor = 0;
+    if (cursor > last - 1) cursor = last - 1;
+    while (cursor < last - 1 && frames[cursor + 1] <= frame) ++cursor;
+    while (cursor > 0 && frames[cursor] > frame) --cursor;
+    const int64_t span = frames[cursor + 1] - frames[cursor];
+    if (span <= 0) return gains[cursor + 1];
+    const double t = static_cast<double>(frame - frames[cursor]) / static_cast<double>(span);
+    return gains[cursor] + static_cast<float>(t * static_cast<double>(gains[cursor + 1] - gains[cursor]));
+}
+
+std::array<OboeEngine::BiquadState, 2> &OboeEngine::eqStateFor(int32_t deck, int32_t band) {
+    const size_t index = static_cast<size_t>(deck);
+    if (band == 0) return mEqBassState[index];
+    if (band == 1) return mEqMidState[index];
+    return mEqTrebleState[index];
+}
+
+void OboeEngine::applyEqBandFixed(int32_t deck, int32_t band, const float *coefficients5, float *target,
+                                  int32_t outFrames, int32_t fromFrame) {
+    const float b0 = coefficients5[0];
+    const float b1 = coefficients5[1];
+    const float b2 = coefficients5[2];
+    const float a1 = coefficients5[3];
+    const float a2 = coefficients5[4];
+    // Same fail-closed discipline as the legacy cascade: a non-finite set means identity for this
+    // band for this callback, and the band's history is ditched so no poison can outlive it.
+    if (!(std::isfinite(b0) && std::isfinite(b1) && std::isfinite(b2) && std::isfinite(a1) &&
+          std::isfinite(a2))) {
+        eqStateFor(deck, band) = {};
+        return;
+    }
+    auto &states = eqStateFor(deck, band);
+    for (int32_t i = fromFrame; i < outFrames; ++i) {
+        for (int32_t ch = 0; ch < kChannels; ++ch) {
+            float &sample = target[static_cast<size_t>(i) * kChannels + static_cast<size_t>(ch)];
+            sample = applyBiquad(states[static_cast<size_t>(ch)], b0, b1, b2, a1, a2, sample);
+        }
+    }
+}
+
+void OboeEngine::applyEqBandCurve(int32_t deck, int32_t band, const BlendProgramRecord &record,
+                                  int32_t recordIndex, int64_t startPosition, float *target,
+                                  int32_t outFrames) {
+    const std::array<int64_t, kBlendDeckMetaStride> &meta = record.meta[static_cast<size_t>(recordIndex)];
+    const int64_t knotCount = meta[6 + band];
+    if (knotCount <= 0) return;
+    const int64_t knotStart = meta[9 + band];
+    const int64_t interval = meta[12 + band];
+    if (interval <= 0) return;
+    const float *bandCoefficients = reinterpret_cast<const float *>(
+        record.eqCoefficients[static_cast<size_t>(recordIndex)].data()) +
+        static_cast<size_t>(band) * static_cast<size_t>(kMaxEqKnots) * 5;
+    // Piecewise-constant lookup (sharedCore EqBandCurve.coefficientsAt parity): index arithmetic
+    // only, and the filter state carries across segments so this stays ONE cascade.
+    int32_t offset = 0;
+    int64_t position = startPosition;
+    int64_t index = 0;
+    if (position > knotStart) index = (position - knotStart) / interval;
+    if (index > knotCount - 1) index = knotCount - 1;
+    if (index < 0) index = 0;
+    while (offset < outFrames) {
+        int64_t segment;
+        if (index >= knotCount - 1) {
+            segment = outFrames - offset;   // the last knot holds for the rest of the chunk
+        } else {
+            segment = knotStart + (index + 1) * interval - position;
+            if (segment < 1) segment = 1;
+            if (segment > outFrames - offset) segment = outFrames - offset;
+        }
+        const int32_t end = offset + static_cast<int32_t>(segment);
+        applyEqBandFixed(deck, band,
+                         bandCoefficients + static_cast<size_t>(index) * 5,
+                         target, end, offset);
+        offset = end;
+        position += segment;
+        ++index;
+    }
+}
+
 int64_t OboeEngine::underrunCount() const {
     // Folds together two distinct sources: this engine's own reported-empty
     // count (from either source running dry) and Oboe/AAudio's real stream-
@@ -1053,14 +1451,89 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
         bool anySounding = false;
         bool anyPartialRead = false;
         std::fill(stereo, stereo + static_cast<size_t>(framesThisCallback) * kChannels, 0.0f);
+
+        // --- Story 7.4 (AD-29/AD-30/AD-32): ONE program read per callback, then a per-deck pre-pass.
+        // The record comes from the whole-record double buffer: one acquire index read, one buffer,
+        // used for this callback's whole duration (never a torn revision). Adoption, staleness,
+        // cancellation and the release-gate role are all resolved BEFORE any deck renders, because
+        // each of them changes what that deck may play.
+        const int32_t blendIndex = mBlendPublished.load(std::memory_order_acquire);
+        const BlendProgramRecord &blendRecord = mBlendPrograms[static_cast<size_t>(blendIndex & 1)];
+        const BlendProgramRecord *program = blendRecord.revision != 0 ? &blendRecord : nullptr;
+        const int32_t gateDeck = program != nullptr ? program->gateDeck : -1;
+        const int64_t gateFrame = program != nullptr ? program->gateFrameInclusive : 0;
+        bool gateReleaseMissed = false;
+        int32_t gateReleaseOffset[kMaxDecks];
+        const BlendProgramRecord *deckProgram[kMaxDecks];
+        int32_t deckProgramSlot[kMaxDecks];
+        bool deckGated[kMaxDecks];
+        bool deckSkip[kMaxDecks];
         for (int32_t deck = 0; deck < kMaxDecks; ++deck) {
-            if (!mUsingDecodedTrackSource[static_cast<size_t>(deck)].load(std::memory_order_relaxed)) {
-                continue; // deck not loaded at all - contributes nothing
+            const size_t index = static_cast<size_t>(deck);
+            gateReleaseOffset[index] = -1;
+            deckProgram[index] = nullptr;
+            deckProgramSlot[index] = -1;
+            deckGated[index] = false;
+            deckSkip[index] = false;
+            if (!mUsingDecodedTrackSource[index].load(std::memory_order_relaxed)) {
+                deckSkip[index] = true; // deck not loaded at all - contributes nothing
+                continue;
             }
-            if (mDecodedSourcePaused[static_cast<size_t>(deck)].load(std::memory_order_relaxed)) {
-                continue; // deliberate silence for THIS deck - no drain, never an underrun
+            deckProgram[index] = resolveDeckProgram(deck, program);
+            if (deckProgram[index] != nullptr) {
+                for (int32_t i = 0; i < program->deckCount; ++i) {
+                    if (program->deckIndices[static_cast<size_t>(i)] == deck) {
+                        deckProgramSlot[index] = i;
+                        break;
+                    }
+                }
             }
-            float *target = anySounding ? scratch : stereo;
+            const bool released = mDeckBlend[index].releasedFrame >= 0;
+            deckGated[index] = deckProgram[index] != nullptr && gateDeck >= 0 && gateDeck != deck && !released;
+            if (mDecodedSourcePaused[index].load(std::memory_order_relaxed) && !released) {
+                // A gate-held deck is deliberately paused by control and the gate is what releases
+                // it, so the pause must not skip the gating decision; a deck the program has already
+                // released is program-owned transport. Everything else is deliberate silence - no
+                // drain, never an underrun.
+                if (!deckGated[index]) {
+                    deckSkip[index] = true;
+                    continue;
+                }
+            }
+        }
+        // Two passes (AD-29): every deck that is NOT gate-held renders first - the gate OWNER
+        // included, since its advancing position is what releases the others - then each held deck
+        // renders at the exact release frame resolved above, mid-buffer rather than at the edge.
+        for (int32_t pass = 0; pass <= 1; ++pass) {
+        for (int32_t deck = 0; deck < kMaxDecks; ++deck) {
+            const size_t index = static_cast<size_t>(deck);
+            if (deckSkip[index]) continue;
+            const bool gated = deckGated[index];
+            if ((pass == 1) != gated) continue;
+            if (gated && gateReleaseOffset[index] < 0) {
+                // Still held: contributes nothing this chunk and its audible position does not
+                // move. Reported honestly as NOT_READY - never "late" or "reached".
+                recordBlendOutcome(deck, kBlendOutcomeNotReady);
+                publishBlendFeedback(deck);
+                continue;
+            }
+            const int32_t releaseOffset = gated ? gateReleaseOffset[index] : 0;
+            const int32_t wanted = framesThisCallback - releaseOffset;
+            if (wanted <= 0) {
+                recordBlendOutcome(deck, kBlendOutcomeNotReady);
+                publishBlendFeedback(deck);
+                continue;
+            }
+            float *target = (gated || anySounding) ? scratch : stereo;
+            if (gated) {
+                // The released deck's own audible space starts at the release frame, so it renders
+                // its block from index 0 and the block is summed at the release offset afterwards:
+                // no pre-release audio is invented and no audio is moved earlier by a mid-buffer
+                // release.
+                std::fill(scratch, scratch + static_cast<size_t>(wanted) * kChannels, 0.0f);
+                mDeckBlend[index].releasedFrame = gateFrame;
+                recordBlendOutcome(deck, gateReleaseMissed ? kBlendOutcomeLate : kBlendOutcomeReached);
+            }
             anySounding = true;
             // Story 3.4: the OUTPUT-timeline position of this chunk's first frame. Envelopes are
             // indexed against post-stretch audible positions - what is actually heard.
@@ -1081,9 +1554,9 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
                     if (!mJogEngaged[static_cast<size_t>(deck)]) {
                         engageJog(static_cast<int32_t>(deck));
                     }
-                    outFrames = applyJogResample(static_cast<int32_t>(deck), target, framesThisCallback, tapeAdvance);
+                    outFrames = applyJogResample(static_cast<int32_t>(deck), target, wanted, tapeAdvance);
                 } else {
-                    outFrames = drainAndDisengageJog(static_cast<int32_t>(deck), target, framesThisCallback);
+                    outFrames = drainAndDisengageJog(static_cast<int32_t>(deck), target, wanted);
                     tapeAdvance = outFrames;
                 }
                 deckPartialRead = mJogRingDry[static_cast<size_t>(deck)];
@@ -1100,7 +1573,7 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
                 int32_t rawFramesRead = 0;
                 bool ringDry = false;
                 bool stretchPriming = false;
-                outFrames = stretchRead(static_cast<int32_t>(deck), target, framesThisCallback, rawFramesRead, ringDry, stretchPriming);
+                outFrames = stretchRead(static_cast<int32_t>(deck), target, wanted, rawFramesRead, ringDry, stretchPriming);
                 callbackFedFrames += rawFramesRead; // Story 5.15 diagnostics (see above)
                 tapeAdvance = outFrames;
                 deckPartialRead = ringDry;
@@ -1110,17 +1583,17 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
                     // The discarded head is variable, not a measured ~10 ms or ~45-50 ms constant.
                     // The clean first-beep capture starts after priming and does not isolate this
                     // mute's effect (AC-5 evidence limit; head-trim parity is deferred 5.15-W2).
-                    std::fill(target, target + static_cast<size_t>(framesThisCallback) * kChannels, 0.0f);
+                    std::fill(target, target + static_cast<size_t>(wanted) * kChannels, 0.0f);
                     outFrames = 0;
                     // tapeAdvance deliberately keeps the produced frame count: the audible position
                     // advances by what was consumed, so scheduling/beat-grid math stays truthful.
                 }
             } else {
-                const int32_t framesRead = mDecodeRingBuffers[static_cast<size_t>(deck)].tryRead(target, framesThisCallback);
+                const int32_t framesRead = mDecodeRingBuffers[static_cast<size_t>(deck)].tryRead(target, wanted);
                 outFrames = framesRead;
                 // Identity path: bit-exact pre-Story-3.4 behaviour (no processor involvement).
                 tapeAdvance = outFrames;
-                deckPartialRead = framesRead < framesThisCallback;
+                deckPartialRead = framesRead < wanted;
             }
             // Review patch (Story 5.15): this deck has now genuinely sounded, so no later
             // re-engagement of its stretcher (after a seek, or a tempo crossing through unity) may
@@ -1133,61 +1606,113 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
             }
             callbackOutFrames += outFrames; // Story 5.15 diagnostics (see above)
 
-            // --- Story 2.19: real per-deck 3-band EQ (AD-2 chain order: stretch -> EQ -> gain) ---
+            // --- Story 2.19 + Story 7.4: real per-deck 3-band EQ (AD-2 chain order: stretch -> EQ -> gain) ---
             // Cascaded bass -> mid -> treble, each band's own left/right filter state for THIS
-            // deck, applied before the transition-envelope/crossfader gain loop below and before
-            // the mixer sum. Coefficients are relaxed atomic loads - always well-defined (identity
-            // by default), no gate needed.
+            // deck, applied before the gain loop below and before the mixer sum. Coefficients are
+            // relaxed atomic loads - always well-defined (identity by default), no gate needed.
+            //
+            // Story 7.4 precedence (AD-29/AD-34): while this deck has a program entry, each band's
+            // movement comes from the program's precomputed curve, evaluated at the deck's own
+            // audible position - the per-field coefficients are INERT for that band. A band the user
+            // has taken over (ownership mask) uses the per-field value INSTEAD (never multiplied by
+            // the curve). A deck with no program keeps the pre-7.4 path byte-for-byte; a cancelled
+            // program keeps its last evaluated coefficients (AD-32 latch - never a mid-fade snap).
             if (outFrames > 0) {
-                auto &bassState = mEqBassState[static_cast<size_t>(deck)];
-                auto &midState = mEqMidState[static_cast<size_t>(deck)];
-                auto &trebleState = mEqTrebleState[static_cast<size_t>(deck)];
-                const float bassB0 = mEqBassB0[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
-                const float bassB1 = mEqBassB1[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
-                const float bassB2 = mEqBassB2[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
-                const float bassA1 = mEqBassA1[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
-                const float bassA2 = mEqBassA2[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
-                const float midB0 = mEqMidB0[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
-                const float midB1 = mEqMidB1[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
-                const float midB2 = mEqMidB2[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
-                const float midA1 = mEqMidA1[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
-                const float midA2 = mEqMidA2[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
-                const float trebleB0 = mEqTrebleB0[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
-                const float trebleB1 = mEqTrebleB1[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
-                const float trebleB2 = mEqTrebleB2[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
-                const float trebleA1 = mEqTrebleA1[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
-                const float trebleA2 = mEqTrebleA2[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
-                // Review patch (Story 2.19, ECH-1): render-side re-guard, defense-in-depth on the
-                // setter's sanitization above (mirrors Story 2.18's setter AND render guards for
-                // master/crossfader). One bool, once per deck per callback - NOT per sample. If any
-                // loaded coefficient were somehow non-finite, fail the whole cascade closed to
-                // identity for this callback AND reset each band's filter memory, so no NaN can
-                // ever multiply into y1/y2 and outlive a track load.
-                const bool eqCoefficientsFinite =
-                        std::isfinite(bassB0) && std::isfinite(bassB1) && std::isfinite(bassB2) &&
-                        std::isfinite(bassA1) && std::isfinite(bassA2) &&
-                        std::isfinite(midB0) && std::isfinite(midB1) && std::isfinite(midB2) &&
-                        std::isfinite(midA1) && std::isfinite(midA2) &&
-                        std::isfinite(trebleB0) && std::isfinite(trebleB1) && std::isfinite(trebleB2) &&
-                        std::isfinite(trebleA1) && std::isfinite(trebleA2);
-                for (int32_t i = 0; i < outFrames; ++i) {
-                    for (int32_t ch = 0; ch < kChannels; ++ch) {
-                        float &sample = target[static_cast<size_t>(i) * kChannels + static_cast<size_t>(ch)];
-                        if (eqCoefficientsFinite) {
-                            sample = applyBiquad(bassState[static_cast<size_t>(ch)], bassB0, bassB1, bassB2, bassA1, bassA2, sample);
-                            sample = applyBiquad(midState[static_cast<size_t>(ch)], midB0, midB1, midB2, midA1, midA2, sample);
-                            sample = applyBiquad(trebleState[static_cast<size_t>(ch)], trebleB0, trebleB1, trebleB2, trebleA1, trebleA2, sample);
+                const float legacyBands[kBlendEqBands][5] = {
+                    {mEqBassB0[index].load(std::memory_order_relaxed), mEqBassB1[index].load(std::memory_order_relaxed),
+                     mEqBassB2[index].load(std::memory_order_relaxed), mEqBassA1[index].load(std::memory_order_relaxed),
+                     mEqBassA2[index].load(std::memory_order_relaxed)},
+                    {mEqMidB0[index].load(std::memory_order_relaxed), mEqMidB1[index].load(std::memory_order_relaxed),
+                     mEqMidB2[index].load(std::memory_order_relaxed), mEqMidA1[index].load(std::memory_order_relaxed),
+                     mEqMidA2[index].load(std::memory_order_relaxed)},
+                    {mEqTrebleB0[index].load(std::memory_order_relaxed), mEqTrebleB1[index].load(std::memory_order_relaxed),
+                     mEqTrebleB2[index].load(std::memory_order_relaxed), mEqTrebleA1[index].load(std::memory_order_relaxed),
+                     mEqTrebleA2[index].load(std::memory_order_relaxed)},
+                };
+                const bool blendEqActive = deckProgram[deck] != nullptr || mDeckBlend[index].latchActive;
+                if (!blendEqActive) {
+                    // Pre-7.4 path, unchanged: ONE finiteness decision for the whole cascade, then a
+                    // single pass. Review patch (Story 2.19, ECH-1): if any loaded coefficient were
+                    // somehow non-finite, fail the whole cascade closed to identity for this callback
+                    // AND reset each band's filter memory, so no NaN can ever multiply into y1/y2 and
+                    // outlive a track load.
+                    const bool eqCoefficientsFinite =
+                            std::isfinite(legacyBands[0][0]) && std::isfinite(legacyBands[0][1]) &&
+                            std::isfinite(legacyBands[0][2]) && std::isfinite(legacyBands[0][3]) &&
+                            std::isfinite(legacyBands[0][4]) &&
+                            std::isfinite(legacyBands[1][0]) && std::isfinite(legacyBands[1][1]) &&
+                            std::isfinite(legacyBands[1][2]) && std::isfinite(legacyBands[1][3]) &&
+                            std::isfinite(legacyBands[1][4]) &&
+                            std::isfinite(legacyBands[2][0]) && std::isfinite(legacyBands[2][1]) &&
+                            std::isfinite(legacyBands[2][2]) && std::isfinite(legacyBands[2][3]) &&
+                            std::isfinite(legacyBands[2][4]);
+                    auto &bassState = mEqBassState[index];
+                    auto &midState = mEqMidState[index];
+                    auto &trebleState = mEqTrebleState[index];
+                    for (int32_t i = 0; i < outFrames; ++i) {
+                        for (int32_t ch = 0; ch < kChannels; ++ch) {
+                            float &sample = target[static_cast<size_t>(i) * kChannels + static_cast<size_t>(ch)];
+                            if (eqCoefficientsFinite) {
+                                sample = applyBiquad(bassState[static_cast<size_t>(ch)], legacyBands[0][0], legacyBands[0][1],
+                                                     legacyBands[0][2], legacyBands[0][3], legacyBands[0][4], sample);
+                                sample = applyBiquad(midState[static_cast<size_t>(ch)], legacyBands[1][0], legacyBands[1][1],
+                                                     legacyBands[1][2], legacyBands[1][3], legacyBands[1][4], sample);
+                                sample = applyBiquad(trebleState[static_cast<size_t>(ch)], legacyBands[2][0], legacyBands[2][1],
+                                                     legacyBands[2][2], legacyBands[2][3], legacyBands[2][4], sample);
+                            }
+                            // else: identity pass-through for this callback (b0=1, b1/b2/a1/a2=0) -
+                            // sample is left untouched.
                         }
-                        // else: identity pass-through for this callback (b0=1, b1/b2/a1/a2=0) -
-                        // sample is left untouched.
                     }
-                }
-                if (!eqCoefficientsFinite) {
-                    // Ditch any poison that might already sit in the filter memory before the next
-                    // finite publish restores real filtering.
-                    mEqBassState[static_cast<size_t>(deck)] = {};
-                    mEqMidState[static_cast<size_t>(deck)] = {};
-                    mEqTrebleState[static_cast<size_t>(deck)] = {};
+                    if (!eqCoefficientsFinite) {
+                        // Ditch any poison that might already sit in the filter memory before the
+                        // next finite publish restores real filtering.
+                        mEqBassState[index] = {};
+                        mEqMidState[index] = {};
+                        mEqTrebleState[index] = {};
+                    }
+                } else {
+                    const BlendProgramRecord *entry = deckProgram[deck];
+                    const int32_t slot = deckProgramSlot[deck];
+                    const int64_t ownedMask = entry != nullptr ? entry->meta[static_cast<size_t>(slot)][4] : 0;
+                    for (int32_t band = 0; band < kBlendEqBands; ++band) {
+                        const bool owned = (ownedMask & (kBlendOwnedEqBass << band)) != 0;
+                        const bool curveApplies = entry != nullptr && !owned &&
+                            entry->meta[static_cast<size_t>(slot)][6 + band] > 0;
+                        if (curveApplies) {
+                            applyEqBandCurve(deck, band, *entry, slot, chunkStartAudible, target, outFrames);
+                        } else if (mDeckBlend[index].latchActive && entry == nullptr) {
+                            applyEqBandFixed(deck, band, mDeckBlend[index].latchEq[static_cast<size_t>(band)].data(),
+                                             target, outFrames, 0);
+                        } else {
+                            applyEqBandFixed(deck, band, legacyBands[band], target, outFrames, 0);
+                        }
+                    }
+                    if (entry != nullptr) {
+                        // AD-32: keep what this chunk actually ended on, per band, so a cancellation
+                        // holds it instead of reverting to identity/user values mid-fade.
+                        const int64_t lastPosition = chunkStartAudible + outFrames - 1;
+                        for (int32_t band = 0; band < kBlendEqBands; ++band) {
+                            const bool owned = (ownedMask & (kBlendOwnedEqBass << band)) != 0;
+                            const int64_t knots = entry->meta[static_cast<size_t>(slot)][6 + band];
+                            auto &latch = mDeckBlend[index].latchEq[static_cast<size_t>(band)];
+                            if (!owned && knots > 0) {
+                                const int64_t knotStart = entry->meta[static_cast<size_t>(slot)][9 + band];
+                                const int64_t interval = entry->meta[static_cast<size_t>(slot)][12 + band];
+                                int64_t knotIndex = lastPosition > knotStart
+                                        ? (lastPosition - knotStart) / interval : 0;
+                                if (knotIndex > knots - 1) knotIndex = knots - 1;
+                                if (knotIndex < 0) knotIndex = 0;
+                                const float *coefficients = reinterpret_cast<const float *>(
+                                    entry->eqCoefficients[static_cast<size_t>(slot)].data()) +
+                                    static_cast<size_t>(band) * static_cast<size_t>(kMaxEqKnots) * 5 +
+                                    static_cast<size_t>(knotIndex) * 5;
+                                for (int32_t i = 0; i < 5; ++i) latch[static_cast<size_t>(i)] = coefficients[i];
+                            } else {
+                                for (int32_t i = 0; i < 5; ++i) latch[static_cast<size_t>(i)] = legacyBands[band][i];
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1202,6 +1727,12 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
             // which SKIPPED it entirely whenever no transition envelope was active - the common
             // case. The crossfader must apply regardless of envelope activity, so the guard is now
             // `outFrames > 0` alone; each factor independently defaults to identity.
+            //
+            // Story 7.4 precedence (AD-29/AD-34): with a program entry, the gain node's movement
+            // comes from the program's committed polyline and the per-field envelope is INERT for
+            // this deck; a user-owned GAIN (ownership mask) uses the per-field envelope instead.
+            // The crossfader is always the user's own control and is never part of a program
+            // (AD-21). A cancelled program keeps its last evaluated gain (AD-32 - never an un-mute).
             const float crossfaderGain = mCrossfaderGain[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
             const bool envelopeActive = mEnvelopeActive[static_cast<size_t>(deck)].load(std::memory_order_acquire);
             if (outFrames > 0) {
@@ -1209,13 +1740,36 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
                 const int64_t envEnd = mEnvEndFrame[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
                 const float g0 = mEnvStartGain[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
                 const float g1 = mEnvEndGain[static_cast<size_t>(deck)].load(std::memory_order_relaxed);
+                const BlendProgramRecord *gainEntry = deckProgram[deck];
+                const int32_t gainSlot = deckProgramSlot[deck];
+                const bool gainOwned = gainEntry != nullptr &&
+                    (gainEntry->meta[static_cast<size_t>(gainSlot)][4] & kBlendOwnedGain) != 0;
+                const bool polylineApplies = gainEntry != nullptr && !gainOwned;
+                const int32_t gainKnots = polylineApplies
+                    ? static_cast<int32_t>(gainEntry->meta[static_cast<size_t>(gainSlot)][5]) : 0;
+                const int64_t *gainFrames = polylineApplies ? gainEntry->gainFrames[static_cast<size_t>(gainSlot)].data() : nullptr;
+                const float *gainValues = polylineApplies ? gainEntry->gainValues[static_cast<size_t>(gainSlot)].data() : nullptr;
+                int32_t gainCursor = 0;
                 int64_t position = chunkStartAudible;
+                float lastNodeGain = mDeckBlend[index].latchGain;
                 for (int32_t i = 0; i < outFrames; ++i, ++position) {
-                    const float envGain = envelopeActive ? envelopeGainAt(position, envStart, envEnd, g0, g1) : 1.0f;
-                    const float gain = envGain * crossfaderGain;
+                    float nodeGain;
+                    if (polylineApplies && gainKnots >= 2) {
+                        nodeGain = gainPolylineAt(gainFrames, gainValues, gainKnots, position, gainCursor);
+                    } else if (gainEntry != nullptr) {
+                        // User owns the gain for this deck: the per-field envelope IS the authority.
+                        nodeGain = envelopeActive ? envelopeGainAt(position, envStart, envEnd, g0, g1) : 1.0f;
+                    } else if (mDeckBlend[index].latchActive) {
+                        nodeGain = mDeckBlend[index].latchGain;
+                    } else {
+                        nodeGain = envelopeActive ? envelopeGainAt(position, envStart, envEnd, g0, g1) : 1.0f;
+                    }
+                    lastNodeGain = nodeGain;
+                    const float gain = nodeGain * crossfaderGain;
                     target[static_cast<size_t>(i) * kChannels + 0] *= gain;
                     target[static_cast<size_t>(i) * kChannels + 1] *= gain;
                 }
+                if (gainEntry != nullptr) mDeckBlend[index].latchGain = lastNodeGain;
             }
 
             // Story 2.13 (Prep D, AD-20): the ONLY place this deck's audible position advances -
@@ -1230,6 +1784,34 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
             }
             const int64_t audibleNow =
                 mAudibleFramesConsumed[static_cast<size_t>(deck)].fetch_add(tapeAdvance, std::memory_order_relaxed) + tapeAdvance;
+            // Story 7.4 (AD-29): when THIS deck owns the release gate, its advancing position is
+            // what releases the other decks - resolved to a buffer offset so a gate that falls
+            // inside this callback buffer releases at that exact frame, not at the buffer edge. A
+            // gate already strictly behind us is reported LATE (a target passed without being
+            // observed at the exact frame), never relabelled as reached; a gate landing exactly on
+            // the buffer's first frame is released at offset 0 and is ON TIME.
+            if (program != nullptr && gateDeck == deck) {
+                int32_t offset = -1;
+                if (gateFrame < chunkStartAudible) {
+                    gateReleaseMissed = true;
+                    offset = 0;
+                } else if (gateFrame < audibleNow) {
+                    const int64_t delta = gateFrame - chunkStartAudible;
+                    offset = static_cast<int32_t>(delta);
+                    if (offset < 0) offset = 0;
+                    if (offset > framesThisCallback - 1) offset = framesThisCallback - 1;
+                }
+                if (offset >= 0) {
+                    for (int32_t other = 0; other < kMaxDecks; ++other) {
+                        const size_t otherIndex = static_cast<size_t>(other);
+                        if (other == deck) continue;
+                        if (deckProgram[otherIndex] == nullptr) continue;
+                        if (!mUsingDecodedTrackSource[otherIndex].load(std::memory_order_relaxed)) continue;
+                        if (mDeckBlend[otherIndex].releasedFrame >= 0) continue;
+                        gateReleaseOffset[otherIndex] = offset;
+                    }
+                }
+            }
             // Story 3.2 (AD-20/AD-14): evaluate THIS deck's committed schedule segment right where
             // its audible position advanced - allocation-free, no locks, index math over the
             // precomputed target storage only. Skipped exactly where the existing skips are above
@@ -1243,27 +1825,35 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
                 const std::vector<int64_t> &targets = mScheduleTargets[static_cast<size_t>(deck)];
                 int32_t counted = mCompletedScheduleTargets[static_cast<size_t>(deck)].load(std::memory_order_relaxed) - base;
                 if (counted < 0) counted = 0;
-                int32_t index = counted;
-                while (index < scheduleSize && index < static_cast<int32_t>(targets.size()) &&
-                       targets[static_cast<size_t>(index)] <= audibleNow) {
-                    index++;
+                int32_t slotIndex = counted;
+                while (slotIndex < scheduleSize && slotIndex < static_cast<int32_t>(targets.size()) &&
+                       targets[static_cast<size_t>(slotIndex)] <= audibleNow) {
+                    slotIndex++;
                 }
-                if (index > counted) {
-                    mCompletedScheduleTargets[static_cast<size_t>(deck)].fetch_add(index - counted, std::memory_order_relaxed);
+                if (slotIndex > counted) {
+                    mCompletedScheduleTargets[static_cast<size_t>(deck)].fetch_add(slotIndex - counted, std::memory_order_relaxed);
                 }
             }
             // Story 3.4: silence-fill discipline splits in two. A short RING read is a genuine
             // underrun (counted below); a short STRETCHER receive is FIFO latency (~100 ms,
             // AD-16) and must NOT count as starvation - both cases leave the tail zeroed so
             // nothing stale leaks into the mix.
-            if (outFrames < framesThisCallback) {
+            if (outFrames < wanted) {
                 std::fill(target + static_cast<size_t>(outFrames) * kChannels,
-                          target + static_cast<size_t>(framesThisCallback) * kChannels, 0.0f);
+                          target + static_cast<size_t>(wanted) * kChannels, 0.0f);
             }
             if (deckPartialRead) {
                 anyPartialRead = true;
             }
-            if (target == scratch) {
+            if (gated) {
+                // The released deck's block was rendered from index 0 of `scratch` and is summed
+                // into the mix at the release offset - frames before it stay silent (the mix buffer
+                // was zeroed), so no pre-release audio is invented and none is moved earlier.
+                float *mixInto = stereo + static_cast<size_t>(releaseOffset) * kChannels;
+                for (size_t i = 0; i < static_cast<size_t>(wanted) * kChannels; ++i) {
+                    mixInto[i] += scratch[i];
+                }
+            } else if (target == scratch) {
                 // No clamp here (review patch, Story 2.18): the sum may legitimately exceed
                 // +/-1.0 and is clamped once, AFTER applyMasterVolume, so both engines follow the
                 // same "sum -> x master -> clamp" chain (§4.3 pinned order).
@@ -1271,6 +1861,29 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream *stream, voi
                     stereo[i] += scratch[i];
                 }
             }
+            // Story 7.4 (AD-33): this deck's program outcome for this chunk. Starvation is reported
+            // as STALLED (never silently swallowed); the completion boundary comes from the committed
+            // curves themselves, so it cannot disagree with what was actually executed.
+            if (deckProgram[deck] != nullptr) {
+                if (outFrames == 0) recordBlendOutcome(deck, kBlendOutcomeStalled);
+                const int32_t slot = deckProgramSlot[deck];
+                const int32_t gainKnots = static_cast<int32_t>(deckProgram[deck]->meta[static_cast<size_t>(slot)][5]);
+                int64_t programEnd = deckProgram[deck]->gainFrames[static_cast<size_t>(slot)]
+                                         [static_cast<size_t>(gainKnots - 1)];
+                for (int32_t band = 0; band < kBlendEqBands; ++band) {
+                    const int64_t knots = deckProgram[deck]->meta[static_cast<size_t>(slot)][6 + band];
+                    if (knots <= 0) continue;
+                    const int64_t curveEnd = deckProgram[deck]->meta[static_cast<size_t>(slot)][9 + band] +
+                        (knots - 1) * deckProgram[deck]->meta[static_cast<size_t>(slot)][12 + band];
+                    if (curveEnd > programEnd) programEnd = curveEnd;
+                }
+                if (audibleNow >= programEnd) {
+                    mDeckBlend[index].completedFrame = programEnd;
+                    recordBlendOutcome(deck, kBlendOutcomeCompleted);
+                }
+            }
+            publishBlendFeedback(deck);
+        }
         }
         if (anyPartialRead) {
             mStubUnderrunCount.fetch_add(1, std::memory_order_relaxed);

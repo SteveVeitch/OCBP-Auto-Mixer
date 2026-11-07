@@ -2,7 +2,7 @@
 title: OCBP Auto Mixer — Analysis Enhancements PRD
 status: final
 created: 2026-10-18
-updated: 2026-10-18
+updated: 2026-10-31
 ---
 
 # PRD: OCBP Auto Mixer — Analysis Enhancements
@@ -22,6 +22,11 @@ into the product series. Inline `[ASSUMPTION]` tags are indexed in §10. Depth t
 downstream — the raw domain primer, the manual-editing backlog, comparables — lives in
 `addendum.md`.
 
+**Live-mix correction (approved 2026-10-31):** `sprint-change-proposal-2026-10-31.md`
+separates an earlier audible intro-blend start from the phrase/bar Alignment Point and safe
+Blend End, prefers full/extended windows before compression, and adds truthful passive timing
+projection. It adds no manual control, detector/tag change or full restart-restoration scope.
+
 ## 1. Vision
 
 The MVP auto-DJ mixes by BPM + harmonic key and a time-in-track heuristic, and it assumes the beat
@@ -36,8 +41,9 @@ the MVP was meant to eliminate.
 This increment gives the engine **structure awareness**. It learns each track's true beat grid
 (including where the *real* first bar is, past an off-grid intro), maps the track's arrangement into
 labelled phrases, and classifies how the track *ends* — locating the point at which it should be
-exited. The engine then mixes on that structure: transitions start on a phrase, hold through it,
-and complete at the outgoing track's mix-out point. The result is a hands-free set that stays
+exited. The engine then mixes on that structure: the incoming intro becomes audible gradually,
+its steady downbeat aligns at an outgoing phrase/bar point, and the blend completes by the
+outgoing track's mix-out point. The result is a hands-free set that stays
 musical on a messy real library, without the user touching anything.
 
 Everything here is **engine-facing**. The user picks the music; the engine uses the new signals
@@ -65,8 +71,9 @@ Steve is the builder and the user.
 - **UJ-2.** *Steve's set exits a cold outro cleanly.* The outgoing track's outro has no beat; the
   engine completes the transition at the located mix-out point, before the melody plays out — no
   awkward overlap with a beatless ending.
-- **UJ-3.** *Steve leaves a one-hour set running.* Every transition starts on a phrase boundary and
-  the set reads as intentional; no trainwreck and no audible mid-phrase cut.
+- **UJ-3.** *Steve leaves a one-hour set running.* Incoming steady beats align at phrase boundaries
+  inside safe audible blends; intros are not withheld until that line, and the set reads as
+  intentional without a routine short handoff or trainwreck.
 
 ## 3. Glossary
 
@@ -99,10 +106,18 @@ Downstream workflows use these terms exactly; FRs, UJs and SMs use them verbatim
   or the track stops abruptly without a driving beat.
 - **Uneven Outro / Broken Phrasing** — an ending that does not conform to standard 8-bar blocks
   (e.g. a 6- or 9-bar sequence).
-- **Mix Window** — the live-adjustable length (16/32/64 bars; default 16) governing how long a
-  transition's envelope runs (MVP, FR-3.5).
-- **Phrase-Aligned Transition** — a transition whose start is snapped to a Phrase Boundary of the
-  playing pattern and whose completion lands at/before the outgoing track's Mix-Out Point.
+- **Audible Blend Start** — the point at which available incoming intro content begins blending
+  through a rising gain/EQ envelope; it may precede the Alignment Point.
+- **Alignment Point** — the incoming first steady downbeat aligned to a Phrase Boundary of the
+  playing pattern, or the bar-phase fallback when a usable Phrase map is absent.
+- **Blend End** — the outgoing handoff/silence point; at/before safe outgoing exit and no earlier
+  than the incoming steady beat whenever jointly feasible.
+- **Mix Window** — the live-adjustable intended total audible envelope duration (16/32/64 bars;
+  default 16), including run-up. It extends only when run-up exceeds it; no extra selected window
+  afterward or unrequested post-beat minimum is implied.
+- **Phrase-Aligned Transition** — an audible blend whose Alignment Point is snapped to an
+  outgoing Phrase Boundary and whose Blend End meets the safe Mix-Out ceiling. Its earlier
+  Audible Blend Start need not coincide with that phrase boundary.
 - **Mix Plan** — the recorded, replayable decision artifact for each mix cycle (MVP; AD-6).
 - **Analysis Lane** — the background analysis pipeline (`Analyzer`, AD-8) that produces per-track
   analysis without blocking the UI, a load, or a live mix.
@@ -197,24 +212,27 @@ in the sidecar. Realizes UJ-3.
 ### 4.4 AUTO MIX Integration
 
 **Description:** The auto-mix engine consumes the three signals above with no user action and no
-control-mode change: it starts transitions on a Phrase Boundary of the playing pattern and completes
-them at the outgoing track's Mix-Out Point, within the existing Mix Window. When the new signals are
+control-mode change: it makes incoming run-up audible, aligns its steady beat to the playing pattern,
+and completes the full/extended audible window by the outgoing Mix-Out Point when feasible.
+Genuine impossible-runway shortening is recorded rather than implied to fulfil the selected window. When the new signals are
 missing, it degrades to the MVP heuristic. Realizes UJ-2, UJ-3.
 
 **Functional Requirements:**
 
-#### FR-5: Phrase-aligned transition start
+#### FR-5: Phrase-aligned steady beat within an audible blend
 
-The engine starts a transition on a Phrase Boundary aligned to the playing pattern, using the
-incoming and outgoing tracks' Phrase maps and Beat Grids. Realizes UJ-3.
+The engine aligns the incoming first steady downbeat at an outgoing Phrase Boundary or bar-phase
+fallback, while the incoming intro can already be audible from an earlier blend start. The one
+scheduler uses both tracks' grids and available outgoing structure/runway. Realizes UJ-3.
 
 **Consequences (testable):**
-- A committed transition's start frame corresponds to a Phrase Boundary of the outgoing track
-  (when that track has a Phrase map).
-- The existing Mix Window (16/32/64 bars) continues to govern the envelope duration over that
-  start.
-- The "Next track in N bars" microcopy remains schedule-driven and reflects the phrase-aligned
-  start.
+- A committed blend records distinct audible start, steady-beat Alignment Point and end; the
+  Alignment Point corresponds to an outgoing Phrase Boundary when a usable map exists.
+- The selected 16/32/64 bars govern the intended total audible duration including run-up; extend
+  when run-up is longer, and prefer earlier full/extended phrase/bar fits before compression.
+- Gain and pattern-dependent EQ span the audible blend; the whole intro is not held at zero gain.
+- Passive markers reflect actual committed start/alignment/end, with estimates distinguished and
+  stale projections cleared. The owner-removed persistent countdown is not reintroduced.
 
 #### FR-6: Mix-Out Point exit
 
@@ -224,7 +242,9 @@ UJ-2.
 **Consequences (testable):**
 - The outgoing deck's envelope reaches silence at or before the Mix-Out Point; no blend runs into a
   beatless or broken ending.
-- For an Uneven Outro, the transition completes at the nearest viable Phrase Boundary.
+- For an Uneven Outro, the transition completes by its safe Mix-Out Point. When constraints are
+  already impossible, a shortened/missed-alignment/late-ceiling outcome is recorded explicitly;
+  no new minimum fade pretends to create runway beyond the ceiling.
 
 #### FR-7: Graceful degradation
 
@@ -286,8 +306,9 @@ transition timing/exit only, never the pick.
 - Beatgridding: per-track Beat Grid + Downbeat anchor + Off-Grid Intro handling (FR-1, FR-2).
 - Outro Anatomy: ending classification + Mix-Out Point location (FR-3).
 - Phrase Analysis: labelled arrangement map (FR-4).
-- AUTO MIX integration: phrase-aligned start, mix-out-point exit, graceful degradation, picker
-  unchanged (FR-5–FR-8).
+- AUTO MIX integration: audible run-up, phrase-aligned steady beat, safe full/extended or honestly
+  shortened window, committed passive timing projection, graceful degradation and unchanged picker
+  (FR-5–FR-8; approved live follow-up 2026-10-31).
 - Analysis Lane + Analysis Sidecar extensions and versioning (NFR-A, NFR-D).
 
 ### 7.2 Out of Scope for Increment
@@ -308,8 +329,9 @@ transition timing/exit only, never the pick.
 
 **Secondary**
 
-- **SM-2**: Fraction of committed transitions whose start frame lands on a Phrase Boundary of the
-  outgoing track is high (measurable from Mix Plan records). Validates FR-4, FR-5.
+- **SM-2**: Fraction of feasible committed blends whose Alignment Point lands on a Phrase Boundary
+  of the outgoing track is high (measurable from separately named Mix Plan timing records).
+  Audible Blend Start is not silently substituted for that alignment metric. Validates FR-4, FR-5.
 
 **Counter-metrics (do not optimize)**
 

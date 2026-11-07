@@ -16,6 +16,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.core.BlendTimingMarkers
 import com.ocbpautomixer.core.core.Command
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.DeckState
@@ -217,7 +218,7 @@ class WaveformMixMarkersTest {
                 )
             }
         }
-        rule.onNodeWithContentDescription("Waveform, beat grid visible, mix markers shown").assertExists()
+        rule.onNodeWithContentDescription("Waveform, beat grid visible, predicted mix markers shown (estimate)").assertExists()
         rule.onNodeWithContentDescription("Track progress, 0:00 of 2:30").assertExists()
     }
 
@@ -263,7 +264,7 @@ class WaveformMixMarkersTest {
                 )
             }
         }
-        rule.onAllNodesWithContentDescription("Waveform, beat grid visible, mix markers shown").assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("Waveform, beat grid visible, predicted mix markers shown (estimate)").assertCountEquals(0)
         rule.onAllNodesWithContentDescription("Waveform, no beat grid, no mix markers").assertCountEquals(0)
     }
 
@@ -279,6 +280,9 @@ class WaveformMixMarkersTest {
         // Story 5.11 (control-mode gate): defaults TRUE so this existing harness keeps rendering
         // the shared transport its earlier tests assert ("Play" etc). Gating tests pass false.
         autoDjEngaged: Boolean = true,
+        // Story 7.5 (AC-4): committed marker projection params threaded like the waveforms.
+        deck1BlendMarkers: BlendTimingMarkers? = null,
+        deck2BlendMarkers: BlendTimingMarkers? = null,
     ) {
         MixerScreen(
             viewState = viewState,
@@ -324,6 +328,8 @@ class WaveformMixMarkersTest {
             onResetDecks = {},
             deck1Waveform = deck1Waveform,
             deck2Waveform = deck2Waveform,
+            deck1BlendMarkers = deck1BlendMarkers,
+            deck2BlendMarkers = deck2BlendMarkers,
             autoDjEngaged = autoDjEngaged,
         )
     }
@@ -339,7 +345,7 @@ class WaveformMixMarkersTest {
                 deck2Waveform = waveform,
             )
         }
-        rule.onAllNodesWithContentDescription("Waveform, beat grid visible, mix markers shown").assertCountEquals(2)
+        rule.onAllNodesWithContentDescription("Waveform, beat grid visible, predicted mix markers shown (estimate)").assertCountEquals(2)
     }
 
     @Test
@@ -353,7 +359,172 @@ class WaveformMixMarkersTest {
                 deck2Waveform = waveform,
             )
         }
-        rule.onAllNodesWithContentDescription("Waveform, beat grid visible, mix markers shown").assertCountEquals(1)
+        rule.onAllNodesWithContentDescription("Waveform, beat grid visible, predicted mix markers shown (estimate)").assertCountEquals(1)
+    }
+
+    // --- Story 7.5 (AC-4): committed markers vs estimate previews ------------------------------
+
+    // The committed projection carries the ACTUAL source-frame S/A/E of the blend (Story 7.5's
+    // controller data): S at 10% of the track, A at 20%, E at 80% (nowhere near the preview's own
+    // 80%/EOF geometry, and distinctively not EOF despite the legacy preview always ending there).
+    private fun committedMarkers(trackId: Long = 7L, deckId: DeckId = DeckId.DECK_1) = BlendTimingMarkers(
+        deckId = deckId,
+        trackId = trackId,
+        programRevision = 1L,
+        sourceGeneration = 0L,
+        startSourceFrame = 720_000L,
+        alignmentSourceFrame = 1_440_000L,
+        endSourceFrame = 5_760_000L,
+    )
+
+    @Test
+    fun `a current committed projection overrides the preview and labels itself committed`() {
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = loadedPlayingDeck(DeckId.DECK_1),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { _, _ -> },
+                    onGainChanged = {},
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
+                    waveform = waveform,
+                    blendMarkers = committedMarkers(),
+                )
+            }
+        }
+        // The estimate wording must NEVER appear alongside a current committed projection, and the
+        // distinct alignment point must be named.
+        rule.onNodeWithContentDescription("Waveform, beat grid visible, committed mix window shown with alignment point")
+            .assertExists()
+        rule.onAllNodesWithContentDescription("Waveform, beat grid visible, predicted mix markers shown (estimate)")
+            .assertCountEquals(0)
+    }
+
+    @Test
+    fun `a stale projection for another track falls back to the visibly labeled estimate`() {
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = loadedPlayingDeck(DeckId.DECK_1),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { _, _ -> },
+                    onGainChanged = {},
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
+                    waveform = waveform,
+                    blendMarkers = committedMarkers(trackId = 99L), // mismatched track = stale
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Waveform, beat grid visible, predicted mix markers shown (estimate)")
+            .assertExists()
+        rule.onAllNodesWithContentDescription("committed mix window shown", substring = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun `committed markers draw on a deck whose grid has not resolved (no preview existed there)`() {
+        // A projection can arrive before the grid fast-path resolves; the committed window is
+        // controller data, NOT the preview - it draws even though mixStartFraction would fail closed.
+        val stateWithNoGrid = DeckState(
+            id = DeckId.DECK_1,
+            transportState = DeckTransportState.PLAYING,
+            tempo = 1f,
+            totalFrames = 7_200_000L,
+            nowPlayingTrackId = 7L,
+        )
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_1,
+                    state = stateWithNoGrid,
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { _, _ -> },
+                    onGainChanged = {},
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
+                    waveform = waveform,
+                    blendMarkers = committedMarkers(),
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Waveform, no beat grid, committed mix window shown with alignment point")
+            .assertExists()
+    }
+
+    @Test
+    fun `an outgoing-deck projection with no alignment point labels itself committed without one`() {
+        rule.setContent {
+            Box(Modifier.width(300.dp).height(720.dp)) {
+                DeckColumn(
+                    deckId = DeckId.DECK_2,
+                    state = loadedPlayingDeck(DeckId.DECK_2),
+                    isLive = true,
+                    onLoad = {},
+                    onEqChanged = { _, _ -> },
+                    onGainChanged = {},
+                    onTempoChanged = {},
+                    onSpeedBump = {},
+                    onJogNudge = {},
+                    onSeekRequested = {},
+                    mixWindowBars = 16,
+                    waveform = waveform,
+                    blendMarkers = committedMarkers(deckId = DeckId.DECK_2).copy(alignmentSourceFrame = null),
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Waveform, beat grid visible, committed mix window shown")
+            .assertExists()
+    }
+
+    @Test
+    fun `unfolded view renders committed projections on both decks`() {
+        rule.setContent {
+            RenderMixer(
+                viewState = MixerViewState.UNFOLDED,
+                deck1 = loadedPlayingDeck(DeckId.DECK_1),
+                deck2 = loadedPlayingDeck(DeckId.DECK_2),
+                deck1Waveform = waveform,
+                deck2Waveform = waveform,
+                deck1BlendMarkers = committedMarkers(deckId = DeckId.DECK_1),
+                deck2BlendMarkers = committedMarkers(deckId = DeckId.DECK_2).copy(alignmentSourceFrame = null),
+            )
+        }
+        rule.onNodeWithContentDescription("Waveform, beat grid visible, committed mix window shown with alignment point")
+            .assertExists()
+        rule.onNodeWithContentDescription("Waveform, beat grid visible, committed mix window shown")
+            .assertExists()
+    }
+
+    @Test
+    fun `folded view renders the committed projection on its single deck`() {
+        rule.setContent {
+            RenderMixer(
+                viewState = MixerViewState.FOLDED,
+                deck1 = loadedPlayingDeck(DeckId.DECK_1),
+                deck2 = loadedPlayingDeck(DeckId.DECK_2),
+                deck1Waveform = waveform,
+                deck2Waveform = waveform,
+                deck1BlendMarkers = committedMarkers(deckId = DeckId.DECK_1),
+                deck2BlendMarkers = null,
+            )
+        }
+        rule.onNodeWithContentDescription("Waveform, beat grid visible, committed mix window shown with alignment point")
+            .assertExists()
     }
 
     // --- Story 5-7 crossfader layout (AC-4, AC-5) --------------------------------------------

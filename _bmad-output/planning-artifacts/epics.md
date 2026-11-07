@@ -12,6 +12,7 @@ inputDocuments:
   - planning-artifacts/ux-designs/ux-OCBP Auto Mixer-2026-08-13/EXPERIENCE.md
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-10-18/prd.md
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-10-18/addendum.md
+  - planning-artifacts/sprint-change-proposal-2026-10-31.md
 ---
 
 # OCBP Auto Mixer - Epic Breakdown
@@ -34,11 +35,10 @@ This document provides the complete epic and story breakdown for OCBP Auto Mixer
 - **FR-2.4** Crossfader: visible by default on the unfolded view. On the folded view it slides offscreen when idle; swipe up from the bottom of the mixer recalls it; it hides again after a generous delay.
 - **FR-2.5** Tempo control per deck: auto-lock to the playing BPM; CDJ-style slider; speed-bump buttons (small, reflected on the slider); jog buttons (faster/slower, phase only — playback BPM unchanged).
 - **FR-3.1** Detect BPM and establish a beat grid per track.
-- **FR-3.2** Detect bars and phrases; be aware of musical structure (intro, phrase, chorus, bridge) well enough that mixes begin at phrase starts and complete ahead of the coda.
+- **FR-3.2** Detect bars and phrases; align the incoming steady downbeat to the playing pattern's phrase/bar boundary while allowing an earlier audible intro blend, and complete ahead of the outgoing coda.
 - **FR-3.3** Next-track selection: within DJ-standard BPM tolerance (≈±8–10%); prefer harmonically compatible keys per the Camelot Harmonic Wheel (same key, ±1 number same letter, or same number opposite letter); fall back to BPM + no-repeat when no harmonic candidate fits.
-- **FR-3.4** Transitions start on a bar at a phrase start aligned to the playing pattern, with the volume envelope: incoming low → near parity → outgoing fade.
-- **FR-3.5** Mix window: 16 bars (~22s at 174 BPM) by default; **live-adjustable via
-  fade-length buttons** (16/32/64 bars) that change the pattern for upcoming transitions.
+- **FR-3.4** Distinguish Audible Blend Start, steady-beat Alignment Point and Blend End. Incoming intro content is mixed gradually before its aligned first steady downbeat; gain/EQ follow incoming low → near parity → outgoing fade.
+- **FR-3.5** Mix window: 16 bars (~22s at 174 BPM) default; 16/32/64 controls affect upcoming transitions. It is intended total audible duration including run-up, safely extending when run-up exceeds it. Earlier full/extended fits precede genuine shortening; no extra selected window afterward or unrequested post-beat minimum.
 - **FR-3.6** Override support: skip the engine's pick (next-best chosen) or force a specific track to play now.
 - **FR-4.1** The auto-DJ runs continuously, alternating decks without dead air.
 - **FR-4.2** The mix session (deck state, queue, filters) persists across app kill/restart.
@@ -667,8 +667,9 @@ held, so it lands without core re-architecture.
   Musical-Cold / Uneven and record a Mix-Out Point. (UJ-2)
 - **ENH FR-4** Arrangement map — a Phrase map (ordered Intro/Up/Down/Drop/Outro labels with
   boundaries) at 4/8/16/32-bar granularity. (UJ-3)
-- **ENH FR-5** Phrase-aligned transition start — start a transition on a Phrase Boundary of the
-  playing pattern, within the existing Mix Window. (UJ-3)
+- **ENH FR-5** Audible run-up with phrase-aligned steady beat — earlier Audible Blend Start S,
+  incoming steady-beat Alignment Point A on an outgoing phrase/bar, and safe Blend End E;
+  selected window is total audible duration, with long-run-up extension and full-fit priority. (UJ-3)
 - **ENH FR-6** Mix-Out-Point exit — complete the outgoing transition at/before the outgoing track's
   Mix-Out Point; no blend runs into a beatless/broken ending. (UJ-2)
 - **ENH FR-7** Graceful degradation — a track lacking the new analysis is still mixed on the MVP
@@ -701,13 +702,12 @@ held, so it lands without core re-architecture.
   explicit **derived-from-BPM-only** marker (legacy unmarked grids read as unmarked fallback and are
   backfilled); **low-confidence ≠ analysis-pending**; the AD-8 commit gate stays the MVP predicate
   and is **not extended**; the detector pin gains a **license axis**.
-- **AD-28** The scheduler — one owned function — starts on a Phrase Boundary and completes at/before
-  the Mix-Out Point; picker scoring and the no-repeat pool are **untouched**; a **precedence total
-  order** applies (Mix-Out = hard ceiling; Mix Window = default duration, not a floor; start = the
-  latest viable Phrase Boundary; then bar-phase degrade; then a shortened exit with a
-  minimum-envelope floor); positions are stored in **source-file frames at the 48 kHz anchor** and
-  converted once at schedule time; the chosen start + Mix-Out Point are recorded in the **MixPlan**;
-  signals are control-thread reads only, never the audio-facing snapshot.
+- **AD-28** One scheduler owns audible S/aligned A/end E, total duration D=max(selected window,
+  incoming run-up) and the feasible safe ceiling. Full/extended phrase fits precede full/extended
+  bar fits and genuine shortened outcomes. Bounded release/gain/EQ frame delivery and genuine
+  origins prevent cadence/stale-coordinate jumps. Picker/no-repeat/analysis are unchanged;
+  source 48 kHz positions convert once, separately named nullable provenance/display data preserve
+  legacy meanings, and raw structure remains control-thread-only. Approved live amendment 2026-10-31.
 - **AD-13 (amended 2026-10-18)** Structure capture uses a **separate, low-priority paced side
   decode off the playback path**; MVP fields keep the decode-ahead stream; the per-track capture
   budget is set by the increment's first build spike.
@@ -732,7 +732,7 @@ The analysis lane learns each track's true beat grid, ending anatomy, and phrase
 **FRs covered:** ENH FR-1, ENH FR-2, ENH FR-3, ENH FR-4
 
 ### Epic 7: Structure-Aware Auto-Mix
-The engine starts transitions on phrase boundaries and completes them at the outgoing track's Mix-Out Point, degrading cleanly when the new analysis is absent.
+The engine blends incoming run-up audibly, aligns its steady beat at an outgoing phrase/bar point and completes safely. Full/extended windows precede genuine compression; missing optional analysis never shrinks the pool. The 2026-10-31 live follow-ups preserve completed history and the approved UI.
 **FRs covered:** ENH FR-5, ENH FR-6, ENH FR-7, ENH FR-8 (+ FR-1/2/4 for the existing library via 7.3)
 
 ---
@@ -812,7 +812,11 @@ So that transitions have musical boundaries to align to (ENH FR-4; UJ-3).
 
 ## Epic 7: Structure-Aware Auto-Mix
 
-The engine consumes the three signals with no user action and no control-mode change (AD-28): transitions start on a Phrase Boundary and complete at the outgoing track's Mix-Out Point, within the existing Mix Window, degrading to the MVP heuristic when the new signals are absent.
+The engine consumes the three signals with no user action/control-mode change (AD-28). The approved
+2026-10-31 live correction distinguishes earlier audible start S, phrase/bar steady-beat alignment A
+and safe end E; total full/extended windows precede genuine shortening. Stories 7.1–7.3 below retain
+their historical completion intent; 7.4–7.5 explicitly supersede the old silent-intro/latest-short-fit
+policy for new live blends. Missing optional analysis leaves the pool/commit gate unchanged.
 
 **Prerequisite:** Epic 6 (`done`) — the sidecar carries derived structure; the picker (Story 3.1) and the frame-position scheduler (Story 3.2) are `done`.
 
@@ -870,5 +874,72 @@ So that phrase-aligned, true-downbeat mixes work for every track — not only ne
 **And** each track is attempted a bounded number of times — a completed outcome (promoted or low-confidence) is never retried endlessly, and the queue converges (SM-C1).
 **And** the picker's scoring, pool, no-repeat and the AD-8 commit gate are unchanged; promotion affects only the grid/structure a later load uses (ENH FR-8).
 **And** behaviour is identical on Android and Windows, verified by a shared desktop-JVM + Fold7 ART test suite, with per-track promotion cost measured on the Fold7 (ENH NFR-B, NFR-C).
+
+### Live-mix run-up correction — approved 2026-10-31
+
+Source: `sprint-change-proposal-2026-10-31.md`, produced/approved through `bmad-correct-course`.
+Scope: live mixing only; no full production restart repair, detector/picker/tag changes or UI rollback.
+The existing 3.10/7.1–7.3 developer specifications remain historical; the following stories implement
+the explicit superseding live contract after architecture/delivery review.
+
+### Story 7.4: Frame-committed blend delivery and genuine origins
+
+As a user,
+I want releases and complete gain/EQ phases to execute at committed frames even when the controller is busy,
+So that a late control tick cannot make my mix jump.
+
+**Acceptance Criteria:**
+
+**Given** a bounded committed release/gain/EQ program,
+**When** the controller is delayed across release/phase boundaries,
+**Then** both render engines execute targets at their audio frames using fixed storage (AD-2/14/20).
+**Given** advanced/different per-deck origins or re-arm,
+**When** scheduling,
+**Then** genuine paired positions and remaining distances are used, without frame0 reset or consumed tempo/jog-history repricing (AD-25/28).
+**Given** reached/late/stalled/EOS observations,
+**When** cleanup runs,
+**Then** outcomes are distinct and no invented deadline is presented as reached.
+**Given** per-control override and three-second hand-back,
+**When** the control resumes,
+**Then** current values ramp to original endpoints without a phase snap or premature handoff (AD-4).
+**Given** legacy/manual snapshots and absent new optional fields,
+**When** consumed,
+**Then** units/default behavior remain compatible; 7.5 alone activates the new audible-intro policy, and full restart repair is not claimed.
+**Given** both target render/frame/PCM evidence,
+**When** validated,
+**Then** boundaries and callback discipline are verified; missing physical evidence remains explicitly unperformed.
+
+**Gate:** architecture review must finalize the bounded delivery/origin contract before development.
+
+### Story 7.5: Audible run-up windows and truthful committed markers
+
+As a user,
+I want the incoming intro to blend gradually across a safe full or extended window,
+So that the audible handoff and displayed window agree.
+
+**Prerequisite:** approved canonical amendments and Story 7.4 delivery/origin contract.
+
+**Acceptance Criteria:**
+
+**Given** usable run-up/selected duration and feasible runway,
+**When** planning/executing,
+**Then** distinct S/A/E and total D=max(W,R) apply; intro gain/EQ are active and handoff is not before the aligned steady beat.
+**Given** an earlier full/extended phrase or bar fit and a later short fit,
+**When** choosing,
+**Then** full/extended classes win before compression while preserving the outgoing safe ceiling.
+**Given** impossible runway or invalid/weak optional signals,
+**When** degrading,
+**Then** reasons are explicit without looping, trimming, pool shrinkage or new analysis waits.
+**Given** a committed deck/track/generation decision,
+**When** either UI view projects timing,
+**Then** actual source-frame S/A/E are shown in the existing strip and stale markers clear; uncommitted previews are clearly estimates.
+**Given** current mix patterns, tempo/re-arm and user controls,
+**When** rendering,
+**Then** complete gain/EQ curves remain continuous and use actual incoming progress, not a shifted zero-origin assumption.
+**Given** the same pool/analysis and both-target evidence,
+**When** compared,
+**Then** picker/no-repeat/tag behavior is unchanged and timing/parity claims match the evidence actually collected.
+
+**Preservation:** approved T/+above− controls, jog sizes, header time, themes, progress-line end=track end and mode gating remain unchanged; no new panels/controls or Android Auto clutter.
 
 

@@ -4,8 +4,13 @@ import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
 import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
 import com.ocbpautomixer.core.audio.AudioEnginePort
+import com.ocbpautomixer.core.audio.BlendControl
+import com.ocbpautomixer.core.audio.BlendOutcome
+import com.ocbpautomixer.core.audio.BlendProgram
 import com.ocbpautomixer.core.audio.CrossfaderCurve
 import com.ocbpautomixer.core.audio.Deck
+import com.ocbpautomixer.core.audio.DeckBlendProgram
+import com.ocbpautomixer.core.audio.DeckProgramFeedback
 import com.ocbpautomixer.core.audio.DeckSchedule
 import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.audio.EqCurve
@@ -13,8 +18,10 @@ import com.ocbpautomixer.core.audio.GainRamp
 import com.ocbpautomixer.core.audio.JogBend
 import com.ocbpautomixer.core.audio.JogBendMath
 import com.ocbpautomixer.core.audio.MixSchedule
+import com.ocbpautomixer.core.audio.ProgramActivation
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.schedule.BarPhaseMath
+import com.ocbpautomixer.core.core.schedule.BlendProgramCompiler
 import com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlanner
 import com.ocbpautomixer.core.core.schedule.DeckEqAutomation
 import com.ocbpautomixer.core.core.schedule.TransitionPattern
@@ -44,12 +51,15 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.coroutineScope
+import kotlin.math.round
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
@@ -345,6 +355,28 @@ class MixerController(
     private var lastArmedCommit: MixCycleOutcome.Committed? = null
 
     /**
+     * Story 7.4 (AD-29): monotonic revision for the committed [BlendProgram] delivery channel. Every
+     * activation carries a strictly higher revision so a render side can never mistake a superseding
+     * program for the one it already holds, and so feedback is correlatable with what control
+     * actually activated. Only ever incremented from the control thread.
+     */
+    private val blendRevision = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /**
+     * Story 7.4 (AD-34): the program control last ACTIVATED for the running blend, or `null` when no
+     * blend program is committed. This is the control-side mirror that lets a mid-blend user
+     * takeover be represented the way AD-34 requires — a mask flip on the same revision — and lets
+     * the AD-4 hand-back ramp back onto the *still-committed* curve instead of a controller
+     * estimate. It is a delivery artifact, never a second mixer state (AD-3): the authoritative
+     * values stay in `MixerState`, and the render side is the only place a program is evaluated.
+     *
+     * Written under [publishLock] by [armBlendProgram] / [republishBlendOwnership] and cleared on
+     * completion/interrupt; read from `Dispatchers.Default` coroutines (hence `@Volatile`).
+     */
+    @Volatile
+    private var activeBlendProgram: BlendProgram? = null
+
+    /**
      * Story 3.11: tracks whether the CURRENTLY-armed transition ([lastArmedCommit], if non-null)
      * has crossed its bar boundary yet — `false` from the moment it is committed until
      * [awaitAudibleBoundary] releases the freed deck ([armCommittedTransition] sets it `true`
@@ -421,6 +453,83 @@ class MixerController(
     private val naturalEosTrackers = ConcurrentHashMap<DeckId, NaturalEndOfStreamTracker>()
 
     val state: StateFlow<MixerState> get() = store.state
+
+    // --- Story 7.5 (AD-35): the committed-blend timing projection (markers) ---
+    //
+    // One controller-owned transient projection keyed by deck/track/program revision/source
+    // generation, set after a blend arm commits (from the same plan the program encodes) and
+    // cleared whenever a blend is withdrawn (completion/interrupt/supersede — every
+    // clearActiveBlendProgram site). Written ONLY on the control thread at arm/cleanup events —
+    // never a polling lane; the UI consumes it read-only (AD-35: the UI evaluates/derives
+    // nothing, it projects the committed decision).
+
+    private val _blendTimingMarkers = MutableStateFlow<Map<DeckId, BlendTimingMarkers>>(emptyMap())
+
+    /** The current committed blend's S/A/E per deck; an entry's absence = no valid projection. */
+    val blendTimingMarkers: StateFlow<Map<DeckId, BlendTimingMarkers>>
+        get() = _blendTimingMarkers.asStateFlow()
+
+    private fun publishBlendTimingMarkers(
+        revision: Long,
+        plan: TransitionPlan,
+        preRollFrames: Long,
+        playingDeckId: DeckId,
+        freedDeckId: DeckId,
+        playingTrackId: Long,
+        freedTrackId: Long,
+        // Review patch (2026-11-07): the conversion MUST use the committed tempos the plan/program
+        // were built with — reading the live store here would ratio the S/A/E source frames by a
+        // tempo that may have moved between decide() and this publish (AD-30's named pattern).
+        playingCommittedTempo: Float,
+        incomingCommittedTempo: Float,
+    ) {
+        val startPlan = plan.startBoundaryFrame
+        val endPlan = plan.phases.last().outgoing.endFrame
+        val totalPlan = (endPlan - startPlan).coerceAtLeast(0L)
+        // The single conversion lane's convention (previewMixStartFrame / AD-25): plan-space
+        // audible frames -> the deck's own SOURCE frames at that deck's COMMITTED tempo.
+        val sourceFrame = { audible: Long, tempo: Float ->
+            round(audible * tempo.toDouble()).toLong()
+        }
+        val markers = buildMap<DeckId, BlendTimingMarkers> {
+            // Outgoing deck: the blend window [S, E] maps into its own source frames.
+            put(
+                playingDeckId,
+                BlendTimingMarkers(
+                    deckId = playingDeckId,
+                    trackId = playingTrackId,
+                    programRevision = revision,
+                    sourceGeneration = audioEnginePort.deckSourceGeneration(playingDeckId),
+                    startSourceFrame = sourceFrame(startPlan, playingCommittedTempo),
+                    // A belongs to the INCOMING grid; the outgoing strip shows S/E only.
+                    alignmentSourceFrame = null,
+                    endSourceFrame = sourceFrame(endPlan, playingCommittedTempo),
+                ),
+            )
+            // Incoming deck: the blend runs over its own intro window. Only a genuinely
+            // fresh deck (audible origin 0) gets a committed entry — anything else would need
+            // an invented source mapping, which AD-30/AD-35 forbid (estimates stay estimates).
+            if (audioEnginePort.audiblePositionFrames(freedDeckId) == 0L) {
+                put(
+                    freedDeckId,
+                    BlendTimingMarkers(
+                        deckId = freedDeckId,
+                        trackId = freedTrackId,
+                        programRevision = revision,
+                        sourceGeneration = audioEnginePort.deckSourceGeneration(freedDeckId),
+                        // S is the incoming deck's own frame 0.
+                        startSourceFrame = 0L,
+                        // A = the steady downbeat, at local R (= preRoll) audible frames.
+                        alignmentSourceFrame = sourceFrame(preRollFrames, incomingCommittedTempo),
+                        // E at local D = the total duration.
+                        endSourceFrame = sourceFrame(totalPlan, incomingCommittedTempo),
+                    ),
+                )
+            }
+        }
+        _blendTimingMarkers.value = markers
+    }
+
 
     // --- Story 3.2 Task 4: the committed-schedule publisher (AD-20) ---
     //
@@ -1424,6 +1533,9 @@ class MixerController(
     private fun completeStopDeckCore(deckId: DeckId) {
         val deck = decks[deckId] ?: return
         deck.stop()
+        // Story 7.4 (AD-30/AD-32): stop is a decode-source discontinuity AND the end of any committed
+        // blend for this deck - withdraw the program entry before the clear bumps the generation.
+        audioEnginePort.cancelBlendProgram(deckId)
         audioEnginePort.clearDecodedTrackSource(deckId)
         store.dispatch(Command.DeckStopped(deckId))
         // Story 5.13 (AC-7): a torn-down deck carries no jog bend — revoke it + its ledger.
@@ -1620,6 +1732,9 @@ class MixerController(
         // Story 2.19: publish this deck's recomputed 3-band coefficients to the audio engine —
         // previously this only ever reached the reducer/UI, never the render side.
         publishEqCoefficients(deckId)
+        // Story 7.4 (AD-34): the taken band is masked in the committed blend's ownership mask, so
+        // the render side evaluates these authoritative coefficients instead of the program's curve.
+        ownBlendControl(deckId, BlendControl.forBand(band))
         val key = deckId to band
         eqResumeJobs[key]?.cancel()
         eqResumeJobs[key] = scope.launch {
@@ -1627,7 +1742,7 @@ class MixerController(
             // review, code review 2026-09-15: cooperative checkpoint — a reset/stop that cancels
             // a timer already past its delay must not let this dispatch re-light the flag.
             coroutineContext.ensureActive()
-            store.dispatch(Command.EqAutomationResumed(deckId, band))
+            resumeEqAutomation(deckId, band)
         }
     }
 
@@ -2133,6 +2248,16 @@ class MixerController(
         // interrupt any armed transition (see onSeekRequested's fix-3 KDoc) - the existing
         // candidate/plan stays intact and self-corrects against the newly-reset audible position.
         publishScheduleIfDue(deckId)
+        // Review patch (2026-11-07, AD-35 stale-clear): the seek bumps this deck's source
+        // generation AND repositions it, so the ACTIVE blend's committed window no longer
+        // describes this deck (the engine generation-fences its program entry). The committed
+        // marker projection must not outlive the event - UI-side only the trackId check exists,
+        // so without this the strip would keep asserting "committed mix window shown" for a
+        // blend the render side has dropped. Deeper program teardown/re-arm policy on seek is
+        // 7.4-owned and deliberately untouched (deferred-work entry).
+        if (activeBlendProgram?.programFor(deckId) != null) {
+            _blendTimingMarkers.value = emptyMap()
+        }
     }
 
     /**
@@ -2211,6 +2336,10 @@ class MixerController(
     fun onGainChanged(deckId: DeckId, value: Float) {
         store.dispatch(Command.DeckGainChanged(deckId, value, isUserInitiated = true))
         publishHoldEnvelope(deckId, value)
+        // Story 7.4 (AD-34): a user drag during a committed blend is represented as an ownership
+        // mask flip on the SAME revision — the render side then evaluates this hold instead of the
+        // program's curve, and never a product of the two.
+        ownBlendControl(deckId, BlendControl.GAIN)
         gainResumeJobs[deckId]?.cancel()
         gainResumeJobs[deckId] = scope.launch {
             delay(automationResumeDelayMs)
@@ -2259,6 +2388,13 @@ class MixerController(
      */
     private suspend fun resumeGainAutomation(deckId: DeckId) {
         coroutineContext.ensureActive() // review, code review 2026-09-15: defense-in-depth for the post-delay entry
+        // Story 7.4 (AD-34): a deck inside a committed blend program rejoins the PROGRAM's curve,
+        // not the UI mirror in [automationEnvelopes] (which only ever carries the arm-time phase).
+        val programmed = activeBlendProgram?.programFor(deckId)
+        if (programmed != null) {
+            resumeGainAutomationOntoBlendProgram(deckId, programmed)
+            return
+        }
         val automationRamp = automationEnvelopes[deckId]
         val held = store.state.value.decks[deckId]?.gain?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f
         val start = audioEnginePort.audiblePositionFrames(deckId).coerceAtLeast(0L)
@@ -2329,6 +2465,93 @@ class MixerController(
     /** Story 2.26: cancels the pending gain automation-resume timer for [deckId], if any. */
     private fun cancelGainResumeJobs(deckId: DeckId) {
         gainResumeJobs.remove(deckId)?.cancel()
+    }
+
+    /**
+     * Story 7.4 (AD-34): the AD-4 three-second hand-back for a deck whose gain the user took over
+     * inside a committed blend.
+     *
+     * The endpoint is read from the **committed program's own curve** at the resume window's end
+     * frame — the "original still-future endpoint" AD-34 requires — never from a re-planned phase,
+     * never a wall-clock extrapolation, and never a mirrored state position. The sequence:
+     * 1. publish a resume ramp (the deck's gain channel is masked, so the render side is reading
+     *    exactly this envelope) from the value the user left it at to the curve's value at `end`;
+     * 2. glide the state value in stepwise user-initiated dispatches (the same fader-follows-ramp
+     *    discipline as the legacy hand-back, so the glow does not claim automation mid-climb);
+     * 3. at `end`, land on the curve's value for the frame actually reached (no step if the tick
+     *    overshot), then clear the mask — from that frame the render side evaluates the curve again
+     *    with no phase snap and no premature handoff.
+     *
+     * A completion/interrupt that withdraws the program aborts the hand-back instead of publishing
+     * over whatever replaced it (the same liveness fence the legacy path applies).
+     */
+    private suspend fun resumeGainAutomationOntoBlendProgram(deckId: DeckId, deckProgram: DeckBlendProgram) {
+        val revision = activeBlendProgram?.revision ?: return
+        if (!blendProgramActiveAt(deckId, revision)) return
+        val held = store.state.value.decks[deckId]?.gain?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f
+        val start = audioEnginePort.audiblePositionFrames(deckId).coerceAtLeast(0L)
+        val end = start + GAIN_RESUME_RAMP_FRAMES
+        val target = deckProgram.gain.gainAt(end).coerceIn(0f, 1f)
+        publishEnvelopeChangeAndRecord(deckId, GainRamp(start, end, held, target), record = false) {
+            blendProgramActiveAt(deckId, revision)
+        }
+        if (!blendProgramActiveAt(deckId, revision)) return
+        glideGainValue(deckId, held, target)
+        awaitAudibleBoundary(deckId, end)
+        if (!blendProgramActiveAt(deckId, revision)) return
+        val landing = audioEnginePort.audiblePositionFrames(deckId).coerceAtLeast(end)
+        val landingGain = deckProgram.gain.gainAt(landing).coerceIn(0f, 1f)
+        if (landingGain != target) {
+            // Bounded one-frame correction: the tick can overshoot `end`, and the curve is moving.
+            publishEnvelopeChangeAndRecord(deckId, GainRamp(landing, landing + 1L, target, landingGain), record = false) {
+                blendProgramActiveAt(deckId, revision)
+            }
+            if (!blendProgramActiveAt(deckId, revision)) return
+        }
+        releaseBlendControl(deckId, BlendControl.GAIN)
+        store.dispatch(Command.GainAutomationResumed(deckId))
+    }
+
+    /**
+     * Story 7.4 (AD-34): the AD-4 hand-back for one EQ band the user took over inside a committed
+     * blend. With no program (or no committed curve for the band) this is exactly the pre-7.4
+     * behaviour: just re-engage the flag. Inside a blend the band's authoritative value glides onto
+     * the committed curve's value at the resume window's end, and only then is the mask released —
+     * so the band rejoins the remaining curve instead of snapping onto it.
+     */
+    private suspend fun resumeEqAutomation(deckId: DeckId, band: EqBand) {
+        val program = activeBlendProgram
+        val curve = program?.programFor(deckId)?.eq?.get(band)
+        if (program == null || curve == null) {
+            store.dispatch(Command.EqAutomationResumed(deckId, band))
+            return
+        }
+        val revision = program.revision
+        val from = store.state.value.decks[deckId]?.eq?.valueFor(band)?.coerceIn(0f, 1f) ?: 0.5f
+        val start = audioEnginePort.audiblePositionFrames(deckId).coerceAtLeast(0L)
+        val target = curve.valueAt(start + EQ_RESUME_RAMP_FRAMES).coerceIn(0f, 1f)
+        val steps = EQ_GLIDE_STEPS
+        for (step in 1..steps) {
+            coroutineContext.ensureActive()
+            if (!blendProgramActiveAt(deckId, revision)) return
+            val t = step.toFloat() / steps.toFloat()
+            glideEqBandValue(deckId, band, from + t * (target - from))
+            if (step < steps) delay(EQ_GLIDE_STEP_DELAY_MS)
+        }
+        if (!blendProgramActiveAt(deckId, revision)) return
+        // Land on the committed curve's value for the frame actually reached, then release the mask:
+        // the render side resumes the curve at that same value (its knot is <= one knot-spacing away).
+        val landing = audioEnginePort.audiblePositionFrames(deckId)
+        glideEqBandValue(deckId, band, curve.valueAt(landing).coerceIn(0f, 1f))
+        releaseBlendControl(deckId, BlendControl.forBand(band))
+        store.dispatch(Command.EqAutomationResumed(deckId, band))
+    }
+
+    /** Dispatches one hand-back EQ step as a USER-initiated move (the glow stays off until the
+     *  resume lands, mirroring [glideGainValue]) and republishes the band's coefficients. */
+    private fun glideEqBandValue(deckId: DeckId, band: EqBand, value: Float) {
+        store.dispatch(Command.DeckEqChanged(deckId, band, value.coerceIn(0f, 1f), isUserInitiated = true))
+        publishEqCoefficients(deckId)
     }
 
     /**
@@ -2674,6 +2897,10 @@ class MixerController(
                     phraseMap = PhraseMapDoc.decode(playingAnalysis?.phraseMapDoc, playingGrid),
                     outroAnatomy = OutroAnatomyDoc.decode(playingAnalysis?.outroAnatomyDoc),
                 ),
+                // Story 7.5: the computed preRoll IS the incoming run-up R — the distance from the
+                // deck's start to its first steady downbeat in the deck's audible space at the
+                // committed tempo. The planner owns S = A − R / D = max(W, R) from here on.
+                incomingRunUpFrames = preRollFrames,
             )
             var transitionPlan = structureDecision?.plan
             if (transitionPlan == null) {
@@ -2692,17 +2919,41 @@ class MixerController(
             val freshNow = audioEnginePort.audiblePositionFrames(playingDeckId)
             val shortWindow = transitionPlan.phases.last().outgoing.endFrame - transitionPlan.startBoundaryFrame <
                 transitionPollIntervalMs * 48L * 2L
-            val unavailablePreRoll = preRollFrames > (transitionPlan.startBoundaryFrame - freshNow).coerceAtLeast(0L)
-            if (structureDecision.record.mode == "prompt" || shortWindow || unavailablePreRoll) {
+            // Story 7.5: the audible-policy plan carries S = A - R in its OWN start boundary, and
+            // the deck starts / goes audibly live exactly at S — there is no separate early-start
+            // pre-roll left for the plan to rescue, so the check collapses to "has the audible
+            // blend start already passed" (bounded revalidation between decide() and arm; the
+            // planner itself guarantees S >= audibleNow at decision time). The prompt rebuild
+            // below stays as-is: classic shape, preRoll 0, survival floor.
+            val startAlreadyPassed = transitionPlan.startBoundaryFrame < freshNow
+            if (structureDecision.record.mode == "prompt" || shortWindow || startAlreadyPassed) {
                 val start = maxOf(freshNow, transitionPlan.startBoundaryFrame)
                 val end = maxOf(transitionPlan.phases.last().outgoing.endFrame,
                     start + StructureAwareTransitionPlanner.PROMPT_ENVELOPE_FLOOR_FRAMES)
                 transitionPlan = TransitionPlan(start, com.ocbpautomixer.core.core.schedule.ClassicCrossfadePattern.buildPhases(start, end - start))
                 preRollFrames = 0L
+                val startMoved = start != structureDecision.record.startAudibleFrame
                 structureDecision = structureDecision.copy(plan = transitionPlan, record = structureDecision.record.copy(
                     startAudibleFrame = start, endAudibleFrame = end,
-                    mode = if (start != structureDecision.record.startAudibleFrame) "prompt" else structureDecision.record.mode,
-                    patternId = "classic-crossfade", incomingPreRollFrames = 0L))
+                    mode = if (startMoved) "prompt" else structureDecision.record.mode,
+                    patternId = "classic-crossfade", incomingPreRollFrames = 0L,
+                    // Review patch (2026-11-07): provenance is branch-aware. (1) The requested
+                    // duration stays what the PLANNER requested (never overwritten with the
+                    // executed `end - start` — AD-35 wants requested-vs-actual distinguishable);
+                    // the executed length is still `endAudibleFrame - startAudibleFrame`.
+                    // (2) Who says "prompt" depends on WHY the rebuild fired: a genuinely passed
+                    // deadline reports the prompt outcome + deadline reason; the cadence-floor /
+                    // already-prompt paths keep the planner's own outcome and reason.
+                    alignmentAudibleFrame = if (startMoved) null else structureDecision.record.alignmentAudibleFrame,
+                    selectionOutcome = when {
+                        startMoved -> "prompt"
+                        else -> structureDecision.record.selectionOutcome
+                    },
+                    degradeReason = when {
+                        startMoved -> "deadline passed before commit: emergency prompt exit"
+                        shortWindow -> "window below the per-phase delivery cadence floor: boundary safety rebuild"
+                        else -> structureDecision.record.degradeReason
+                    }))
             }
             val phases = transitionPlan.phases
             val scheduledPlan = outcome.plan.copy(structureSchedule = structureDecision.record.copy(incomingPreRollFrames = preRollFrames))
@@ -2715,99 +2966,60 @@ class MixerController(
             // [automationEnvelopes] atomically with the render publish (same critical section) —
             // a concurrent gain-resume hand-back can no longer observe a torn publish-without-record
             // and overwrite a freshly armed ramp with its own.
-            if (preRollFrames == 0L && transitionPlan.startBoundaryFrame <= audioEnginePort.audiblePositionFrames(playingDeckId)) {
-                // Incoming is armed silent before release; outgoing can only fade after release.
+            val armAttemptRevision = blendRevision.get() + 1L // consumed by the arm call below (P14, review 2026-11-07)
+            val programRevision = armBlendProgram(transitionPlan, preRollFrames, playingDeckId, freedDeckId)
+            if (programRevision >= 0L) {
+                // Story 7.4 (AD-29/AD-34): these publishes + records are the UI's true-state mirror
+                // and the AD-4 hand-back endpoint only. The engine treats RenderSnapshot.envelopes as
+                // inert for a program deck, so they cannot steer the blend - the committed program
+                // does. No EQ snap/glide runs for a program blend: its EQ is compiled into the
+                // program as coefficients (AD-31).
+                // Story 7.5: the plan's shape IS the audible-policy shape (start = S, envelope
+                // D = max(W, R)), already expressed in each deck's own space - the mirrors carry
+                // the UNSHIFTED curves (what the program evaluates; a shift here would recreate
+                // the silent run-up on the UI's gain readback only).
+                publishEnvelopeChangeAndRecord(playingDeckId, phases.first().outgoing)
                 publishEnvelopeChangeAndRecord(freedDeckId, phases.first().incoming)
-                startHeldDeck(freedDeckId)
-                immediateIncomingStarted = true
-                armedTransitionBoundaryCrossed = true
-            }
-            publishEnvelopeChangeAndRecord(playingDeckId, phases.first().outgoing)
-            coroutineContext.ensureActive()
-            // Story 3.10 F3: shift the incoming fade-in by the pre-roll so it spans
-            // [preRoll, preRoll + window) in the incoming deck's OWN audible space (the deck is
-            // started preRoll frames before the boundary). At preRoll == 0 shiftedBy returns the
-            // legacy ramp byte-identical (GainRamp(0, window, 0, 1)).
-            publishEnvelopeChangeAndRecord(freedDeckId, phases.first().incoming.shiftedBy(preRollFrames))
-            // Story 2.26 (gain fader): mirror BOTH decks' TRUE automation envelopes into state
-            // (Command.DeckGainEnvelopeChanged) — the fader's readback rides the live envelope
-            // value while automation drives, and the 3 s hand-back ramps toward these recorded
-            // ramps. The GAIN flag engages now so the glow lights with the fade; a later user drag
-            // drops it (AD-4) and the take-over is superseding by design (resume timers were
-            // cancelled above).
-            store.dispatch(Command.DeckGainEnvelopeChanged(playingDeckId, phases.first().outgoing))
-            store.dispatch(Command.DeckGainEnvelopeChanged(freedDeckId, phases.first().incoming.shiftedBy(preRollFrames)))
-            store.dispatch(Command.GainAutomationResumed(playingDeckId))
-            store.dispatch(Command.GainAutomationResumed(freedDeckId))
-            // Mix-patterns: snap each deck's EQ-automation bands to the first phase's start values
-            // NOW (before the deferred start) so the curve is live the moment the incoming deck
-            // sounds — e.g. pattern 2's inbound low-end cut lands at arm, not at the boundary.
-            setEqAutomationNow(playingDeckId, phases.first().outgoingEq)
-            setEqAutomationNow(freedDeckId, phases.first().incomingEq?.shiftedBy(preRollFrames))
-            // Story 2.24: the persistent "Next track in N bars." line is intentionally NOT
-            // dispatched — the always-on scheduling message was removed per the project owner's
-            // request (W6). Other transient status messages still flow via DeckMessage below.
-
-            // DEFERRED START: hold the committed candidate silent until the playing deck's TRUE
-            // render-side position crosses the planned bar boundary (Story 2.13's position -
-            // never the decode-ahead proxy). Story 3.10 F3: when phase-rolling, the deck starts
-            // (silent) preRoll frames EARLY so it is on-bar at the boundary; the cross-point is
-            // clamped at 0 (a candidate whose grid anchor exceeds the remaining runway starts
-            // immediately — rare, and strictly better than today's sample-0 misalignment).
-            val startAt = if (preRollFrames > 0L) (transitionPlan.startBoundaryFrame - preRollFrames).coerceAtLeast(0L) else transitionPlan.startBoundaryFrame
-            awaitAudibleBoundary(playingDeckId, startAt)
-            coroutineContext.ensureActive()
-            logObs("MIX CYCLE: bar boundary crossed at ${frameLabel(startAt)} — releasing deck $freedDeckId (phase-roll $preRollFrames pre-roll)")
-            // Story 3.11: from here on this arm is genuinely mid-fade ("windowed") — a stray
-            // requestMixCycle call (only ever a racing loop-continuation; user paths already
-            // interrupted before reaching requestMixCycle) must no-op rather than supersede it.
-            armedTransitionBoundaryCrossed = true
-            if (!immediateIncomingStarted) startHeldDeck(freedDeckId)
-
-            // MIX-PATTERN PHASE LOOP: phase 1's envelopes are already armed above; each later
-            // phase's ramps are published as the loop reaches it. Ramps HOLD their start value
-            // below their start frame, so publishing slightly early or late stays value-continuous
-            // at the musical boundary (phase N+1's start value == phase N's end value by plan
-            // construction). Each phase glides its EQ automation in PARALLEL with the boundary
-            // await (the paced lane runs as a child of this coroutine, so interruption cancels it
-            // with the cycle). The final iteration's await is the completion point: the LAST
-            // phase's outgoing ramp has fully faded. For the classic single-phase plan this loop
-            // is a no-op re-arm of identical ramps followed by the same completion await as ever.
-            for ((index, phase) in phases.withIndex()) {
-                coroutineContext.ensureActive()
-                if (index > 0) {
-                    logObs("MIX CYCLE: entering phase $index at ${frameLabel(phase.startFrame)} — publishing swap envelopes")
-                    publishEnvelopeChangeAndRecord(playingDeckId, phase.outgoing)
-                    publishEnvelopeChangeAndRecord(freedDeckId, phase.incoming.shiftedBy(preRollFrames))
-                    store.dispatch(Command.DeckGainEnvelopeChanged(playingDeckId, phase.outgoing))
-                    store.dispatch(Command.DeckGainEnvelopeChanged(freedDeckId, phase.incoming.shiftedBy(preRollFrames)))
-                    coroutineContext.ensureActive()
+                store.dispatch(Command.DeckGainEnvelopeChanged(playingDeckId, phases.first().outgoing))
+                store.dispatch(Command.DeckGainEnvelopeChanged(freedDeckId, phases.first().incoming))
+                store.dispatch(Command.GainAutomationResumed(playingDeckId))
+                store.dispatch(Command.GainAutomationResumed(freedDeckId))
+                // Story 7.5 (AD-35): the committed decision is now projected for the UI markers -
+                // same plan, converted once, keyed by the program revision just activated.
+                publishBlendTimingMarkers(
+                    revision = programRevision,
+                    plan = transitionPlan,
+                    preRollFrames = preRollFrames,
+                    playingDeckId = playingDeckId,
+                    freedDeckId = freedDeckId,
+                    playingTrackId = outcome.plan.playingTrackId,
+                    freedTrackId = outcome.plan.chosenTrackId,
+                    playingCommittedTempo = tempo,
+                    incomingCommittedTempo = incomingCommittedTempo,
+                )
+                val startAlreadyPassed = preRollFrames == 0L &&
+                    transitionPlan.startBoundaryFrame <= audioEnginePort.audiblePositionFrames(playingDeckId)
+                if (startAlreadyPassed) {
+                    startHeldDeck(freedDeckId)
+                    immediateIncomingStarted = true
+                    armedTransitionBoundaryCrossed = true
                 }
-                setEqAutomationNow(playingDeckId, phase.outgoingEq)
-                // Phase-rolled transitions shift the incoming deck's automation by the pre-roll so
-                // the curves align with the deck's own audible space (it started pre-roll frames
-                // before the boundary) — the same transform the gain ramps undergo above.
-                val freedEq = phase.incomingEq?.shiftedBy(preRollFrames)
-                setEqAutomationNow(freedDeckId, freedEq)
-                coroutineScope {
-                    launch {
-                        glideEqAutomation(
-                            deckId = playingDeckId,
-                            automation = phase.outgoingEq,
-                            fromAudible = phase.startFrame,
-                            toAudible = phase.outgoing.endFrame,
-                        )
-                    }
-                    launch {
-                        glideEqAutomation(
-                            deckId = freedDeckId,
-                            automation = freedEq,
-                            fromAudible = phase.incoming.startFrame + preRollFrames,
-                            toAudible = phase.incoming.endFrame + preRollFrames,
-                        )
-                    }
-                    awaitAudibleBoundary(playingDeckId, phase.outgoing.endFrame)
-                }
+                observeBlendProgram(transitionPlan, playingDeckId, freedDeckId, preRollFrames, immediateIncomingStarted)
+            } else {
+                // Story 7.5 (review 2026-11-07): the per-phase delivery extracted for readable
+                // indentation; it publishes the SAME committed shapes the program delivery
+                // carries (see the helper's KDoc).
+                deliverLegacyPerPhase(
+                    transitionPlan = transitionPlan,
+                    preRollFrames = preRollFrames,
+                    playingDeckId = playingDeckId,
+                    freedDeckId = freedDeckId,
+                    armAttemptRevision = armAttemptRevision,
+                    playingCommittedTempo = tempo,
+                    incomingCommittedTempo = incomingCommittedTempo,
+                    playingTrackId = outcome.plan.playingTrackId,
+                    freedTrackId = outcome.plan.chosenTrackId,
+                )
             }
 
             // COMPLETION: once the last phase's outgoing ramp has fully faded, stop the outgoing
@@ -2821,6 +3033,9 @@ class MixerController(
             // Story 2.26: the outgoing deck is stopping — any gain resume timer on it is moot.
             cancelGainResumeJobs(playingDeckId)
             completeStopDeckCore(playingDeckId)
+            // Story 7.4 (AD-32): the program is finished with this deck; withdraw the control-side
+            // mirror. The render side keeps its own per-deck latch, so the faded deck stays faded.
+            clearActiveBlendProgram()
             revokeAllEnvelopes()
             armed = false
             // Tempo-change re-anchor: the transition is over - nothing is armed anymore.
@@ -2862,6 +3077,7 @@ class MixerController(
                 cancelGainResumeJobs(d)
             }
             runCatching { revokeAllEnvelopes() }
+            clearActiveBlendProgram()
             logObs("MIX CYCLE: completion teardown failed — ${e::class.simpleName}: ${e.message} — disengaging auto-DJ (dead-stop hardened)")
             runCatching {
                 store.dispatch(Command.AutoDjEngagedChanged(false))
@@ -2872,10 +3088,331 @@ class MixerController(
             if (armed && generation == armedGeneration) {
                 lastArmedCommit = null
                 armedTransitionBoundaryCrossed = false
+                clearActiveBlendProgram()
                 revokeAllEnvelopes()
             }
         }
     }
+
+    /**
+     * Story 7.4 (AD-34): the user has taken [control] on [deckId] mid-blend — flip that control's
+     * bit in the program's ownership mask and republish the WHOLE record with the SAME revision, so
+     * the render side evaluates the authoritative user value for that control only and every
+     * unmasked control keeps its identity (AD-34: "a mask flip is the sole representation of an
+     * override"). Never a throw into the UI path; an engine that rejects the republish is logged and
+     * the blend keeps its previous mask (the takeover still reaches state through the reducer, so
+     * the UI stays true — only the audio side's mask lags, which is disclosed in the log).
+     */
+    private fun ownBlendControl(deckId: DeckId, control: BlendControl) =
+        republishBlendOwnership(deckId, control, owned = true)
+
+    /** Story 7.4 (AD-34): the 3 s hand-back has rejoined the committed curve — drop the mask bit. */
+    private fun releaseBlendControl(deckId: DeckId, control: BlendControl) =
+        republishBlendOwnership(deckId, control, owned = false)
+
+    private fun republishBlendOwnership(deckId: DeckId, control: BlendControl, owned: Boolean) {
+        synchronized(publishLock) {
+            val program = activeBlendProgram ?: return
+            val deckProgram = program.programFor(deckId) ?: return
+            if (deckProgram.isOwned(control) == owned) return
+            val updatedOwned = if (owned) {
+                deckProgram.ownedControls + control
+            } else {
+                deckProgram.ownedControls - control
+            }
+            val rebuiltDeck = DeckBlendProgram(
+                sourceGeneration = deckProgram.sourceGeneration,
+                sourceOriginFrames = deckProgram.sourceOriginFrames,
+                audibleOriginFrames = deckProgram.audibleOriginFrames,
+                gain = deckProgram.gain,
+                eq = deckProgram.eq,
+                ownedControls = updatedOwned,
+            )
+            // AD-34: revision identity is unchanged — a mask flip is not a new blend, and the
+            // unmasked controls' committed curves are carried through untouched.
+            val rebuilt = BlendProgram(
+                revision = program.revision,
+                gate = program.gate,
+                decks = program.decks + (deckId to rebuiltDeck),
+            )
+            val activation = runCatching { audioEnginePort.activateBlendProgram(rebuilt) }
+                .getOrElse { ProgramActivation.Rejected("mask republish threw ${it::class.simpleName}: ${it.message}") }
+            when (activation) {
+                is ProgramActivation.Activated -> {
+                    activeBlendProgram = rebuilt
+                    logObs(
+                        "MIX CYCLE: blend program revision ${rebuilt.revision} ownership mask " +
+                            "${if (owned) "taken" else "handed back"} for $deckId $control",
+                    )
+                }
+                is ProgramActivation.Rejected -> logObs(
+                    "MIX CYCLE: blend ownership mask for $deckId $control not delivered " +
+                        "(${activation.reason}) — the blend keeps its previous mask",
+                )
+            }
+        }
+    }
+
+    /** True while [deckId] still has a committed program at [revision] — the hand-back's liveness
+     *  fence: a completion/interrupt that withdrew the program must abort the hand-back instead of
+     *  publishing over whatever took its place. */
+    private fun blendProgramActiveAt(deckId: DeckId, revision: Long): Boolean {
+        val program = activeBlendProgram ?: return false
+        return program.revision == revision && program.programFor(deckId) != null
+    }
+
+    /** Story 7.4: forgets the committed program (completion/interrupt). The render side keeps its
+     *  per-deck latch, so withdrawing never un-mutes a deck that was faded (AD-32). */
+    private fun clearActiveBlendProgram() {
+        synchronized(publishLock) { activeBlendProgram = null }
+        // Story 7.5 (AD-35): every blend withdrawal also drops the marker projection in the same
+        // event - a stale committed window must not outlive its blend by even a tick.
+        _blendTimingMarkers.value = emptyMap()
+    }
+
+    /**
+     * Story 7.4 (AD-29/AD-30/AD-32): delivers the WHOLE blend as one committed [BlendProgram].
+     *
+     * Returns the activated program's revision on success — this method then owns observation
+     * and cleanup. `-1L` means the engine cannot take a program (the port's default rejects, as
+     * does a real engine for a stale generation or an unrepresentable shape); the caller then runs
+     * the legacy per-phase publication, now delivering the SAME Story 7.5 plan geometry through
+     * per-phase publishes.
+     */
+    /**
+     * Story 7.5 (review 2026-11-07): the per-phase (program-rejected engines) delivery, extracted
+     * from the arm's legacy `else` branch for readable indentation. It projects the committed
+     * marker decision FIRST (before any late-start release, so the fresh-origin check sees the
+     * deck still at frame 0), publishes the SAME unshifted committed shapes the program delivery
+     * carries (the plan's own spans are already per-deck — see `deliverLegacyPerPhase`'s story
+     * note in the story file), and then waits the boundaries out exactly as before.
+     */
+    private suspend fun deliverLegacyPerPhase(
+        transitionPlan: TransitionPlan,
+        preRollFrames: Long,
+        playingDeckId: DeckId,
+        freedDeckId: DeckId,
+        armAttemptRevision: Long,
+        playingCommittedTempo: Float,
+        incomingCommittedTempo: Float,
+        playingTrackId: Long,
+        freedTrackId: Long,
+    ) {
+        val phases = transitionPlan.phases
+        var immediateIncomingStarted = false
+        // Story 7.5 (AD-35): project the committed decision BEFORE the possible late start
+        // below — a callback that advances the freshly-started deck off frame 0 would
+        // otherwise disable the fresh-origin entry for the whole blend (review 2026-11-07).
+        publishBlendTimingMarkers(
+            revision = armAttemptRevision,
+            plan = transitionPlan,
+            preRollFrames = preRollFrames,
+            playingDeckId = playingDeckId,
+            freedDeckId = freedDeckId,
+            playingTrackId = playingTrackId,
+            freedTrackId = freedTrackId,
+            playingCommittedTempo = playingCommittedTempo,
+            incomingCommittedTempo = incomingCommittedTempo,
+        )
+        if (preRollFrames == 0L && transitionPlan.startBoundaryFrame <= audioEnginePort.audiblePositionFrames(playingDeckId)) {
+            // Late start: the audible blend start (the plan's own start boundary) is already
+            // behind the playing deck, so the incoming deck releases NOW (Story 7.5: the
+            // released curve is audibly live from its own start).
+            publishEnvelopeChangeAndRecord(freedDeckId, phases.first().incoming)
+            startHeldDeck(freedDeckId)
+            immediateIncomingStarted = true
+            armedTransitionBoundaryCrossed = true
+        }
+        publishEnvelopeChangeAndRecord(playingDeckId, phases.first().outgoing)
+        coroutineContext.ensureActive()
+        // Story 7.5: the plan's geometry already spans [S, S+D) in each deck's own space, so
+        // the per-phase delivery publishes the curves UNSHIFTED — the plan start IS the
+        // deck-start frame and no separate pre-roll hold exists (see startAt below). At
+        // run-up 0 this is byte-identical to the pre-7.5 published ramp (GainRamp(0, window, 0, 1)).
+        publishEnvelopeChangeAndRecord(freedDeckId, phases.first().incoming)
+        // Story 2.26 (gain fader): mirror BOTH decks' TRUE automation envelopes into state
+        // (Command.DeckGainEnvelopeChanged) — the fader's readback rides the live envelope
+        // value while automation drives, and the 3 s hand-back ramps toward these recorded
+        // ramps. The GAIN flag engages now so the glow lights with the fade; a later user drag
+        // drops it (AD-4) and the take-over is superseding by design (resume timers were
+        // cancelled above).
+        store.dispatch(Command.DeckGainEnvelopeChanged(playingDeckId, phases.first().outgoing))
+        store.dispatch(Command.DeckGainEnvelopeChanged(freedDeckId, phases.first().incoming))
+        store.dispatch(Command.GainAutomationResumed(playingDeckId))
+        store.dispatch(Command.GainAutomationResumed(freedDeckId))
+        // Mix-patterns: snap each deck's EQ-automation bands to the first phase's start values
+        // NOW (before the deferred start) so the curve is live the moment the incoming deck
+        // sounds — e.g. pattern 2's inbound low-end cut lands at arm, not at the boundary.
+        setEqAutomationNow(playingDeckId, phases.first().outgoingEq)
+        setEqAutomationNow(freedDeckId, phases.first().incomingEq)
+        // Story 2.24: the persistent "Next track in N bars." line is intentionally NOT
+        // dispatched — the always-on scheduling message was removed per the project owner's
+        // request (W6). Other transient status messages still flow via DeckMessage below.
+
+        // DEFERRED START: hold the committed candidate silent until the playing deck's TRUE
+        // render-side position crosses the plan's start boundary (Story 2.13's position - never
+        // the decode-ahead proxy). Story 3.10 F3: when phase-rolling, the deck starts
+        // (silent) preRoll frames EARLY so it is on-bar at the boundary; the cross-point is
+        // clamped at 0 (a candidate whose grid anchor exceeds the remaining runway starts
+        // immediately — rare, and strictly better than a sample-0 misalignment).
+        // Story 7.5: the plan's own start boundary IS the deck-start frame (Audible Blend
+        // Start S for policy plans, A for run-up-0 plans) — never subtract the pre-roll again
+        // (double-shift trap: boundary - preRoll would start the deck 2R early).
+        val startAt = transitionPlan.startBoundaryFrame.coerceAtLeast(0L)
+        awaitAudibleBoundary(playingDeckId, startAt)
+        coroutineContext.ensureActive()
+        logObs("MIX CYCLE: audible blend start crossed at ${frameLabel(startAt)} — releasing deck $freedDeckId (run-up R = $preRollFrames, Audible Blend Start S = plan start, per Story 7.5)")
+        // Story 3.11: from here on this arm is genuinely mid-fade ("windowed") — a stray
+        // requestMixCycle call (only ever a racing loop-continuation; user paths already
+        // interrupted before reaching requestMixCycle) must no-op rather than supersede it.
+        armedTransitionBoundaryCrossed = true
+        if (!immediateIncomingStarted) startHeldDeck(freedDeckId)
+
+        // MIX-PATTERN PHASE LOOP: phase 1's envelopes are already armed above; each later
+        // phase's ramps are published as the loop reaches it. Ramps HOLD their start value
+        // below their start frame, so publishing slightly early or late stays value-continuous
+        // at the musical boundary (phase N+1's start value == phase N's end value by plan
+        // construction). Each phase glides its EQ automation in PARALLEL with the boundary
+        // await (the paced lane runs as a child of this coroutine, so interruption cancels it
+        // with the cycle). The final iteration's await is the completion point: the LAST
+        // phase's outgoing ramp has fully faded. For the classic single-phase plan this loop
+        // is a no-op re-arm of identical ramps followed by the same completion await as ever.
+        for ((index, phase) in phases.withIndex()) {
+            coroutineContext.ensureActive()
+            if (index > 0) {
+                logObs("MIX CYCLE: entering phase $index at ${frameLabel(phase.startFrame)} — publishing swap envelopes")
+                publishEnvelopeChangeAndRecord(playingDeckId, phase.outgoing)
+                // Story 7.5: unshifted — the phase's own spans already sit in the deck's space.
+                publishEnvelopeChangeAndRecord(freedDeckId, phase.incoming)
+                store.dispatch(Command.DeckGainEnvelopeChanged(playingDeckId, phase.outgoing))
+                store.dispatch(Command.DeckGainEnvelopeChanged(freedDeckId, phase.incoming))
+                coroutineContext.ensureActive()
+            }
+            setEqAutomationNow(playingDeckId, phase.outgoingEq)
+            // Story 7.5: the phase's incoming EQ spans are already in the deck's own audible
+            // space — no shift (the same transform the gain curves stopped undergoing above).
+            val freedEq = phase.incomingEq
+            setEqAutomationNow(freedDeckId, freedEq)
+            coroutineScope {
+                launch {
+                    glideEqAutomation(
+                        deckId = playingDeckId,
+                        automation = phase.outgoingEq,
+                        fromAudible = phase.startFrame,
+                        toAudible = phase.outgoing.endFrame,
+                    )
+                }
+                launch {
+                    glideEqAutomation(
+                        deckId = freedDeckId,
+                        automation = freedEq,
+                        fromAudible = phase.incoming.startFrame,
+                        toAudible = phase.incoming.endFrame,
+                    )
+                }
+                awaitAudibleBoundary(playingDeckId, phase.outgoing.endFrame)
+            }
+        }
+    }
+
+    private suspend fun armBlendProgram(
+        transitionPlan: TransitionPlan,
+        preRollFrames: Long,
+        playingDeckId: DeckId,
+        freedDeckId: DeckId,
+    ): Long {
+        val origins = BlendProgramCompiler.Origins(
+            sourceGeneration = audioEnginePort.deckSourceGeneration(playingDeckId),
+            sourceOriginFrames = audioEnginePort.audiblePositionFrames(playingDeckId),
+            audibleOriginFrames = audioEnginePort.audiblePositionFrames(playingDeckId),
+        )
+        val incomingOrigins = BlendProgramCompiler.Origins(
+            sourceGeneration = audioEnginePort.deckSourceGeneration(freedDeckId),
+            sourceOriginFrames = audioEnginePort.audiblePositionFrames(freedDeckId),
+            audibleOriginFrames = audioEnginePort.audiblePositionFrames(freedDeckId),
+        )
+        val compiled = BlendProgramCompiler.compile(
+            revision = blendRevision.incrementAndGet(),
+            plan = transitionPlan,
+            preRollFrames = preRollFrames,
+            // Story 7.5: audible-policy plans already start at S and cover the total D = max(W, R)
+            // in each deck's own space — the incoming curves compile UNSHIFTED so the intro is
+            // audibly live from the release gate (S) instead of held silent through the run-up.
+            incomingShiftFrames = 0L,
+            playingDeckId = playingDeckId,
+            incomingDeckId = freedDeckId,
+            playingOrigins = origins,
+            incomingOrigins = incomingOrigins,
+        )
+        val program = when (compiled) {
+            is BlendProgramCompiler.Result.Rejected -> {
+                logObs("MIX CYCLE: blend program rejected by the compiler (${compiled.reason}) — using legacy delivery")
+                return -1L
+            }
+            is BlendProgramCompiler.Result.Compiled -> compiled.program
+        }
+        val activation = runCatching { audioEnginePort.activateBlendProgram(program) }
+            .getOrElse { ProgramActivation.Rejected("activation threw ${it::class.simpleName}: ${it.message}") }
+        if (activation is ProgramActivation.Rejected) {
+            logObs("MIX CYCLE: blend program rejected by the engine (${activation.reason}) — using legacy delivery")
+            return -1L
+        }
+        synchronized(publishLock) { activeBlendProgram = program }
+        logObs("MIX CYCLE: blend program revision ${program.revision} activated — release/every phase is render-committed")
+        return program.revision
+    }
+
+
+    /**
+     * Story 7.4 (AD-33): observes a committed program until it is finished, and performs the
+     * completion cleanup the controller still owns (stop the outgoing deck, hand automations back).
+     *
+     * Nothing here makes a musical deadline happen: the release and every phase boundary were
+     * committed in the program. The loop only reads feedback, mirrors the release into state
+     * (`armedTransitionBoundaryCrossed` + `DeckPlaying`, which the phone/car UI and the loop
+     * continuation depend on), and breaks on a terminal outcome or on the plan's own last frame.
+     */
+    private suspend fun observeBlendProgram(
+        transitionPlan: TransitionPlan,
+        playingDeckId: DeckId,
+        freedDeckId: DeckId,
+        preRollFrames: Long,
+        immediateIncomingStarted: Boolean,
+    ) {
+        val endFrame = transitionPlan.phases.last().outgoing.endFrame
+        var lastPosition = -1L
+        var stalledPolls = 0
+        while (true) {
+            coroutineContext.ensureActive()
+            val incoming = audioEnginePort.readBlendFeedback(freedDeckId)
+            val outgoing = audioEnginePort.readBlendFeedback(playingDeckId)
+            if (!armedTransitionBoundaryCrossed && incoming?.releaseFrame != null) {
+                armedTransitionBoundaryCrossed = true
+                logObs("MIX CYCLE: program released deck $freedDeckId at observed frame ${incoming.releaseFrame}")
+                if (!immediateIncomingStarted) startHeldDeck(freedDeckId)
+            }
+            if (isProgramFinished(outgoing) && isProgramFinished(incoming)) return
+            val position = audioEnginePort.audiblePositionFrames(playingDeckId)
+            if (position >= endFrame) return
+            stalledPolls = if (position == lastPosition) stalledPolls + 1 else 0
+            lastPosition = position
+            if (stalledPolls >= transitionMaxStalledPolls) return
+            delay(transitionPollIntervalMs)
+        }
+    }
+
+    /**
+     * A deck's committed program is finished once its outcome is terminal. Absent evidence is NOT
+     * completion — an engine that has not published its first feedback record yet must never make the
+     * controller declare the blend done (that would stop the outgoing deck on the arm tick).
+     */
+    private fun isProgramFinished(feedback: DeckProgramFeedback?): Boolean =
+        feedback != null &&
+            (
+                feedback.outcome == BlendOutcome.COMPLETED ||
+                    feedback.outcome == BlendOutcome.CANCELLED ||
+                    feedback.outcome == BlendOutcome.EOS
+                )
 
     /**
      * Observation/instrumentation (transition log): emits the FULL armed-transition plan — the
@@ -2907,15 +3444,20 @@ class MixerController(
             .append(formatValue(lockTempo)).append(")")
         b.append("\n  pattern=").append(pattern.id).append(" (").append(pattern.displayName).append(")")
         b.append("  mixWindow=").append(store.state.value.mixWindowBars).append(" bars")
-        b.append("  preRoll=").append(frameLabel(preRollFrames))
+        b.append("  preRoll(R)=").append(frameLabel(preRollFrames))
         b.append("\n  transition start at ").append(frameLabel(transitionPlan.startBoundaryFrame))
             .append(" on playing deck, window through ").append(frameLabel(windowEnd))
+            // Story 7.5: the plan starts at the Audible Blend Start S (the incoming intro is
+            // audibly live from here, no silent pre-roll hold), and the Alignment Point A - the
+            // incoming track's first steady downbeat on an outgoing boundary - sits interior at
+            // `transitionPlan.startBoundaryFrame + preRoll` (preRoll == R, the run-up).
+            .append(" [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]")
         for ((index, phase) in transitionPlan.phases.withIndex()) {
             b.append("\n  phase[").append(index).append("] start=").append(frameLabel(phase.startFrame))
             b.append("\n    playing gain: ").append(gainBrief(phase.outgoing))
-            b.append("\n    incoming gain: ").append(gainBrief(phase.incoming.shiftedBy(preRollFrames)))
+            b.append("\n    incoming gain: ").append(gainBrief(phase.incoming))
             b.append("\n    playing EQ: ").append(eqBrief(phase.outgoingEq))
-            b.append("\n    incoming EQ: ").append(eqBrief(phase.incomingEq?.shiftedBy(preRollFrames)))
+            b.append("\n    incoming EQ: ").append(eqBrief(phase.incomingEq))
         }
         logObs(b.toString())
     }
@@ -3555,6 +4097,12 @@ class MixerController(
         lastArmedCommit = null
         // Story 3.11: nothing armed means nothing windowed either.
         armedTransitionBoundaryCrossed = false
+        // Story 7.4 (AD-32): a user action wins over automation - withdraw any committed blend
+        // program too. The engine latches the last evaluated gain/EQ per deck (a cancelled fade
+        // never un-mutes), exactly like the envelope revoke below hands the user back to identity
+        // state; a newer program or a new load supersedes the latch.
+        decks.keys.forEach { audioEnginePort.cancelBlendProgram(it) }
+        clearActiveBlendProgram()
         revokeAllEnvelopes()
         // Story 3.12 (Decision A / Implementation rule 1, architect Winston 2026-09-14): a HELD
         // candidate has no boundary left to resume onto once its transition is interrupted — its
@@ -3766,5 +4314,15 @@ if (decks[freedDeckId]?.transportState != DeckTransportState.HELD ||
         /** Story 2.26 review patch: per-glide-step pacing so the fader visibly follows the ~1 s
          *  resume ramp instead of snapping the value in a single frame. */
         const val GAIN_GLIDE_STEP_DELAY_MS = GAIN_RESUME_RAMP_FRAMES / AUDIO_SAMPLE_RATE_HZ * 1000L / GAIN_GLIDE_STEPS
+
+        /** Story 7.4 (AD-34): the EQ band hand-back window (48 kHz frames) - the same ~1 s AD-4
+         *  hand-back the gain fader uses, so every control hands back on one rhythm. */
+        const val EQ_RESUME_RAMP_FRAMES = GAIN_RESUME_RAMP_FRAMES
+
+        /** Story 7.4 (AD-34): glide steps across [EQ_RESUME_RAMP_FRAMES], matching the gain count. */
+        const val EQ_GLIDE_STEPS = GAIN_GLIDE_STEPS
+
+        /** Story 7.4 (AD-34): per-step pacing, matching the gain hand-back. */
+        const val EQ_GLIDE_STEP_DELAY_MS = GAIN_GLIDE_STEP_DELAY_MS
     }
 }

@@ -308,4 +308,85 @@ Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSeekResetDeckPosition(JNIEnv 
     engineInstance()->seekResetDeckPosition(deckIndex, audibleTargetFrame);
 }
 
+// --- Story 7.4 (AD-29/AD-30/AD-31/AD-32/AD-33): whole-program blend delivery ---
+//
+// ONE activation call carries the complete committed blend (both decks' gain polylines, precomputed
+// EQ knot tables, paired origins, source generations and the release gate). The per-field setters
+// above are deliberately NOT used for a blend and stay exactly as they were, so a deck with no
+// program behaves byte-for-byte as before (AC-5). Lengths are validated at this boundary so a
+// caller bug can never make the native reader walk past a real array (same discipline as
+// nativeSetDeckEqCoefficients).
+JNIEXPORT jboolean JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeSetBlendProgram(
+        JNIEnv *env, jobject, jlong revision, jint gateDeckIndex, jlong gateFrameInclusive,
+        jintArray deckIndices, jlongArray deckMeta, jlongArray gainFrames, jfloatArray gainValues,
+        jfloatArray eqCoefficients) {
+    auto *engine = engineInstance();
+    constexpr jsize kExpectedMetaStride = ocbp::OboeEngine::kBlendDeckMetaStride;
+    constexpr jsize kMaxGainKnots = ocbp::OboeEngine::kMaxGainKnots;
+    constexpr jsize kMaxEqKnots = ocbp::OboeEngine::kMaxEqKnots;
+    constexpr jsize kEqBands = ocbp::OboeEngine::kBlendEqBands;
+    const jsize deckCount = deckIndices == nullptr ? 0 : env->GetArrayLength(deckIndices);
+    if (deckCount <= 0 || deckCount > ocbp::OboeEngine::kMaxDecks) {
+        LOGE("nativeSetBlendProgram: deck count %d outside 1..%d", deckCount, ocbp::OboeEngine::kMaxDecks);
+        return JNI_FALSE;
+    }
+    if (deckMeta == nullptr || env->GetArrayLength(deckMeta) < deckCount * kExpectedMetaStride ||
+        gainFrames == nullptr || env->GetArrayLength(gainFrames) < deckCount * kMaxGainKnots ||
+        gainValues == nullptr || env->GetArrayLength(gainValues) < deckCount * kMaxGainKnots ||
+        eqCoefficients == nullptr ||
+        env->GetArrayLength(eqCoefficients) < deckCount * kMaxEqKnots * kEqBands * 5) {
+        LOGE("nativeSetBlendProgram: array length mismatch (decks=%d) - ignoring publish", deckCount);
+        return JNI_FALSE;
+    }
+    jint *indices = env->GetIntArrayElements(deckIndices, nullptr);
+    jlong *meta = env->GetLongArrayElements(deckMeta, nullptr);
+    jlong *frames = env->GetLongArrayElements(gainFrames, nullptr);
+    jfloat *gains = env->GetFloatArrayElements(gainValues, nullptr);
+    jfloat *coefficients = env->GetFloatArrayElements(eqCoefficients, nullptr);
+    bool accepted = false;
+    if (indices != nullptr && meta != nullptr && frames != nullptr && gains != nullptr && coefficients != nullptr) {
+        accepted = engine->setBlendProgram(
+            static_cast<int64_t>(revision), static_cast<int32_t>(gateDeckIndex),
+            static_cast<int64_t>(gateFrameInclusive), static_cast<int32_t>(deckCount),
+            reinterpret_cast<const int32_t *>(indices),
+            reinterpret_cast<const int64_t *>(meta),
+            reinterpret_cast<const int64_t *>(frames),
+            reinterpret_cast<const float *>(gains),
+            reinterpret_cast<const float *>(coefficients));
+    } else {
+        LOGE("nativeSetBlendProgram: could not pin one of the input arrays - publish refused");
+    }
+    if (coefficients != nullptr) env->ReleaseFloatArrayElements(eqCoefficients, coefficients, JNI_ABORT);
+    if (gains != nullptr) env->ReleaseFloatArrayElements(gainValues, gains, JNI_ABORT);
+    if (frames != nullptr) env->ReleaseLongArrayElements(gainFrames, frames, JNI_ABORT);
+    if (meta != nullptr) env->ReleaseLongArrayElements(deckMeta, meta, JNI_ABORT);
+    if (indices != nullptr) env->ReleaseIntArrayElements(deckIndices, indices, JNI_ABORT);
+    return accepted ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeClearBlendProgram(JNIEnv *, jobject) {
+    engineInstance()->clearBlendProgram();
+}
+
+// AD-33: one call returning the deck's WHOLE feedback record, captured in a single callback. Ten
+// fixed fields; null when the deck has no evidence (no program ever adopted for it).
+JNIEXPORT jlongArray JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeReadBlendFeedback(JNIEnv *env, jobject, jint deckIndex) {
+    int64_t values[ocbp::OboeEngine::kBlendFeedbackFields] = {0};
+    if (!engineInstance()->readBlendFeedback(deckIndex, values)) return nullptr;
+    constexpr jsize kFields = ocbp::OboeEngine::kBlendFeedbackFields;
+    jlong out[kFields];
+    for (jsize i = 0; i < kFields; ++i) out[i] = static_cast<jlong>(values[i]);
+    jlongArray result = env->NewLongArray(kFields);
+    if (result != nullptr) env->SetLongArrayRegion(result, 0, kFields, out);
+    return result;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_ocbpautomixer_audio_OboeAudioEngine_nativeGetDeckSourceGeneration(JNIEnv *, jobject, jint deckIndex) {
+    return static_cast<jlong>(engineInstance()->deckSourceGeneration(deckIndex));
+}
+
 } // extern "C"

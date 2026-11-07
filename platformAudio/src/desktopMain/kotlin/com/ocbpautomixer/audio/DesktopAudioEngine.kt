@@ -3,18 +3,29 @@ package com.ocbpautomixer.audio
 import com.ocbpautomixer.core.audio.AudioEnginePort
 import com.ocbpautomixer.core.audio.BiquadCoefficients
 import com.ocbpautomixer.core.audio.BiquadState
+import com.ocbpautomixer.core.audio.BlendFeedbackSlot
+import com.ocbpautomixer.core.audio.BlendControl
+import com.ocbpautomixer.core.audio.BlendOutcome
+import com.ocbpautomixer.core.audio.BlendProgram
+import com.ocbpautomixer.core.audio.DeckBlendProgram
 import com.ocbpautomixer.core.audio.DeckEqCoefficients
+import com.ocbpautomixer.core.audio.DeckProgramFeedback
+import com.ocbpautomixer.core.audio.EqBandCurve
+import com.ocbpautomixer.core.audio.GainPolyline
 import com.ocbpautomixer.core.audio.JogBend
 import com.ocbpautomixer.core.audio.JogBendMath
+import com.ocbpautomixer.core.audio.ProgramActivation
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.audio.SnapshotHolder
 import com.ocbpautomixer.core.core.DeckId
+import com.ocbpautomixer.core.core.EqBand
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.EnumMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
@@ -125,6 +136,55 @@ private class DeckSource {
      * entirely (its slots cannot close), matching Story 2.13's pause-freeze semantics.
      */
     val completedScheduleTargets = AtomicInteger(0)
+
+    /**
+     * Story 7.4 (AD-30): monotonic decode-source continuity generation. Incremented exactly when
+     * this deck's decoded source is reset underneath a committed blend program
+     * ([DesktopAudioEngine.clearDecodedTrackSource], [DesktopAudioEngine.seekResetDeckPosition]) - a
+     * program compiled against the previous generation is then invalidated rather than applied to a
+     * repositioned stream. Never incremented for a pause/resume (the ring and position survive).
+     */
+    val sourceGeneration = AtomicLong(0)
+
+    // --- Story 7.4 (AD-29/AD-32/AD-33): writer-thread-owned blend adoption state ---
+    // Control never mutates any of these; it publishes the program and reads back the feedback
+    // slot. `blendRevision == 0` means "this deck has no active program entry".
+
+    /** The active program revision for this deck (0 = none). Writer-thread-owned. */
+    var blendRevision = 0L
+
+    /** The program's own source-generation echo, reported in feedback verbatim. */
+    var blendProgramGeneration = 0L
+
+    /** Genuine paired origins captured from the program at adoption (AD-30). */
+    var blendSourceOrigin = 0L
+    var blendAudibleOrigin = 0L
+
+    /** Playback rate in force when the program was adopted (the feedback's rate epoch). */
+    var blendRateEpoch = 1f
+
+    /** Observed release frame in the gate timeline (-1 = still held / no gate). AD-33: observed only. */
+    var blendReleasedFrame = -1L
+
+    /** Frame at which the program's last target executed (-1 = not completed). */
+    var blendCompletedFrame = -1L
+
+    /** The current latched outcome for this revision. */
+    var blendLastOutcome = BlendOutcome.NOT_READY
+
+    /** The last revision invalidated by a source-generation change: never re-adopted. */
+    var blendStaleRevision = 0L
+
+    /**
+     * Cancellation/completion latch (AD-32): while true the deck keeps the last evaluated
+     * program-driven gain/EQ instead of reverting to identity ("a cancelled fade never un-mutes").
+     * Cleared only by a newer revision or a source-generation change.
+     */
+    var blendLatchActive = false
+    var blendLatchGain = 1f
+    var blendLatchBass: BiquadCoefficients? = null
+    var blendLatchMid: BiquadCoefficients? = null
+    var blendLatchTreble: BiquadCoefficients? = null
 
     // --- Story 3.4, Task 4 + redesign: live SoundTouch time-stretch state ---
     //
@@ -369,6 +429,51 @@ class DesktopAudioEngine(
         DeckId.entries.forEach { map[it] = DeckSource() }
     }
 
+    /**
+     * Story 7.4 (AD-29/AD-32): the ONE committed blend program, swapped as a whole record exactly
+     * like [snapshotHolder]. Control writes it ([activateBlendProgram]/[cancelBlendProgram]); the
+     * writer reads it once per chunk and never writes it. A deck absent from the program keeps the
+     * pre-7.4 behaviour, so `null` (nothing ever activated) leaves every legacy path untouched.
+     */
+    private val blendProgramHolder = AtomicReference<BlendProgram?>(null)
+
+    /**
+     * Story 7.4 (AD-33): one allocation-free evidence slot per deck, written only by the writer
+     * thread inside a chunk and read only by control via [readBlendFeedback]. A seqlock rather than
+     * an object swap because a fresh `data class` per chunk would allocate on the render path
+     * (AD-14) and per-field getters would let control stitch together facts from two callbacks.
+     */
+    private val blendFeedbackSlots: EnumMap<DeckId, BlendFeedbackSlot> =
+        EnumMap<DeckId, BlendFeedbackSlot>(DeckId::class.java).also { map ->
+            DeckId.entries.forEach { map[it] = BlendFeedbackSlot() }
+        }
+
+    /**
+     * Story 7.4 (AD-29): fixed scratch for a gate-held deck on the chunk it is released in. The
+     * release lands mid-buffer, so the deck's own read path fills this from index 0 (its own
+     * audible space starts at the release frame) and the block is then placed at the release offset
+     * in the deck's mix target. Owned by the single writer thread, like every other scratch here.
+     */
+    private val gateScratch = FloatArray(CHUNK_FRAMES * CHANNELS)
+
+    /**
+     * Story 7.4 (AD-29): per-chunk release offsets, in buffer frames, for gate-held decks. [HELD]
+     * means "still held this chunk". Writer-thread scratch, refilled at the top of every chunk.
+     */
+    private val gateReleaseOffset = IntArray(DeckId.entries.size) { HELD }
+
+    /** True when the gate owner's position was already past the gate at this chunk's first frame. */
+    private var gateReleaseMissed = false
+
+    /**
+     * Story 7.4 (AD-14): the render path must not allocate, and iterating an `EnumEntries` list
+     * allocates an iterator per loop. These two pre-sized arrays are the allocation-free iteration
+     * form used by every per-chunk deck/band loop below (an `Array` `for` loop compiles to index
+     * arithmetic). Both are built once, at construction.
+     */
+    private val deckIds: Array<DeckId> = DeckId.entries.toTypedArray()
+    private val eqBands: Array<EqBand> = EqBand.entries.toTypedArray()
+
     private var line: SourceDataLine? = null
     private var writerThread: Thread? = null
     private var underrunWatcherThread: Thread? = null
@@ -392,25 +497,33 @@ class DesktopAudioEngine(
         deckUr1 = 0L
         deckUr2 = 0L
         ringBufferStub.reset()
-        deckSources.values.forEach {
-            it.decodeRingBuffer.clear()
+        // Story 7.4 (AD-30): a stop/start is a genuine decode-source discontinuity - the audible
+        // positions below are reset, so any program compiled against them is meaningless. Drop the
+        // program and every per-deck blend record with the same discipline (Android's
+        // OboeEngine::stop() mirrors this).
+        blendProgramHolder.set(null)
+        deckSources.forEach { (deckId, source) ->
+            source.decodeRingBuffer.clear()
             // Review, code review 2026-08-16: a full engine stop/restart must reset every
             // deck's audible position too, matching Android's OboeEngine::stop() (which
             // resets mAudibleFramesConsumed alongside its own ring clear) - without this a
             // stale value could survive a restart with no intervening clearDecodedTrackSource
             // call, a platform-parity gap the code review caught.
-            it.audibleFramesConsumed.set(0)
+            source.audibleFramesConsumed.set(0)
             // Story 3.2: same parity discipline for the schedule-completion counter - desktop
             // resets on start() AND in clearDecodedTrackSource; Android mirrors both.
-            it.completedScheduleTargets.set(0)
+            source.completedScheduleTargets.set(0)
             // Story 5.13 (AD-25): drop any jog staging carry on restart - the plain read path is
             // restored (parity with Android's engine stop).
-            resetJogState(it)
+            resetJogState(source)
             // Story 3.4, Task 4: a full engine stop/restart also releases each deck's native
             // SoundTouch processor and its post-stretch state - safe here because no writer or
             // producer thread exists yet (the previous ones were joined by stop()).
-            it.performStretcherRetire()
+            source.performStretcherRetire()
+            // Story 7.4 (AD-30): a restart is a source discontinuity for this deck too.
+            resetBlendStateForSourceChange(deckId)
         }
+        blendFeedbackSlots.values.forEach { it.clear() }
 
         val (resolvedLine, isFloat) = openLine()
         try {
@@ -541,6 +654,82 @@ class DesktopAudioEngine(
         }
     }
 
+    // --- Story 7.4 (AD-29/AD-30/AD-32/AD-33): the whole-program delivery channel ---
+
+    /**
+     * Activates one whole blend program. The record is swapped atomically; per-deck adoption (and
+     * the source-generation check that guards it) happens on the writer thread, because a load/seek
+     * can land between this call and the next chunk. Everything checkable from control is checked
+     * here so a genuinely unusable program is reported as a result instead of being silently
+     * ignored: this call never throws into the caller's blend cycle.
+     */
+    override fun activateBlendProgram(program: BlendProgram): ProgramActivation {
+        if (program.decks.isEmpty()) return ProgramActivation.Rejected("blend program carries no deck entries")
+        if (program.decks.size > BlendProgram.MAX_DECKS) {
+            return ProgramActivation.Rejected("blend program carries ${program.decks.size} decks, max ${BlendProgram.MAX_DECKS}")
+        }
+        val gate = program.gate
+        if (gate != null && program.decks[gate.deck] == null) {
+            return ProgramActivation.Rejected("release gate owner ${gate.deck} has no program entry")
+        }
+        if (gate != null && program.decks.size < 2) {
+            return ProgramActivation.Rejected("release gate ${gate.deck} holds no deck")
+        }
+        for ((deckId, deckProgram) in program.decks) {
+            val source = deckSources[deckId]
+                ?: return ProgramActivation.Rejected("unknown deck $deckId")
+            val generation = source.sourceGeneration.get()
+            if (deckProgram.sourceGeneration != generation) {
+                return ProgramActivation.Rejected(
+                    "$deckId program generation ${deckProgram.sourceGeneration} is stale (source is at $generation)",
+                )
+            }
+        }
+        blendProgramHolder.set(program)
+        return ProgramActivation.Activated(program.revision)
+    }
+
+    override fun readBlendFeedback(deckId: DeckId): DeckProgramFeedback? =
+        blendFeedbackSlots[deckId]?.read()
+
+    /**
+     * Story 7.4 (AD-30): this deck's decode-source continuity generation. Control reads it once,
+     * right before compiling, and carries it in [DeckBlendProgram.sourceGeneration]; activation then
+     * rejects the program if a load/seek/clear/restart landed in between.
+     */
+    override fun deckSourceGeneration(deckId: DeckId): Long = deckSources[deckId]?.sourceGeneration?.get() ?: 0L
+
+    /**
+     * Withdraws [deckId]'s entry by republishing the program without it (the same atomic record
+     * swap, so the writer never sees a half-cancelled revision). The revision number is preserved
+     * so feedback stays correlatable with what control actually activated; the writer turns the
+     * disappearance into a latched [BlendOutcome.CANCELLED] on its next chunk.
+     *
+     * Two shapes have to survive cancellation, which is why this cannot simply filter the map:
+     * cancelling the **gate owner** leaves a gate pointing at a deck with no entry (invalid by
+     * construction), and cancelling the **last** remaining deck leaves no program at all
+     * (`BlendProgram` requires at least one entry). In both cases the whole record is dropped; the
+     * writer still latches the per-deck values through its own `blendLatchActive` state, so nothing
+     * un-mutes.
+     */
+    override fun cancelBlendProgram(deckId: DeckId) {
+        while (true) {
+            val current = blendProgramHolder.get() ?: return
+            if (!current.decks.containsKey(deckId)) return
+            val remaining = current.decks.filterKeys { it != deckId }
+            if (remaining.isEmpty() || current.gate?.deck == deckId) {
+                if (blendProgramHolder.compareAndSet(current, null)) return
+            } else {
+                val cancelled = BlendProgram(
+                    revision = current.revision,
+                    gate = current.gate,
+                    decks = remaining,
+                )
+                if (blendProgramHolder.compareAndSet(current, cancelled)) return
+            }
+        }
+    }
+
     /**
      * Story 3.4 review fix: constructs [DeckSource.soundTouch] on the caller's thread - which is
      * only ever this control thread ([publish]) or a test setup thread - never the writer thread.
@@ -579,7 +768,12 @@ class DesktopAudioEngine(
         deckSources.getValue(deckId).decodeRingBuffer.tryWrite(frames, count)
 
     override fun useDecodedTrackSource(deckId: DeckId) {
-        deckSources.getValue(deckId).usingDecodedTrackSource = true
+        val source = deckSources.getValue(deckId)
+        // Story 7.4 (AD-30): engaging the decoded source is a rebind of what this deck renders, so
+        // any program compiled against the previous binding is invalidated rather than applied to
+        // audio it never described.
+        resetBlendStateForSourceChange(deckId)
+        source.usingDecodedTrackSource = true
     }
 
     override fun clearDecodedTrackSource(deckId: DeckId) {
@@ -590,6 +784,9 @@ class DesktopAudioEngine(
         // Story 2.13: a fresh load (or an explicit clear) must never carry over a stale audible
         // position from whatever track this deck previously played.
         source.audibleFramesConsumed.set(0)
+        // Story 7.4 (AD-30): a fresh load is a decode-source discontinuity - bump the continuity
+        // generation so an in-flight program can never be applied to the newly loaded track.
+        resetBlendStateForSourceChange(deckId)
         // Story 3.2: the completion counter resets with it - a fresh load's schedule starts from
         // base 0 against a zeroed position, so any stale count would corrupt closure indices.
         source.completedScheduleTargets.set(0)
@@ -648,6 +845,9 @@ class DesktopAudioEngine(
         source.decodeRingBuffer.clear()
         source.audibleFramesConsumed.set(audibleTargetFrame)
         source.completedScheduleTargets.set(0)
+        // Story 7.4 (AD-30): a seek repositions the stream, so the generation advances and every
+        // blend fact describing the pre-seek audio is dropped.
+        resetBlendStateForSourceChange(deckId)
         // Story 5.13 (AD-25): a seek invalidates any jog staging carry.
         resetJogState(source)
         source.resetEq()
@@ -707,7 +907,24 @@ class DesktopAudioEngine(
         val eqCoefficientsByDeck = snapshot.eqCoefficients
         // Story 5.13 (AD-25): committed jog rate-bends, same single-read discipline.
         val jogBendsByDeck = snapshot.jogBends
-        for (deckId in DeckId.entries) {
+        // Story 7.4 (AD-29): the same one-read discipline for the blend program. The gate and every
+        // deck's entry come from ONE revision, so a mid-chunk activation is never half-applied.
+        val program = blendProgramHolder.get()
+        val gate = program?.gate
+        for (deckId in deckIds) gateReleaseOffset[deckId.ordinal] = HELD
+        gateReleaseMissed = false
+        // Story 7.4 (AD-29): two passes. Pass 0 renders every deck that is NOT gate-held - including
+        // the gate owner, because its own advancing position is what un-gates the others. Pass 1 then
+        // renders each held deck at the exact release frame resolved above (mid-buffer, not at the
+        // buffer edge). A held deck's own audible position cannot advance - it emits nothing - which
+        // is exactly why the release gate lives on the still-advancing playing deck.
+        //
+        // A `while` loop, not `for (pass in 0..1)`: a range literal allocates an IntRange per chunk,
+        // and whether the JIT scalar-replaces it depends on how large this method happens to be -
+        // exactly the kind of "sometimes allocates" the AD-14 discipline forbids on the audio path.
+        var pass = PASS_UNGATED
+        while (pass <= PASS_GATED) {
+        for (deckId in deckIds) {
             val source = deckSources[deckId] ?: continue
             // Story 3.4 review fix (teardown race): honor a pending retire BEFORE this deck's
             // chunk runs - and before the engaged/paused gates, so a deck that was cleared while
@@ -717,9 +934,46 @@ class DesktopAudioEngine(
                 source.performStretcherRetire()
             }
             if (!source.usingDecodedTrackSource) continue
-            if (source.decodedSourcePaused) continue
+            // Story 7.4 (AD-29): a program-held deck is deliberately paused by control (HELD) and the
+            // gate is what releases it - so the pause must not skip the gating decision, or a release
+            // could never happen. A deck the program has already released is also program-owned:
+            // control's pause flag belongs to the pre-program transport state.
+            val programOwnsDeckTransport = source.blendReleasedFrame >= 0L
+            if (source.decodedSourcePaused && !programOwnsDeckTransport) {
+                val held = resolveDeckProgram(source, deckId, program, temposByDeck[deckId]) != null &&
+                    gate != null && gate.deck != deckId
+                if (!held) continue
+            }
+            // Story 7.4 (AD-30/AD-32): adoption, staleness and cancellation - once per deck per
+            // chunk, before any gating decision, because all three change what this deck may render.
+            val deckProgram = resolveDeckProgram(source, deckId, program, temposByDeck[deckId])
+            val gated = deckProgram != null && gate != null && gate.deck != deckId &&
+                source.blendReleasedFrame < 0L
+            if ((pass == PASS_GATED) != gated) continue
+            if (gated && gateReleaseOffset[deckId.ordinal] == HELD) {
+                // Still held: this deck contributes nothing this chunk and its audible position
+                // does not move. Reported honestly as NOT_READY (never as "late" or "reached").
+                recordBlendOutcome(source, BlendOutcome.NOT_READY)
+                publishBlendFeedback(deckId, source)
+                continue
+            }
+            val offset = if (gated) gateReleaseOffset[deckId.ordinal] else 0
+            val wanted = frames - offset
+            if (wanted <= 0) {
+                recordBlendOutcome(source, BlendOutcome.NOT_READY)
+                publishBlendFeedback(deckId, source)
+                continue
+            }
             val target = if (anySounding) mixScratch else stereo
             anySounding = true
+            // A released deck's own audible space starts at the release frame, so it fills its own
+            // block from index 0 and the block is placed at the release offset afterwards.
+            val renderTarget = if (gated) gateScratch else target
+            if (gated) {
+                java.util.Arrays.fill(gateScratch, 0, frames * CHANNELS, 0f)
+                source.blendReleasedFrame = gate.frameInclusive
+                recordBlendOutcome(source, if (gateReleaseMissed) BlendOutcome.LATE else BlendOutcome.REACHED)
+            }
             // Story 3.4: the OUTPUT-timeline position of this chunk's first frame. Envelopes are
             // indexed against post-stretch audible positions - what is actually heard.
             val chunkStartAudible = source.audibleFramesConsumed.get()
@@ -735,13 +989,13 @@ class DesktopAudioEngine(
             val audibleAdvance: Long
             if (deckBend != null) {
                 if (!source.jogEngaged || source.jogBendApplied != deckBend) engageJog(source, deckBend)
-                outFrames = applyJogResample(source, temposByDeck[deckId], deckBend, target, frames)
+                outFrames = applyJogResample(source, temposByDeck[deckId], deckBend, renderTarget, wanted)
                 audibleAdvance = (source.jogStartAbsFrame + source.jogReadPos.toInt()) - chunkStartAudible
             } else if (source.jogEngaged) {
-                outFrames = drainAndDisengageJog(source, temposByDeck[deckId], target, frames)
+                outFrames = drainAndDisengageJog(source, temposByDeck[deckId], renderTarget, wanted)
                 audibleAdvance = outFrames.toLong()
             } else {
-                outFrames = routeThroughStretcher(source, temposByDeck[deckId], target, frames)
+                outFrames = routeThroughStretcher(source, temposByDeck[deckId], renderTarget, wanted)
                 audibleAdvance = outFrames.toLong()
             }
             // sprint-change 2026-09-09 (per-deck underrun attribution): capture THIS deck's
@@ -749,17 +1003,55 @@ class DesktopAudioEngine(
             // the next deck's call overwrites before the sum below otherwise reads it.
             val chunkDry = lastChunkRingDry
 
-            // --- Story 2.19: real per-deck 3-band EQ (AD-2 chain order: stretch -> EQ -> gain) ---
+            // --- Story 2.19 + Story 7.4: real per-deck 3-band EQ (AD-2 chain order: stretch -> EQ -> gain) ---
             // Cascaded bass -> mid -> treble, each band's own left/right filter state, applied to
-            // this deck's OWN signal before the transition-envelope/crossfader gain multiply below
-            // and before the mixer sum. A deck absent from eqCoefficientsByDeck uses
-            // DeckEqCoefficients.IDENTITY (a real, provable no-op - see BiquadTest's identity
-            // invariant).
+            // this deck's OWN signal before the gain multiply below and before the mixer sum.
+            //
+            // Story 7.4 precedence (AD-29/AD-34): while this deck has a program entry, the band's
+            // movement comes from the program's precomputed curve, evaluated at the deck's own
+            // audible position - RenderSnapshot.eqCoefficients is INERT for that band. A band the
+            // user has taken over (ownedControls mask) uses the snapshot's authoritative user value
+            // instead, never multiplied by the curve. A deck with no program keeps the pre-7.4 path
+            // exactly; a cancelled program keeps its last evaluated coefficients (AD-32 latch).
             if (outFrames > 0) {
-                val eq = eqCoefficientsByDeck[deckId] ?: DeckEqCoefficients.IDENTITY
-                applyEqBand(eq.bass, source.eqBassLeft, source.eqBassRight, target, outFrames)
-                applyEqBand(eq.mid, source.eqMidLeft, source.eqMidRight, target, outFrames)
-                applyEqBand(eq.treble, source.eqTrebleLeft, source.eqTrebleRight, target, outFrames)
+                val legacyEq = eqCoefficientsByDeck[deckId] ?: DeckEqCoefficients.IDENTITY
+                for (band in eqBands) {
+                    val curve = if (deckProgram != null && !deckProgram.isOwned(BlendControl.forBand(band))) {
+                        deckProgram.eq[band]
+                    } else {
+                        null
+                    }
+                    val fallback = when (band) {
+                        EqBand.BASS -> legacyEq.bass
+                        EqBand.MID -> legacyEq.mid
+                        EqBand.TREBLE -> legacyEq.treble
+                    }
+                    val latched = if (source.blendLatchActive) {
+                        when (band) {
+                            EqBand.BASS -> source.blendLatchBass
+                            EqBand.MID -> source.blendLatchMid
+                            EqBand.TREBLE -> source.blendLatchTreble
+                        }
+                    } else {
+                        null
+                    }
+                    val left = when (band) {
+                        EqBand.BASS -> source.eqBassLeft
+                        EqBand.MID -> source.eqMidLeft
+                        EqBand.TREBLE -> source.eqTrebleLeft
+                    }
+                    val right = when (band) {
+                        EqBand.BASS -> source.eqBassRight
+                        EqBand.MID -> source.eqMidRight
+                        EqBand.TREBLE -> source.eqTrebleRight
+                    }
+                    when {
+                        curve != null -> applyEqBandCurve(curve, chunkStartAudible, left, right, renderTarget, outFrames)
+                        latched != null -> applyEqBand(latched, left, right, renderTarget, outFrames)
+                        else -> applyEqBand(fallback, left, right, renderTarget, outFrames)
+                    }
+                }
+                if (deckProgram != null) rememberEqLatch(source, deckProgram, legacyEq, chunkStartAudible, outFrames)
             }
 
             // --- Story 3.4, Task 4: real per-deck transition envelope (replaces applyGainPassthrough) ---
@@ -774,6 +1066,12 @@ class DesktopAudioEngine(
             // which SKIPPED it entirely whenever no transition envelope was active - the common
             // case. The crossfader must apply regardless of whether an envelope is active, so the
             // guard is now `outFrames > 0` alone; each factor independently defaults to identity.
+            //
+            // Story 7.4 precedence (AD-29/AD-34): with a program entry, the gain-node movement comes
+            // from the program's committed polyline and `RenderSnapshot.envelopes` is INERT for this
+            // deck; a user-owned GAIN (mask) uses the snapshot's authoritative value instead. The
+            // crossfader is always the user's own control and is never part of a program (AD-21).
+            // A cancelled program keeps its last evaluated gain (AD-32 latch - never an un-mute).
             val ramp = envelopesByDeck[deckId]
             // Clamp at the point of consumption AND fail closed on NaN/Inf — mirrors OboeEngine's
             // native setter clamp, so both targets treat a rogue direct-engine publish the same
@@ -781,18 +1079,31 @@ class DesktopAudioEngine(
             val crossfaderGain = crossfaderGainsByDeck[deckId]
                 ?.let { gain -> if (gain.isFinite()) gain.coerceIn(0f, 1f) else 1f }
                 ?: 1f
+            val programGain = if (deckProgram != null && !deckProgram.isOwned(BlendControl.GAIN)) {
+                deckProgram.gain
+            } else {
+                null
+            }
             if (outFrames > 0) {
                 var position = chunkStartAudible
                 var i = 0
                 val end = outFrames * CHANNELS
+                var lastNodeGain = source.blendLatchGain
                 while (i < end) {
-                    val envGain = ramp?.gainAt(position) ?: 1f
-                    val gain = envGain * crossfaderGain
-                    target[i] *= gain
-                    target[i + 1] *= gain
+                    val nodeGain = when {
+                        programGain != null -> programGain.gainAt(position)
+                        deckProgram != null -> ramp?.gainAt(position) ?: 1f
+                        source.blendLatchActive -> source.blendLatchGain
+                        else -> ramp?.gainAt(position) ?: 1f
+                    }
+                    lastNodeGain = nodeGain
+                    val gain = nodeGain * crossfaderGain
+                    renderTarget[i] *= gain
+                    renderTarget[i + 1] *= gain
                     i += CHANNELS
                     position++
                 }
+                if (deckProgram != null) source.blendLatchGain = lastNodeGain
             }
 
             // Story 2.13 (Prep D, AD-20): the ONLY place this deck's audible position advances -
@@ -803,6 +1114,24 @@ class DesktopAudioEngine(
             // true post-stretch tape position (AD-25/AC-4).
             diagnosticCapture?.consumed(deckId.ordinal, frameCounter.get(), chunkStartAudible, outFrames)
             val audibleNow = source.audibleFramesConsumed.addAndGet(audibleAdvance)
+            // Story 7.4 (AD-29): when THIS deck owns the release gate, its advancing position is
+            // what releases the other decks - resolved to a buffer offset so a gate that falls
+            // inside this callback buffer releases at that exact frame, not at the buffer edge. A
+            // gate already behind us is reported as LATE (a target passed without being observed at
+            // the exact frame), never relabelled as reached.
+            if (program != null && gate != null && gate.deck == deckId) {
+                when {
+                    // Strictly behind the chunk's first frame means the exact committed frame was
+                    // passed unobserved - reported as LATE, never relabelled. A gate landing exactly
+                    // on the chunk's first frame is released at offset 0 and is ON TIME.
+                    gate.frameInclusive < chunkStartAudible -> {
+                        gateReleaseMissed = true
+                        markGateRelease(program, deckId, 0)
+                    }
+                    gate.frameInclusive < audibleNow ->
+                        markGateRelease(program, deckId, (gate.frameInclusive - chunkStartAudible).toInt())
+                }
+            }
             // Story 3.2 (AD-20/AD-14): evaluate THIS deck's committed schedule segment right where
             // its audible position advanced - allocation-free, no boxing, index math over the
             // precomputed LongArray only. Skipped exactly where the existing skips are above (a
@@ -825,8 +1154,21 @@ class DesktopAudioEngine(
             // no emission yet, or an iteration-cap exit with the ring still supplying input -
             // is processing latency (~100ms, AD-16) and must NOT count as starvation. Both
             // cases leave the tail zeroed so nothing stale leaks into the mix.
-            if (outFrames < frames) {
-                java.util.Arrays.fill(target, outFrames * CHANNELS, frames * CHANNELS, 0f)
+            if (outFrames < wanted) {
+                java.util.Arrays.fill(renderTarget, outFrames * CHANNELS, wanted * CHANNELS, 0f)
+            }
+            if (gated) {
+                // The released deck's own audible space starts at the release frame, so its block was
+                // rendered from index 0 and is placed at the release offset - the frames before it
+                // stay silent (the buffer was zero-filled), so no pre-release audio is invented and
+                // no audio is moved earlier by a mid-buffer release.
+                System.arraycopy(
+                    gateScratch,
+                    0,
+                    target,
+                    offset * CHANNELS,
+                    (frames - offset) * CHANNELS,
+                )
             }
             if (chunkDry) {
                 anyPartialRead = true
@@ -838,6 +1180,20 @@ class DesktopAudioEngine(
                     stereo[i] = if (summed > 1f) 1f else if (summed < -1f) -1f else summed
                 }
             }
+            // Story 7.4 (AD-33): this deck's program outcome for this chunk. Starvation is reported
+            // as STALLED (never silently swallowed); the completion boundary is derived from the
+            // committed curves themselves, so it can never disagree with what was executed.
+            if (deckProgram != null) {
+                if (outFrames == 0) recordBlendOutcome(source, BlendOutcome.STALLED)
+                val programEnd = deckProgram.programEndFrame
+                if (audibleNow >= programEnd) {
+                    source.blendCompletedFrame = programEnd
+                    recordBlendOutcome(source, BlendOutcome.COMPLETED)
+                }
+            }
+            publishBlendFeedback(deckId, source)
+        }
+            pass++
         }
         if (anyPartialRead) underrunCounter.incrementAndGet()
         if (anyPartialRead) deckUnderruns++
@@ -980,28 +1336,114 @@ class DesktopAudioEngine(
     private var lastReadStarved = false
 
     /**
-     * Story 2.19: applies one EQ band's biquad filter to `target[0 until outFrames*CHANNELS)`,
+     * Story 2.19: applies one EQ band's biquad filter to `target[fromFrame until toFrame)*CHANNELS`,
      * processing the interleaved-stereo left/right channels independently through their own
      * [BiquadState] (separate filter memory per channel) but the SAME [coefficients]. Called three
      * times per deck per chunk (bass, then mid, then treble - each band's output feeds the next),
      * matching the cascaded topology `2-19-real-eq-dsp.md` pins.
+     *
+     * Story 7.4: the frame range exists so a precomputed blend curve can be applied in knot-sized
+     * segments in order (the filter state carries across segments, so this is the same cascade with
+     * finer coefficient updates - never a second filter). The 5-argument legacy call filters the
+     * whole buffer, bit-identically to before.
      */
-    private fun applyEqBand(coefficients: BiquadCoefficients, left: BiquadState, right: BiquadState, target: FloatArray, outFrames: Int) {
+    private fun applyEqBand(
+        coefficients: BiquadCoefficients,
+        left: BiquadState,
+        right: BiquadState,
+        target: FloatArray,
+        outFrames: Int,
+        fromFrame: Int = 0,
+    ) {
         // Review patch (Story 2.19, ECH-1): fail this band closed to identity when any coefficient
         // is non-finite. coerceIn-style clamps are NaN-transparent and the sink clamp passes NaN
         // through, so one rogue NaN would poison both channels' y1/y2 IIR history until the next
         // track load. Same "guard at the crossing into the audio path" discipline Story 2.18's
-        // review applied to master/crossfader. Checked once per band per chunk, not per sample.
+        // review applied to master/crossfader. Checked once per band per segment, not per sample.
         val safeCoefficients =
             if (coefficients.b0.isFinite() && coefficients.b1.isFinite() && coefficients.b2.isFinite() &&
                 coefficients.a1.isFinite() && coefficients.a2.isFinite()
             ) coefficients else BiquadCoefficients.IDENTITY
-        var i = 0
+        // Defensive (production fix 2026-11-07): a malformed segment must never index the chunk —
+        // empty range is a no-op, never an out-of-bounds walk.
+        if (fromFrame >= outFrames) return
+        var i = fromFrame * CHANNELS
         val end = outFrames * CHANNELS
         while (i < end) {
             target[i] = left.process(safeCoefficients, target[i])
             target[i + 1] = right.process(safeCoefficients, target[i + 1])
             i += CHANNELS
+        }
+    }
+
+    /**
+     * Story 7.4 (AD-31): applies a precomputed [EqBandCurve] over the chunk, resolving the knot in
+     * force at each frame and filtering in knot-sized segments. This is the ONLY blend path that
+     * touches EQ coefficients on the render side - the arithmetic happens in sharedCore at compile
+     * time, so nothing here designs a filter (AD-2: evaluating a committed program is not deciding).
+     * Allocation-free: [EqBandCurve.coefficientsAt] is index arithmetic over the bounded table.
+     */
+    private fun applyEqBandCurve(
+        curve: EqBandCurve,
+        startPosition: Long,
+        left: BiquadState,
+        right: BiquadState,
+        target: FloatArray,
+        outFrames: Int,
+    ) {
+        var offset = 0
+        var position = startPosition
+        while (offset < outFrames) {
+            val coefficients = curve.coefficientsAt(position)
+            val index = ((position - curve.knotStartFrame) / curve.knotIntervalFrames)
+                .coerceIn(0L, (curve.knotCount - 1).toLong()).toInt()
+            // Fold7/production fix (2026-11-07, reviewer-parity): the LAST knot holds for the REST
+            // OF THE CHUNK measured from the current offset — the previous `outFrames` treated the
+            // offset as zero and overran the chunk buffer by exactly `offset` frames whenever a
+            // curve's last knot landed mid-chunk (the writer thread died with
+            // ArrayIndexOutOfBoundsException on the first live 7.5 bass-swap blend). The native
+            // Android evaluator had this right (`segment = outFrames - offset`); this file never
+            // crossed a knot inside one chunk under 7.4's shorter single-segment tests.
+            val segment = if (index >= curve.knotCount - 1) {
+                outFrames - offset
+            } else {
+                (curve.knotFrameAt(index + 1) - position)
+                    .coerceIn(1L, (outFrames - offset).toLong())
+                    .toInt()
+            }
+            if (segment <= 0) break   // defensive: never walk past the chunk
+            val end = offset + segment
+            applyEqBand(coefficients, left, right, target, end, offset)
+            offset = end
+            position += segment
+        }
+    }
+
+    /**
+     * Story 7.4 (AD-32): keeps this deck's last program-driven EQ coefficients so a cancellation
+     * can hold them instead of reverting to identity/user values mid-fade. Captured once per chunk
+     * from the same positions the chunk actually rendered. Writer-thread only.
+     */
+    private fun rememberEqLatch(
+        source: DeckSource,
+        deckProgram: DeckBlendProgram,
+        legacyEq: DeckEqCoefficients,
+        startPosition: Long,
+        outFrames: Int,
+    ) {
+        val lastPosition = startPosition + outFrames - 1
+        for (band in eqBands) {
+            val curve = if (deckProgram.isOwned(BlendControl.forBand(band))) null else deckProgram.eq[band]
+            val coefficients = curve?.coefficientsAt(lastPosition) ?: when (band) {
+                EqBand.BASS -> legacyEq.bass
+                EqBand.MID -> legacyEq.mid
+                EqBand.TREBLE -> legacyEq.treble
+            }
+            when (band) {
+                EqBand.BASS -> source.blendLatchBass = coefficients
+                EqBand.MID -> source.blendLatchMid = coefficients
+                EqBand.TREBLE -> source.blendLatchTreble = coefficients
+            }
         }
     }
 
@@ -1447,6 +1889,177 @@ class DesktopAudioEngine(
         }
     }
 
+    // --- Story 7.4 (AD-29/AD-30/AD-32/AD-33): writer-side blend bookkeeping ---
+
+    /**
+     * Resolves what this deck should render for [program] this chunk: the adopted entry, or `null`
+     * when the deck has none / has just had it dropped.
+     *
+     * Writer-thread only, and the sole owner of every [DeckSource.blend]* transition, so control can
+     * never mutate render state (AD-14). Three cases:
+     *  - **entry present, generation matches** → adopt on a new revision (clears the latch);
+     *  - **entry present, generation mismatched** → drop: the deck's stream was repositioned
+     *    underneath the program (load/seek/clear/restart), so its origins and curves no longer
+     *    describe it (AD-30). The latch is cleared too - a newly loaded track must be audible at
+     *    identity, never stuck at the faded gain of the track before it;
+     *  - **entry gone** → the blend was cancelled/superseded: latch the last evaluated gain/EQ and
+     *    report CANCELLED once (AD-32: a cancelled fade never un-mutes).
+     */
+    private fun resolveDeckProgram(
+        source: DeckSource,
+        deckId: DeckId,
+        program: BlendProgram?,
+        tempo: Float?,
+    ): DeckBlendProgram? {
+        if (program != null) {
+            val deckProgram = program.programFor(deckId)
+            if (deckProgram == null) {
+                if (source.blendRevision != 0L && program.revision >= source.blendRevision &&
+                    !BlendOutcome.isTerminal(source.blendLastOutcome)
+                ) {
+                    latchCancelled(source, program.revision, deckId)
+                }
+                return null
+            }
+            val generation = source.sourceGeneration.get()
+            if (deckProgram.sourceGeneration != generation) {
+                // AD-30: the deck's stream was repositioned underneath the program (load/seek/
+                // clear/restart). Its origins and curves no longer describe this audio, so it is
+                // dropped - and reported as CANCELLED rather than silently vanishing, because a
+                // blend that was committed and then never executed is exactly the "invented
+                // outcome" AC-3 forbids. The latch is cleared with it: a newly loaded track must be
+                // audible at identity, never stuck at the faded gain of the track before it.
+                source.blendStaleRevision = program.revision
+                if (source.blendRevision != program.revision) source.blendRevision = program.revision
+                source.blendProgramGeneration = deckProgram.sourceGeneration
+                source.blendSourceOrigin = deckProgram.sourceOriginFrames
+                source.blendAudibleOrigin = deckProgram.audibleOriginFrames
+                source.blendLatchActive = false
+                source.blendLatchGain = 1f
+                source.blendLatchBass = null
+                source.blendLatchMid = null
+                source.blendLatchTreble = null
+                source.blendReleasedFrame = -1L
+                source.blendCompletedFrame = -1L
+                source.blendLastOutcome = BlendOutcome.CANCELLED
+                publishBlendFeedback(deckId, source)
+                return null
+            }
+            if (program.revision != source.blendRevision) {
+                source.blendRevision = program.revision
+                source.blendProgramGeneration = deckProgram.sourceGeneration
+                source.blendSourceOrigin = deckProgram.sourceOriginFrames
+                source.blendAudibleOrigin = deckProgram.audibleOriginFrames
+                source.blendRateEpoch = if (tempo != null && tempo.isFinite() && tempo > 0f) tempo else 1f
+                source.blendReleasedFrame = -1L
+                source.blendCompletedFrame = -1L
+                source.blendLastOutcome = BlendOutcome.NOT_READY
+                source.blendLatchActive = false
+            }
+            return deckProgram
+        }
+        // No program record at all: either none was ever activated, or the whole thing was
+        // withdrawn. A deck that had adopted a revision and has not reached a terminal outcome is
+        // cancelled here, so the batch cancellation in cancelBlendProgram still latches (AD-32).
+        if (source.blendRevision != 0L && !BlendOutcome.isTerminal(source.blendLastOutcome)) {
+            latchCancelled(source, source.blendRevision, deckId)
+        }
+        return null
+    }
+
+    /**
+     * AD-32: keeps the last evaluated per-deck gain/EQ in force and reports CANCELLED once. A
+     * cancelled fade must never un-mute the deck it faded, and a terminal outcome is never
+     * overwritten by a later chunk.
+     */
+    private fun latchCancelled(source: DeckSource, revision: Long, deckId: DeckId) {
+        source.blendRevision = revision
+        source.blendLatchActive = true
+        source.blendLastOutcome = BlendOutcome.CANCELLED
+        publishBlendFeedback(deckId, source)
+    }
+
+    /**
+     * Story 7.4 (AD-29): records the buffer offset at which [gateDeck]'s advancing position crossed
+     * the committed release gate, for every other deck that still has a program entry and has not
+     * been released yet. Offset 0 means "released at this buffer's first frame".
+     */
+    private fun markGateRelease(program: BlendProgram, gateDeck: DeckId, offset: Int) {
+        val clamped = offset.coerceIn(0, CHUNK_FRAMES - 1)
+        for (other in deckIds) {
+            if (other == gateDeck) continue
+            val otherSource = deckSources[other] ?: continue
+            if (program.programFor(other) == null) continue
+            if (!otherSource.usingDecodedTrackSource) continue
+            // Production fix (2026-11-07, live repro #3): the HELD deck is DELIBERATELY paused by
+            // control under a program (Story 7.4's "the gate is what releases it" - the chunk
+            // loop above honors exactly that), so a pause must NOT skip the release mark or the
+            // gated deck is never released and stays held forever (observed live on BOTH
+            // repros: nothing marked, freedFb releaseFrame=null through the whole window).
+            // Only a deck genuinely outside the program is skipped here.
+            if (otherSource.blendReleasedFrame >= 0L) continue
+            gateReleaseOffset[other.ordinal] = clamped
+        }
+    }
+
+    /** Story 7.4 (AD-33): fixed-precedence outcome latch - a terminal outcome is never overwritten. */
+    private fun recordBlendOutcome(source: DeckSource, outcome: BlendOutcome) {
+        val current = source.blendLastOutcome
+        if (BlendOutcome.isTerminal(current)) return
+        if (outcome.precedence > current.precedence) source.blendLastOutcome = outcome
+    }
+
+    /**
+     * Story 7.4 (AD-33): writes this deck's evidence record for the current revision. One seqlock
+     * write of fixed primitives - no allocation, no locks, no I/O on the render path. A deck with
+     * no adopted revision publishes nothing (there is no evidence to report).
+     *
+     * `sourcePositionFrames` is deliberately [BlendFeedbackSlot.ABSENT]: this engine tracks no rate
+     * integral for the source stream, and AD-30 forbids inventing one by multiplying the audible
+     * position by a newer tempo. Absence is the honest answer.
+     */
+    private fun publishBlendFeedback(deckId: DeckId, source: DeckSource) {
+        if (source.blendRevision == 0L) return
+        val slot = blendFeedbackSlots[deckId] ?: return
+        slot.publish(
+            revision = source.blendRevision,
+            sourceGeneration = source.blendProgramGeneration,
+            sourceOriginFrames = source.blendSourceOrigin,
+            audibleOriginFrames = source.blendAudibleOrigin,
+            audiblePositionFrames = source.audibleFramesConsumed.get(),
+            sourcePositionFrames = BlendFeedbackSlot.ABSENT,
+            rateEpoch = source.blendRateEpoch,
+            releaseFrame = if (source.blendReleasedFrame >= 0L) source.blendReleasedFrame else BlendFeedbackSlot.ABSENT,
+            outcome = source.blendLastOutcome,
+            completedAtFrame = if (source.blendCompletedFrame >= 0L) source.blendCompletedFrame else BlendFeedbackSlot.ABSENT,
+        )
+    }
+
+    /**
+     * Story 7.4 (AD-30): a load/seek/clear/rebind/restart is a genuine decode-source discontinuity.
+     * Bump the deck's continuity generation, forget every blend fact that described the old stream,
+     * and clear its evidence slot — so an in-flight program can never be applied to repositioned
+     * audio and control can never read feedback about a stream that no longer exists.
+     */
+    private fun resetBlendStateForSourceChange(deckId: DeckId) {
+        val source = deckSources.getValue(deckId)
+        source.sourceGeneration.incrementAndGet()
+        source.blendRevision = 0L
+        source.blendProgramGeneration = 0L
+        source.blendSourceOrigin = 0L
+        source.blendAudibleOrigin = 0L
+        source.blendRateEpoch = 1f
+        source.blendReleasedFrame = -1L
+        source.blendCompletedFrame = -1L
+        source.blendLastOutcome = BlendOutcome.NOT_READY
+        source.blendLatchActive = false
+        source.blendLatchGain = 1f
+        source.blendLatchBass = null
+        source.blendLatchMid = null
+        source.blendLatchTreble = null
+        blendFeedbackSlots[deckId]?.clear()
+    }
+
     private companion object {
         const val SAMPLE_RATE = 48_000
         /** ~10ms per write chunk at 48 kHz. */
@@ -1459,5 +2072,14 @@ class DesktopAudioEngine(
         /** Story 3.4, Task 4: committed tempos within this epsilon of 1.0 bypass the stretcher -
          *  a ~unity ratio gains nothing from a native processor and identity keeps the path free. */
         const val IDENTITY_TEMPO_EPSILON = 1e-3f
+
+        /** Story 7.4 (AD-29): "no release offset this chunk" for [gateReleaseOffset]. */
+        const val HELD = -1
+
+        /** Story 7.4 (AD-29): pass index that renders non-gated decks (the gate owner included). */
+        const val PASS_UNGATED = 0
+
+        /** Story 7.4 (AD-29): pass index that renders gate-held decks (pass 0 renders the rest). */
+        const val PASS_GATED = 1
     }
 }

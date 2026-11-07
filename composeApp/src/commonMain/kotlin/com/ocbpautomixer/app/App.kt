@@ -145,6 +145,10 @@ fun App(
     // composable never mutates deck-related fields directly, only reads this projection and
     // emits commands via mixerController.onTrackTap/onPlayPause/onStop.
     val mixerState by mixerController.state.collectAsState()
+    // Story 7.5 (AD-35): the committed blend-timing projection — same side-band discipline as the
+    // waveforms below (display data, never mixer state). Collected as state so an arm/clear event
+    // recomposes exactly the deck strips that display it.
+    val blendTimingMarkers by mixerController.blendTimingMarkers.collectAsState()
     val deck1State = mixerState.decks.getValue(DeckId.DECK_1)
     val deck2State = mixerState.decks.getValue(DeckId.DECK_2)
     // Story 5-4 (AC: session-safe): waveform overview bins fetched per nowPlayingTrackId from the
@@ -557,6 +561,10 @@ fun App(
                             // Story 5-4: waveform bins for both decks (sidecar display data).
                             deck1Waveform = deck1Waveform,
                             deck2Waveform = deck2Waveform,
+                            // Story 7.5 (AD-35): the committed blend-timing projections —
+                            // source-frame S/A/E per deck, side-band from the controller.
+                            deck1BlendMarkers = blendTimingMarkers[DeckId.DECK_1],
+                            deck2BlendMarkers = blendTimingMarkers[DeckId.DECK_2],
                             // Story 2.27: one-touch Reset Decks — the controller interrupts any
                             // armed transition, tears down both decks, and dispatches
                             // Command.ResetDecks (master volume / mix window survive; auto-DJ is

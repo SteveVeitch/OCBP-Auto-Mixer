@@ -11,15 +11,21 @@ import com.ocbpautomixer.core.analysis.StructureCapture
 import com.ocbpautomixer.core.analysis.StructureSignals
 import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
 import com.ocbpautomixer.core.audio.AudioEnginePort
+import com.ocbpautomixer.core.audio.BlendControl
+import com.ocbpautomixer.core.audio.BlendOutcome
+import com.ocbpautomixer.core.audio.BlendProgram
 import com.ocbpautomixer.core.audio.CrossfaderCurve
 import com.ocbpautomixer.core.audio.Deck
+import com.ocbpautomixer.core.audio.DeckProgramFeedback
 import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.audio.ProgramActivation
 import com.ocbpautomixer.core.audio.DecodePort
 import com.ocbpautomixer.core.audio.EqCurve
 import com.ocbpautomixer.core.audio.EqRamp
 import com.ocbpautomixer.core.audio.GainRamp
 import com.ocbpautomixer.core.audio.RenderSnapshot
 import com.ocbpautomixer.core.core.schedule.BassSwapPattern
+import com.ocbpautomixer.core.core.schedule.BarPhaseMath
 import com.ocbpautomixer.core.core.schedule.ClassicCrossfadePattern
 import com.ocbpautomixer.core.core.schedule.EasedCrossfadePattern
 import com.ocbpautomixer.core.core.schedule.TransitionPattern
@@ -109,8 +115,22 @@ private class FakeAudioEnginePort : AudioEnginePort {
     var lastPublishedSnapshot: RenderSnapshot? = null
         private set
 
+    /**
+     * Story 7.4: the ordered history of non-empty envelope publishes, so a hand-back test can
+     * assert the AD-4 arrival invariant (the ramp's END value is the program curve's value at that
+     * same frame) rather than only the final mask state.
+     */
+    private val envelopeHistory = mutableListOf<Map<DeckId, GainRamp>>()
+
+    fun publishedEnvelopes(): List<Map<DeckId, GainRamp>> = synchronized(envelopeHistory) {
+        envelopeHistory.toList()
+    }
+
     override fun publish(snapshot: RenderSnapshot) {
         lastPublishedSnapshot = snapshot
+        if (snapshot.envelopes.isNotEmpty()) {
+            synchronized(envelopeHistory) { envelopeHistory.add(snapshot.envelopes) }
+        }
     }
 
     override fun currentFrame(): Long = 0L
@@ -152,6 +172,40 @@ private class FakeAudioEnginePort : AudioEnginePort {
     override fun setDecodedSourcePaused(deckId: DeckId, paused: Boolean) {
         calls.add("setDecodedSourcePaused($deckId, $paused)")
         if (paused) pausedDecks.add(deckId) else pausedDecks.remove(deckId)
+    }
+
+    // Story 7.4: opt-in blend-program support. OFF by default so most pre-existing tests keep the
+    // legacy per-phase DELIVERY PATTERN (per-phase publishes at boundaries) — its port's real
+    // default rejects too, which makes that path testable rather than assumed. Story 7.5 ribbon:
+    // the CURVES both deliveries carry are the same unshifted committed shapes (S-based plan);
+    // the run-up-0 byte-identical guarantees are pinned by the planner/controller tests.
+    var blendProgramsSupported = false
+    private val activatedPrograms = mutableListOf<BlendProgram>()
+    private val blendFeedbacks = mutableMapOf<DeckId, DeckProgramFeedback>()
+    private val cancelledProgramDeckLog = mutableListOf<DeckId>()
+
+    fun activatedPrograms(): List<BlendProgram> = synchronized(activatedPrograms) { activatedPrograms.toList() }
+
+    fun cancelledProgramDecks(): List<DeckId> = synchronized(cancelledProgramDeckLog) { cancelledProgramDeckLog.toList() }
+
+    /** Simulates the render side reporting a deck's program feedback (null = no evidence yet). */
+    fun setBlendFeedback(deckId: DeckId, feedback: DeckProgramFeedback?) {
+        synchronized(blendFeedbacks) {
+            if (feedback == null) blendFeedbacks.remove(deckId) else blendFeedbacks[deckId] = feedback
+        }
+    }
+
+    override fun activateBlendProgram(program: BlendProgram): ProgramActivation {
+        if (!blendProgramsSupported) return ProgramActivation.Rejected("fake engine: blend programs disabled")
+        synchronized(activatedPrograms) { activatedPrograms.add(program) }
+        return ProgramActivation.Activated(program.revision)
+    }
+
+    override fun readBlendFeedback(deckId: DeckId): DeckProgramFeedback? =
+        synchronized(blendFeedbacks) { blendFeedbacks[deckId] }
+
+    override fun cancelBlendProgram(deckId: DeckId) {
+        synchronized(cancelledProgramDeckLog) { cancelledProgramDeckLog.add(deckId) }
     }
 
     /** Story 5.1: records the call (with the tempo-converted audible target) so seek tests can assert the ring/position flush happened. */
@@ -269,6 +323,71 @@ private class StructureRecordingDetectionPort(
             )
             }
         }
+    }
+}
+
+/**
+ * Story 7.4 Task 7: counts every detection-lane entry, so a blend can be proven to run NO new
+ * analysis (the picker/analysis/commit gate are out of delivery's scope). Delegates to the same
+ * fake the rest of the fixture uses, so behaviour is unchanged.
+ */
+private class CountingDetectionPort(
+    private val delegate: DetectionPort = FakeDetectionPort(128f, "8A"),
+) : DetectionPort {
+    private val counter = java.util.concurrent.atomic.AtomicInteger(0)
+
+    val calls: Int get() = counter.get()
+
+    override fun detectBpm(samples: FloatArray, sampleRate: Int, minBpm: Double, maxBpm: Double): Float {
+        counter.incrementAndGet()
+        return delegate.detectBpm(samples, sampleRate, minBpm, maxBpm)
+    }
+
+    override fun detectKey(samples: FloatArray, sampleRate: Int): String? {
+        counter.incrementAndGet()
+        return delegate.detectKey(samples, sampleRate)
+    }
+
+    override fun computeBeatGrid(bpm: Float, sampleRate: Int, startFrame: Long): BeatGrid {
+        counter.incrementAndGet()
+        return delegate.computeBeatGrid(bpm, sampleRate, startFrame)
+    }
+
+    override fun computeWaveformOverview(samples: FloatArray, sampleRate: Int): FloatArray? {
+        counter.incrementAndGet()
+        return delegate.computeWaveformOverview(samples, sampleRate)
+    }
+}
+
+/**
+ * Story 7.4: drives a fake deck's audible position forward like the real master clock, so a
+ * committed program's frame targets are genuinely reached inside a test (and the controller's
+ * observation loop does not expire on a frozen clock). ~2.5x real time at 48 kHz.
+ */
+private class FakeClock(
+    private val port: FakeAudioEnginePort,
+    private val deckId: DeckId,
+    private val stepFrames: Long = 1_200L,
+    private val everyMs: Long = 10L,
+) : AutoCloseable {
+    private val running = java.util.concurrent.atomic.AtomicBoolean(true)
+    private val thread = Thread {
+        while (running.get()) {
+            port.setAudiblePosition(deckId, port.audiblePositionFrames(deckId) + stepFrames)
+            try {
+                Thread.sleep(everyMs)
+            } catch (e: InterruptedException) {
+                break
+            }
+        }
+    }.apply {
+        isDaemon = true
+        start()
+    }
+
+    override fun close() {
+        running.set(false)
+        thread.interrupt()
     }
 }
 
@@ -1936,6 +2055,7 @@ class MixerControllerTest {
         val analysisRepository: AnalysisRepository,
         val deck1: Deck,
         val deck2: Deck,
+        val tagWriter: FakeTagWriter,
     )
 
     private fun newMixCycleController(
@@ -1970,6 +2090,9 @@ class MixerControllerTest {
          *  so a re-detecting AC-3 test can outlive the default 12-stalled-poll liveness cap on this
          *  fixture's frozen fake master clock (the real audio clock advances; this one's static). */
         mixEngineMaxStalledPolls: Int = MixCycleEngine.DEFAULT_MAX_STALLED_POLLS,
+        /** Story 7.4 Task 7: the resolver's tag writer, exposed so a blend can be proven to write
+         *  no tags at all (ENH NFR-E: the tag path is untouched by delivery). */
+        tagWriter: FakeTagWriter = FakeTagWriter(),
     ): MixCycleFixture {
         val decodePort = decodePort ?: FakeDecodePort(totalFrames = totalFrames)
         // Always-full ring: a committed deck stays PLAYING deterministically (see MixCycleEngineTest).
@@ -1991,7 +2114,7 @@ class MixerControllerTest {
             analyzer = Analyzer(detectionPort),
             analysisRepository = analysisRepository,
             tagExtractor = tapTagExtractor,
-            tagWriter = FakeTagWriter(),
+            tagWriter = tagWriter,
         )
         val picker = HarmonicBpmPicker(
             libraryRepository = libraryRepository,
@@ -2026,7 +2149,7 @@ class MixerControllerTest {
             transitionPatternSelector = transitionPatternSelector,
             sessionId = sessionId,
         )
-        return MixCycleFixture(controller, audioEnginePort, database, analysisRepository, deck1, deck2)
+        return MixCycleFixture(controller, audioEnginePort, database, analysisRepository, deck1, deck2, tagWriter)
     }
 
     @Test
@@ -2562,6 +2685,14 @@ class MixerControllerTest {
             assertEquals(2_688_000L, record.startAudibleFrame)
             assertEquals(4_608_000L, record.mixOutSourceFrame)
             assertTrue(record.endAudibleFrame <= 4_608_000L)
+            // P11 (review 2026-11-07): a REAL controller arm records the 7.5 provenance on the
+            // persisted plan — A present (this fixture's run-up is 0, so S == A), the requested
+            // total duration = the 16-bar window, the full-phrase precedence outcome, and no
+            // degrade reason for a successful full fit.
+            assertEquals(2_688_000L, record.alignmentAudibleFrame)
+            assertEquals(16 * 96_000L, record.requestedDurationAudibleFrames)
+            assertEquals("full-phrase", record.selectionOutcome)
+            assertNull(record.degradeReason)
             waitUntil { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.get(DeckId.DECK_1) != null }
             assertEquals(record.startAudibleFrame,
                 fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1).startFrame)
@@ -2677,6 +2808,289 @@ class MixerControllerTest {
      * Arms one full transition: analyzed 128-BPM playing track tapped onto DECK_1 (audible parked
      * at 45_000), analyzed 127-BPM candidate committed-but-held onto DECK_2 with default pacing.
      */
+    /**
+     * Story 7.4 (AD-29/AD-33): a program-capable engine receives the WHOLE blend in one activation,
+     * and the controller only observes. The release is fed back by the render side and mirrored into
+     * state; completion still runs the controller-owned cleanup (stop the outgoing deck).
+     */
+    @Test
+    fun `Story 7_4 - a program-capable engine receives the whole blend once and its release is observed`() {
+        val fx = newMixCycleController()
+        fx.audioEnginePort.blendProgramsSupported = true
+        armOn(fx)
+
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().isNotEmpty() }
+        val program = fx.audioEnginePort.activatedPrograms().single()
+        assertEquals(2, program.decks.size, "both decks' whole movement is committed in ONE program")
+        assertNotNull(program.programFor(DeckId.DECK_1))
+        assertNotNull(program.programFor(DeckId.DECK_2))
+        val gate = assertNotNull(program.gate, "the release is committed as a gate frame")
+        assertTrue(
+            fx.audioEnginePort.recordedCalls().none { it == "setDecodedSourcePaused(DECK_2, false)" },
+            "the incoming deck must not be started by a controller tick - the committed gate releases it",
+        )
+
+        // The render side reports the release it actually executed; the controller mirrors it.
+        fx.audioEnginePort.setBlendFeedback(
+            DeckId.DECK_2,
+            DeckProgramFeedback(
+                revision = program.revision,
+                sourceGeneration = 0L,
+                sourceOriginFrames = 0L,
+                audibleOriginFrames = 0L,
+                audiblePositionFrames = 0L,
+                sourcePositionFrames = null,
+                rateEpoch = 1f,
+                releaseFrame = gate.frameInclusive,
+                outcome = BlendOutcome.REACHED,
+            ),
+        )
+        waitUntil(timeoutMs = 8_000) {
+            fx.audioEnginePort.recordedCalls().contains("setDecodedSourcePaused(DECK_2, false)")
+        }
+
+        // Past the last committed frame the blend completes and the controller stops the outgoing deck.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 6_000_000L)
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED
+        }
+    }
+
+    /** Story 7.4 (AD-32): a user stop wins over automation - the committed program is withdrawn. */
+    @Test
+    fun `Story 7_4 - interrupting an armed blend withdraws the committed program`() {
+        val fx = newMixCycleController()
+        fx.audioEnginePort.blendProgramsSupported = true
+        armOn(fx)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().isNotEmpty() }
+
+        fx.controller.onStop(DeckId.DECK_1)
+
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.cancelledProgramDecks().isNotEmpty() }
+        assertTrue(
+            fx.audioEnginePort.cancelledProgramDecks().contains(DeckId.DECK_1),
+            "the stopped deck's program entry must be withdrawn",
+        )
+    }
+
+    /**
+     * Story 7.4 (AD-34): a mid-blend gain takeover is represented as an ownership-mask flip on the
+     * SAME revision — the unmasked control's committed curves are carried through unchanged, so a
+     * takeover never renumbers or re-plans the blend.
+     */
+    @Test
+    fun `Story 7_4 - a mid-blend gain takeover masks that control on the same program revision`() {
+        val fx = newMixCycleController(transitionPollIntervalMs = 10L, transitionMaxStalledPolls = 2)
+        fx.audioEnginePort.blendProgramsSupported = true
+        armOn(fx)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().isNotEmpty() }
+        val armed = fx.audioEnginePort.activatedPrograms().last()
+
+        fx.controller.onGainChanged(DeckId.DECK_1, 0.25f)
+
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().size == 2 }
+        val masked = fx.audioEnginePort.activatedPrograms().last()
+        assertEquals(armed.revision, masked.revision, "AD-34: a mask flip must not renumber the program")
+        assertTrue(
+            masked.programFor(DeckId.DECK_1)!!.isOwned(BlendControl.GAIN),
+            "the taken gain must be masked for the deck the user touched",
+        )
+        assertFalse(masked.programFor(DeckId.DECK_2)!!.isOwned(BlendControl.GAIN), "the other deck is untouched")
+        assertEquals(
+            armed.programFor(DeckId.DECK_1)!!.gain,
+            masked.programFor(DeckId.DECK_1)!!.gain,
+            "a mask flip must not alter the committed gain curve",
+        )
+        assertEquals(
+            armed.programFor(DeckId.DECK_2)!!,
+            masked.programFor(DeckId.DECK_2)!!,
+            "the unmasked deck's whole committed program entry is unchanged",
+        )
+    }
+
+    /**
+     * Story 7.4 (AC-4/AD-34): the 3 s hand-back ramps from the user's actual value onto the
+     * COMMITTED curve's value at the resume window's end (arrival invariant), then releases the
+     * mask — no phase snap and no premature handoff.
+     */
+    @Test
+    fun `Story 7_4 - the gain hand-back ramps onto the committed curve and then releases the mask`() {
+        val fx = newMixCycleController(
+            transitionPollIntervalMs = 10L,
+            transitionMaxStalledPolls = 2,
+            automationResumeDelayMs = 20L,
+        )
+        fx.audioEnginePort.blendProgramsSupported = true
+        armOn(fx)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().isNotEmpty() }
+        val armed = fx.audioEnginePort.activatedPrograms().last()
+
+        fx.controller.onGainChanged(DeckId.DECK_1, 0.25f)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().size == 2 }
+
+        val handedBack = FakeClock(fx.audioEnginePort, DeckId.DECK_1).use {
+            waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().size >= 3 }
+            fx.audioEnginePort.activatedPrograms().last()
+        }
+        assertEquals(armed.revision, handedBack.revision, "the hand-back stays on the same revision")
+        assertFalse(
+            handedBack.programFor(DeckId.DECK_1)!!.isOwned(BlendControl.GAIN),
+            "after the hand-back the blend drives the deck's gain again",
+        )
+
+        // AD-4 arrival invariant: the resume ramp STARTS at the value the user left the gain at and
+        // ENDS at the committed curve's value for that same frame.
+        val curve = handedBack.programFor(DeckId.DECK_1)!!.gain
+        val resume = fx.audioEnginePort.publishedEnvelopes()
+            .mapNotNull { it[DeckId.DECK_1] }
+            .lastOrNull { it.startGain == 0.25f && it.endGain != it.startGain }
+        assertNotNull(resume, "the hand-back must publish a ramp from the user's held value")
+        assertEquals(0.25f, resume.startGain)
+        assertFloatEquals(curve.gainAt(resume.endFrame), resume.endGain, 0.0001f)
+    }
+
+    /**
+     * Story 7.5 (AC-1, approved 2026-10-31 rule): the program delivery runs the audible-intro
+     * policy — the plan starts at S = A − R, the incoming curve is compiled UNSHIFTED
+     * (`incomingShiftFrames = 0`) so the run-up is audibly live from the deck start, and the total
+     * envelope covers D = max(W, R). The UI mirror carries the same unshifted shape (no silent
+     * hold on the gain readback). Fixture numbers follow the Story 3.9/3.10 math: playing grid
+     * 128 BPM (interval 22_500, bar 90_000), fake totalFrames 5_000_000, audible 45_000, and a
+     * phase-anchored 127-BPM candidate whose grid anchor lands half a beat in (11_250 source
+     * frames → the run-up R in audible space at the locked tempo 128/127).
+     */
+    @Test
+    fun `Story 7_5 - the program blend keeps the run-up audibly live with the total window from S`() {
+        val fx = newMixCycleController(
+            transitionPollIntervalMs = 1_000L,
+            transitionMaxStalledPolls = 10_000,
+        )
+        fx.audioEnginePort.blendProgramsSupported = true
+        val playingId = insertTrack(fx.database, "file:///p.wav")
+        saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        // Phase-anchored candidate: the intro grooves half a beat in, so the run-up R is nonzero.
+        val candidateGrid = BeatGrid.fromBpm(127f, 48_000, startFrame = 11_250L)
+        val candidateId = insertTrack(fx.database, "file:///c.wav")
+        saveAnalysisRow(fx, candidateId, bpm = 127f, key = "8A", grid = candidateGrid)
+        fx.controller.start()
+        tapAndPlay(fx.controller, DeckId.DECK_1, playingId, "P", source("p"))
+        waitUntil(timeoutMs = 8_000) { fx.controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames > 0 }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+
+        fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().isNotEmpty() }
+        val program = fx.audioEnginePort.activatedPrograms().last()
+
+        // The same lanes the controller used: run-up R at the locked tempo 128/127, alignment A on
+        // the playing grid's bar, S = A - R, D = max(W, R) = W here.
+        val lockedTempo = 128f / 127f
+        val runUpFrames = BarPhaseMath.nextBarBoundaries(candidateGrid, lockedTempo, fromFrameInclusive = 0L, count = 1).first()
+        val window = 1_440_000L // 16 bars at 128 BPM/48 kHz
+        val totalDuration = maxOf(window, runUpFrames)
+        val expectedAlignment = 3_510_000L // latest bar admitting the FULL envelope with the run-up included
+        val expectedStart = expectedAlignment - runUpFrames
+        val gate = assertNotNull(program.gate)
+        assertEquals(expectedStart, gate.frameInclusive, "the release gate sits at the Audible Blend Start S")
+
+        // Cancellation-safe latching assert of the audible-intro geometry: the incoming deck's
+        // curve is audibly live THROUGH the run-up (gain > 0 long before the alignment), while
+        // the OLD delivery would have held 0 below the alignment frame.
+        val incoming = program.programFor(DeckId.DECK_2)!!
+        assertEquals(0f, incoming.gain.gainAt(0L), "the intro starts at the ramp's low end (audible blend start)")
+        assertTrue(
+            incoming.gain.gainAt(runUpFrames / 2) > 0f,
+            "the run-up is audibly rising - the old silent pre-roll held 0 through this span",
+        )
+        assertFloatEquals(1f, incoming.gain.gainAt(totalDuration), 0.001f)
+        assertTrue(
+            incoming.gain.gainAt(totalDuration - 1L) > 0.99f,
+            "the incoming curve reaches parity at the end of the total duration D = max(W, R)",
+        )
+        // The playing deck's fade runs over the SAME total envelope from S:
+        val playing = program.programFor(DeckId.DECK_1)!!
+        assertFloatEquals(1f, playing.gain.gainAt(expectedStart), 0.0001f)
+        assertFloatEquals(0f, playing.gain.gainAt(expectedStart + totalDuration), 0.0001f)
+
+        assertTrue(
+            fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == candidateId,
+            "the candidate commits as usual",
+        )
+        // The control mirror is the UNSHIFTED committed shape (true-state: it is what the program
+        // actually evaluates).
+        assertEquals(
+            GainRamp(0L, totalDuration, 0f, 1f),
+            fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_2),
+        )
+    }
+
+    /**
+     * Story 7.4 (AC-4/AD-34): an EQ band takeover inside a blend is masked, and its hand-back glides
+     * the authoritative value back onto the committed curve's value before releasing the mask.
+     * Bass Swap is used because it is the pattern that actually commits a bass curve.
+     */
+    @Test
+    fun `Story 7_4 - an EQ band takeover is masked and its hand-back rejoins the committed curve`() {
+        val fx = newMixCycleController(
+            transitionPollIntervalMs = 10L,
+            transitionMaxStalledPolls = 2,
+            automationResumeDelayMs = 20L,
+            transitionPatternSelector = { BassSwapPattern },
+        )
+        fx.audioEnginePort.blendProgramsSupported = true
+        armOn(fx)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().isNotEmpty() }
+        val armed = fx.audioEnginePort.activatedPrograms().last()
+        val committedCurve = assertNotNull(
+            armed.programFor(DeckId.DECK_1)!!.eq[EqBand.BASS],
+            "bass-swap commits a bass curve for the outgoing deck",
+        )
+
+        fx.controller.onEqChanged(DeckId.DECK_1, EqBand.BASS, 0.9f)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().size == 2 }
+        assertEquals(armed.revision, fx.audioEnginePort.activatedPrograms().last().revision)
+        assertTrue(fx.audioEnginePort.activatedPrograms().last().programFor(DeckId.DECK_1)!!.isOwned(BlendControl.EQ_BASS))
+        assertEquals(0.9f, fx.controller.state.value.decks.getValue(DeckId.DECK_1).eq.bass)
+
+        val handedBack = FakeClock(fx.audioEnginePort, DeckId.DECK_1).use {
+            waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().size >= 3 }
+            fx.audioEnginePort.activatedPrograms().last()
+        }
+        assertFalse(handedBack.programFor(DeckId.DECK_1)!!.isOwned(BlendControl.EQ_BASS))
+        // The committed curve is flat (0.5) before the bass ramp starts, so the band must have
+        // glided away from the user's 0.9 back toward it rather than snapping to it in one step.
+        assertFloatEquals(committedCurve.valueAt(0L), 0.5f, 0.0001f)
+        assertFloatEquals(fx.controller.state.value.decks.getValue(DeckId.DECK_1).eq.bass, 0.5f, 0.02f)
+    }
+
+    /**
+     * Story 7.4 Task 7 (ENH NFR-E, AD-28): delivering a whole blend runs no analysis and writes no
+     * MP3 tag — the program channel is a pure delivery change. Counters, not prose.
+     */
+    @Test
+    fun `Story 7_4 - a full program blend re-detects nothing and writes no tags`() {
+        val detection = CountingDetectionPort()
+        val fx = newMixCycleController(
+            transitionPollIntervalMs = 10L,
+            transitionMaxStalledPolls = 2,
+            detectionPort = detection,
+        )
+        fx.audioEnginePort.blendProgramsSupported = true
+        armOn(fx)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().isNotEmpty() }
+        // Baseline AFTER the arm: the blend's own delivery must add nothing.
+        val baselineDetections = detection.calls
+        val baselineTagWrites = fx.tagWriter.writes.size
+
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 6_000_000L)
+        waitUntil(timeoutMs = 8_000) {
+            fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.STOPPED
+        }
+
+        assertEquals(baselineDetections, detection.calls, "a blend must not launch any detection work")
+        assertEquals(baselineTagWrites, fx.tagWriter.writes.size, "a blend must never write an MP3 tag")
+    }
+
     private fun armOn(fx: MixCycleFixture) {
         val playingId = insertTrack(fx.database, "file:///p.wav")
         saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
@@ -3177,7 +3591,12 @@ class MixerControllerTest {
     }
 
     @Test
-    fun `Story 3_10 F3 - a phase-anchored candidate arms a pre-rolled fade-in and starts early, silent through the pre-roll`() {
+    fun `Story 3_10 F3 - a phase-anchored candidate arms a pre-rolled fade-in and starts early (audible-plan shapes)`() {
+        // Story 7.5: the plan now starts at S = A - R and spans D = max(W, R) in each deck's own
+        // space, so BOTH deliveries (per-phase and program) publish these shapes: the outgoing
+        // fade runs [S, E) and the incoming curve is audibly live from deck start (an unshifted
+        // GainRamp(0, window)). The alignment A still sits at start + R - held-deck start gate
+        // math is unchanged (see the crossing step below).
         val fx = newMixCycleController()
         val playingId = insertTrack(fx.database, "file:///p.wav")
         saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
@@ -3199,19 +3618,18 @@ class MixerControllerTest {
                 fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == candidateId
         }
 
-        // Same committed boundary + 16-bar window as the Story 3.9 fixture math; the OUTGOING ramp
-        // is untouched, and the INCOMING fade-in is shifted by the pre-roll so it spans
-        // [preRoll, preRoll + window) in the incoming deck's OWN audible space — the deck is
-        // silent below 11_250 (GainRamp holds startGain 0 before its startFrame, AC-4).
-        assertEquals(GainRamp(3_510_000L, 4_950_000L, 1f, 0f), fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1))
+        // Story 7.5 shapes: the alignment A = 3_510_000 with the 16-bar window is the Story 3.9
+        // fixture math; the plan starts at S = A - 11_250 = 3_498_750 (the run-up is audibly
+        // covered, D = max(1_440_000, R) = 1_440_000 through E = 4_938_750), and the INCOMING
+        // mirror is UNSHIFTED - audible from deck start, parity at deck-local D.
+        assertEquals(GainRamp(3_510_000L - preRollFrames, 4_950_000L - preRollFrames, 1f, 0f), fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1))
         assertEquals(
-            GainRamp(preRollFrames, 1_440_000L + preRollFrames, 0f, 1f),
+            GainRamp(0L, 1_440_000L, 0f, 1f),
             fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_2),
         )
 
-        // The start gate is moved EARLY by exactly the pre-roll: crossing 3_510_000 - 11_250
-        // starts the held deck (still silent under the shifted ramp's pre-roll region) so it is
-        // bar-aligned at the real boundary, not started there (which would land half a beat late).
+        // The start gate is moved EARLY by exactly the pre-roll (= S): crossing 3_498_750 + 1
+        // releases the held deck so its steady beat lands exactly on the boundary at A.
         fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 3_510_000L - preRollFrames + 1L)
         waitUntil(timeoutMs = 5_000) {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState == DeckTransportState.PLAYING
@@ -3291,12 +3709,12 @@ class MixerControllerTest {
         }
         assertFloatEquals(expectedLockedTempo, fx.controller.state.value.decks.getValue(DeckId.DECK_2).tempo)
 
-        // Same committed boundary + 16-bar window as the Story 3.9 fixture math (the PLAYING deck's
-        // grid/tempo are unchanged, so the outgoing ramp is byte-identical); only the INCOMING
-        // fade-in shifts by the tempo-scaled pre-roll.
-        assertEquals(GainRamp(3_510_000L, 4_950_000L, 1f, 0f), fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1))
+        // Story 7.5 shapes: the plan starts at S = A - R = 3_510_000 - 10_371 = 3_499_629
+        // (the tempo-scaled run-up is audibly covered), and the INCOMING mirror is unshifted -
+        // audible from deck start, parity at deck-local D = 1_440_000.
+        assertEquals(GainRamp(3_510_000L - preRollFrames, 4_950_000L - preRollFrames, 1f, 0f), fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1))
         assertEquals(
-            GainRamp(preRollFrames, 1_440_000L + preRollFrames, 0f, 1f),
+            GainRamp(0L, 1_440_000L, 0f, 1f),
             fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_2),
         )
 

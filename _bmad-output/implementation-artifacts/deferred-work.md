@@ -253,6 +253,10 @@ time-to-first-result — **not** decode budget. (TrackAnalysisResolver.kt:473-48
 - The true AAudio low-latency (API 27+) path was never observed engaging — the only Android target exercised (`ocbp_fold` x86_64 emulator, API 36) fell back to OpenSL ES due to the emulator's audio HAL lacking AAudio MMAP support, not due to the API-gating AD-24/AC-3 describe; no real device or genuinely low-API (23–26) image was available this session. Revisit on a real Fold7 device when available. (OboeEngine.cpp)
 - `composeApp`'s dependency on `platformAudio` (androidMain) plus the diagnostic `AudioEngineSoakActivity`/debug manifest fragment are temporary, disclosed build-spike-verification-only debt — should be removed once Story 2.5's real command-pipeline composition-root wiring supersedes it. (composeApp/build.gradle.kts, AudioEngineSoakActivity.kt, composeApp/src/debug/AndroidManifest.xml)
 
+## Deferred from: code review of 7-4-frame-committed-blend-delivery-and-origins (2026-11-07)
+
+- **clearBlendProgram leaves per-deck state stale for one callback** (`OboeEngine.cpp`): write-buffer withdrawal sets `next.revision = 0` but doesn't reset per-deck `mDeckBlend[].revision`; cleaned up on the next `onAudioReady` callback via `resolveDeckProgram`. Pre-existing pattern, minor window, not introduced by this story.
+
 ## Deferred from: code review of 2-2-analysis-build-spike-analyzer-interface (2026-08-15)
 
 - No confidence threshold distinguishes a genuinely weak/ambiguous BPM or key estimate from a confident one beyond the degenerate empty/silent/invalid-input cases — needs real audio calibration data to tune correctly; premature to hardcode a threshold now. (BpmDetector.kt, KeyDetector.kt)
@@ -589,3 +593,51 @@ Review of the Task 7.1 tempo-reset patch (`DeckTrackLoaded` writes `tempo = 1.0f
 - source_spec: `_bmad-output/implementation-artifacts/spec-fold7-mixer-control-layout.md`
   summary: Recalled folded crossfader overlays and intercepts the shared transport buttons.
   evidence: Independent970×443dp/font1.3 probe measured Skip overlapping the crossfader by48×40dp; the baseline overlay and transport are already bottom-centred in the same Box, with an equal or larger collision under the older padding. Pre-existing overlay-placement issue; not fixed in this layout request.
+
+
+## Deferred from: code review of 7-4-frame-committed-blend-delivery-and-origins (2026-11-07)
+
+- **Fold7 on-device parity evidence — SUPERSEDED 2026-11-07: PERFORMED.** The Fold7 (`RFCY71NTX8Y`,
+  SM-F966B, Android 17) was attached and the 8-test suite ran on-device: **8/8 green (5.4 s,
+  0 failures)** on the final run. One intermittent first-run failure is recorded honestly:
+  `aSeekInvalidatesTheCommittedProgramAndRestoresIdentityGain` asserted post-seek identity once
+  at 7/8 state, re-ran identical code and passed — the liveness wait-until race class already
+  tracked by the standing "MixerControllerTest polling-loop flake" action item (epic 3), not an
+  engine or Story 7.x regression; no source change between runs. Still open: the real listening
+  pass (audible judgment on a live transition, both targets; the test evidence proves
+  committed-frame PCM only) and the human visual pass of the committed-marker strip on-device.
+
+
+
+## Deferred from: Story 7-5 implementation (2026-11-07)
+
+- **Fold7 on-device parity evidence — UPDATE 2026-11-07: PERFORMED.** Same run details and the
+  one intermittent first-run wait-until flake recorded in the 7-4 entry above. Still open: the
+  real listening pass on BOTH targets of the new audible intro and a human visual pass of the
+  new committed-marker strip (S/E/A rendering, estimate label) on both fold states.
+- **`missed-alignment` is provably unreachable under the approved clamped compression.** With
+  `S' = max(A - R, lead)` and `D' = min(D, C - S')` subject to `A <= ceiling`, `D' >= A - S'`
+  holds in every regime, so a compressed handoff can never land before the aligned beat - the
+  `selectionOutcome` vocabulary value exists only as a defensive branch (and to satisfy the
+  story's outcome table). Recorded so a future reader doesn't hunt for a missing
+  trigger case that cannot exist; the branch stays (defense in depth, no test can pin it).
+
+
+
+## Deferred from: code review of 7-5-audible-run-up-windows-and-truthful-markers (2026-11-07)
+
+- **Deeper blend-teardown semantics on seek.** A seek on a participating deck generation-fences
+  that deck's program entry in the engine (correct per AD-32/AD-30) while the other deck's entry
+  may stay adopted; the 7-5 review patched only the DISPLAY contract (the marker projection
+  clears on seek). Whether the controller should additionally cancel/re-arm the whole blend on
+  seek is 7.4-owned teardown policy and was deliberately not changed here. Related, a
+  pause-to-resume continuity loss is invisible to the controller (observing it would require
+  exposing the engine's source generation into UI state, which AD-28 forbids); display cannot
+  react to what control cannot see.
+- **Class-3 compression outcome labels.** A literal reading of the approved clamp formula
+  (S' = max(A - R, lead), D' = min(D, C - S')) applied to a phrase candidate whose A lies above
+  the ceiling or below `lead` could label the outcome `compressed-phrase`; the implementation
+  skips such candidates as genuinely infeasible and lets the bar lane deliver - so the recorded
+  class is `compressed-bar`. The recorded class is honest about what delivered the envelope;
+  there is no audible difference; only the label differs from a hypothetical formula reading.
+

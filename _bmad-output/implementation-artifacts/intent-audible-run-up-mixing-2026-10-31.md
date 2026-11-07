@@ -13,6 +13,10 @@ Recorded: 2026-10-31. This is a separate engine/scheduling intent, **not an impl
 - **Extend when needed:** if the incoming run-up is longer than the selected fade length, keep the whole intro audible and avoid completing the handoff before its first steady beat. Start earlier where possible while respecting the outgoing track's safe Mix-Out Point.
 - These decisions do not request a new control layout, different tempo-bump units, changed picker scoring or a smaller usable library.
 
+### Confirmed timing interpretation — incremental Edit 1, 2026-10-31
+
+Steve approved the selected window as **total audible blend duration including run-up**, extending only when needed. At120BPM/16bars (32seconds), an8second run-up uses a32second blend; a40second run-up extends to40seconds and can complete at its aligned first steady beat. No extra full selected window or post-beat minimum is added. He selected a **live-mix-only BMad change proposal**, excluding full restart restoration, and **incremental** artifact review. These are proposal decisions, not completed engine implementation.
+
 ## Confirmed implementation facts
 
 See `../test-artifacts/mix-run-up-investigation-2026-10-31.md` for source locations and read-only Windows MixPlan evidence.

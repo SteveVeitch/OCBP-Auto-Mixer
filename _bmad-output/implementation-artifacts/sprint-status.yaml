@@ -1,5 +1,5 @@
 # generated: 2026-08-13
-# last_updated: 2026-10-30
+# last_updated: 2026-11-07
 # project: OCBP Auto Mixer
 # project_key: NOKEY
 # tracking_system: file-system
@@ -41,7 +41,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-10-30
+last_updated: 2026-11-07
 #   5-5 D1 (decision): initial 0.90/1.10 widening still clipped the band's slow-BPM edge (lock is
 #   reference/candidate, strict band admits 1/0.9 ~= 1.1112) — RESOLVED to reciprocal bounds
 #   TEMPO_MIN = 1f/1.10f ~= 0.9091 / TEMPO_MAX = 1f/0.90f ~= 1.1112; regression tests rebuilt to pin both
@@ -575,6 +575,71 @@ development_status:
   # Added 2026-10-28 (sprint-change-proposal-2026-10-28.md, from 7.2 code review decision):
   # inactive-track measured-grid promotion + nearest-to-play background warm-up (AD-27 amendment).
   7-3-measured-grid-promotion-library-warm-up: done
+  # Owner-approved live run-up correction (bmad-correct-course, 2026-10-31): preserve completed
+  # 7.1-7.3 history and the new UI; architecture/delivery review precedes dedicated story creation.
+  # 7.4 provides bounded frame delivery/genuine origins; 7.5 applies audible full/extended windows
+  # and truthful committed markers. Full production restart-restoration repair is excluded.
+  7-4-frame-committed-blend-delivery-and-origins: done
+   # Story 7-4 closed to done 2026-11-07 (review pass triaged + all findings resolved): D1 owner
+   # decision = the 2-knot gain minimum is intentional (constant gain = two identical knots,
+   # documented in OboeEngine.h / gainPolylineAt / GainPolyline KDoc); 3 native patches applied
+   # (resolveDeckProgram adopt-forward guard, setBlendProgram duplicate-deck refusal,
+   # gainPolylineAt count guard) + a seqlock-reset protocol-walk comment; 6 findings verified
+   # already correct (naming, kBlendFeedbackFields, fixed-capacity memcpy via JNI length
+   # validation, JNI null-checks, piecewise-constant EQ, release-path feedback publish).
+   # Post-patch gate green: :platformAudio:assembleDebug both ABIs + 208 focused shared-core
+   # blend tests + :platformAudio:desktopTest. Two pre-existing MixerControllerTest flakes
+   # (CUE press-and-hold; 3-12 HELD-restore) seen across retries, green on the final run.
+   # Fold7 instrumented parity run UNPERFORMED (no device) - deferred-work.md, folds into 7.5.
+   # 2026-11-07 (Fold7 attached, evidence day): the parity suite RAN on-device - 8/8 GREEN after
+   # one native fix (stop() now clears a stale per-field envelope; a prior session's 0.6 envelope
+   # survived restarts and scaled post-restart renders - found by the suite's first execution,
+   # fixed in OboeEngine.cpp with the identity-restart discipline). Physical listening pass open.
+  7-5-audible-run-up-windows-and-truthful-markers: done
+    # Story 7-5 implemented + closed to review 2026-11-07 (bmad-dev-story, baseline 93f2410):
+    # StructureAwareTransitionPlanner owns S=A-R / D=max(W,R) / E<=C with the approved 4-class
+    # precedence (full/extended phrase latest-first -> bar -> compression preferring usable
+    # duration -> prompt floor); BlendProgramCompiler gained caller-owned incomingShiftFrames
+    # (controller passes 0L - unshifted audible curves are the ONLY coherent delivery of the new
+    # plan geometry, and the legacy per-phase path now publishes the same shapes; the old
+    # startAt=boundary-preRoll double-shift is documented+fixed); MixerController projects
+    # BlendTimingMarkers (side-band StateFlow, revision/generation/track-keyed, cleared in
+    # clearActiveBlendProgram) threaded App->MixerScreen->DeckColumn (committed S/E + distinct A
+    # pin, estimate-labeled fallback, no layout change); MixPlan gains additive nullable
+    # alignmentAudibleFrame/requestedDuration/selectionOutcome/degradeReason (legacy rows decode
+    # with nulls + old meanings, serialization pinned). New AudibleBlendTimingTest (9) +
+    # WaveformMixMarkersTest cases (6 new/3 rewritten) + MixPlan provenance rows (2). Full gate
+    # green (4m21s, 774 tests; the documented CUE flake once, green on isolated re-run). Native
+    # both ABIs + instrumented parity suite compiled; Fold7 on-device run UNPERFORMED (no adb
+    # device, recorded per AC-6). Final APK gate: composeApp-debug.apk rebuilt 2026-11-07 with UI
+    # + timing fix, SHA-256 95AA37382945B92269A84D22801BD3DCC7468789B2BB392647281D80889C0769
+    # (supersedes the UI-only interim 4BD02A11...; pre-review build). No commit (repo policy:
+    # explicit request only - still the case at close).
+    # Story 7-5 code-review close-out 2026-11-07 (review_mode full; Blind Hunter + Edge Case
+    # Hunter + Acceptance Auditor on the story-scoped diff 93f2410..worktree):
+    # 24 raw findings (3 layers) triaged to 17 patch (ALL applied + verified) / 2 defer
+    # (deferred-work.md) / 2 dismissed. Headline: the committed mix-zone band drew right-anchored
+    # ([1-(E-S),1] instead of [S,E]) - fixed via explicit layout placement; markers hardened
+    # (committed-tempo conversion, seek clears projection, late-start order, attempt revision);
+    # the compiler rejects a gate-swallowing shift; legacy per-phase path extracted to
+    # deliverLegacyPerPhase (proper indent, same behavior); 32/64-bar planner tests + the
+    # full-cycle MixPlan provenance assert + a desktop PCM run-up-rise test added; story
+    # interpretation/task wording amended to the delivered contract (dated review amendments).
+    # Review gate green (full suites + 3 android compiles). Post-review APK:
+    # SHA-256 2C2F1D3B4577362226F2A501D7D0DF4914966EAE4895C172153F1A67163F27C8 (supersedes
+    # 95AA3738...). Fold7 on-device parity: PERFORMED 2026-11-07 - final run 8/8 green (5.4s);
+    # one intermittent first-run failure of the seek test recorded honestly (no source change,
+    # immediate re-run green; the documented on-device wait-until liveness race family, same as
+    # the MixerControllerTest device-flake action item). APK A3AC6F98... installed on the Fold7.
+    # Physical listening pass + visual committed-marker pass open.
+    # Status -> done 2026-11-07.
+    # Story 7-5 filed ready-for-dev 2026-11-07 (bmad-create-story, baseline 93f2410): activates the
+    # audible-intro policy on top of 7.4's delivered program contract — S/A/E/D=max(W,R)
+    # planning with full/extended-before-compression precedence (StructureAwareTransitionPlanner),
+    # shift-0 incoming curves (BlendProgramCompiler), additive MixPlan provenance
+    # (alignmentAudibleFrame/outcome/reason), the controller-owned committed S/A/E source-frame
+    # marker projection replacing the preview-only strip markers (AD-35), and the final
+    # UI-plus-timing-fix APK gate. Prerequisite 7.4 done + reviewed contract satisfied 2026-11-07.
   epic-7-retrospective: optional
 
 

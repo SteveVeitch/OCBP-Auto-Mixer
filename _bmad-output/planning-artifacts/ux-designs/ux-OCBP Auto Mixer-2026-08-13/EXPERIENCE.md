@@ -5,7 +5,7 @@ sources:
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-08-13/prd.md
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-08-13/addendum.md
   - planning-artifacts/architecture/architecture-OCBP Auto Mixer-2026-08-13/ARCHITECTURE-SPINE.md
-updated: 2026-08-13
+updated: 2026-10-31
 ---
 
 # OCBP Auto Mixer — Experience Spine
@@ -57,7 +57,7 @@ Behavioral. Visual specs live in `DESIGN.md.components`.
 | tempo-slider + speed-bump | Mixer | Auto-locked to the playing deck's BPM. The slider reflects bumped values ({components.tempo-slider}). Tempo slider or speed-bump aborts tempo automation (3s resume); jog never does. Speed-bump: small ± buttons beside the slider ({components.speed-bump}); the slider always reflects the bumped value. |
 | jog | Mixer | Phase-only nudge (faster/slower); playback BPM unchanged (AD-4). Suspends that deck's phase automation for 3s, then ramps back. The safety net when auto-mixing drifts. |
 | crossfader | Mixer | Visible by default unfolded (FR-2.4). Folded: hidden when idle, swipe-up from bottom recalls it, generous auto-hide after. Never wears an automation glow — automation drives per-deck gain, not the crossfader (AD-21). Drag or tap-to-set (2026-09-01) — same dual-gesture support as eq-fader. |
-| progress-line | Mixer + AA | Per-deck, ABOVE the jog ({components.progress-line}); fills left→right, line end = track end (FR-2.2). |
+| progress-line | Mixer + AA | Per-deck, ABOVE the jog ({components.progress-line}); fills left→right, line end = track end (FR-2.2). Mixer-only passive timing projection shows committed audible start/alignment/end in the existing strip; Blend End is not automatically EOF. Estimates are distinguished and stale track/generation markers clear. No extra controls/rows; AA remains standard progress/transport. |
 | sync-indicator | Mixer | Serato-style per-deck lock showing current BPM ({components.sync-indicator}); locked = {colors.accent-active}. |
 | transport-button | Mixer + AA | Play/pause/skip/stop. Skip = advance-now — engine picks next-best (FR-3.6). On AA, stop = pause (resumable); "New set" is deliberately secondary. **Auto-mix control:** shown only when auto-mix is engaged (2026-10-10). |
 | start-stop-button | Mixer (manual mode) | Per-deck start/stop; alternating play ▶ / stop ■ glyph; starts/stops its own deck's transport (FR-2.6). Shown only when auto-mix is **disengaged** (2026-10-10). |
@@ -82,7 +82,7 @@ Behavioral. Visual specs live in `DESIGN.md.components`.
 | Pool exhausted / no good match | Mixer | Engine widens tolerance stepwise and picks the least-bad candidate; the current track is never the fallback (AD-7). |
 | Underrun silence | Mixer | Silence emitted while the clock keeps advancing; no replan, no hold (AD-13). |
 | Paused = stop | Mixer + AA | Stop is pause — always resumable. |
-| Held at boundary | Mixer + AA | Deck warmed and paused until the next bar of the playing pattern; shows Play to resume (AD-20). |
+| Held until release | Mixer + AA | Deck warmed/paused until committed audible release S; steady-beat alignment A may be later within the blend. Renderer executes the release target, with the existing Play/resume policy retained (AD-20/28). |
 | Mid-transition skip | Mixer + AA | Aborts the current envelope; picker re-picks at the next bar boundary (AD-17). |
 | Auto-mix control-mode gating | Mixer | Auto-mix engaged: shared transport cluster + mix-window BAR buttons shown, per-deck START/STOP + CUE hidden. Disengaged: the reverse (2026-10-10, FR-2.6). |
 | New set | AA (secondary) | Clears to a fresh set; primary path remains resume. |
@@ -170,14 +170,17 @@ Failure: crossfader recall feels slow → the auto-hide delay is generous and th
 
 ### Flow D — The transition, end to end (Priya observing, Windows / Marcus driving)
 
-1. The incoming track commits at the start of a bar, at a phrase start, aligned to the
-   playing pattern, BPM exactly matched (FR-3.4).
-2. Volume envelope runs on the per-deck gain: incoming low → near parity → outgoing fades
-   out (AD-21).
+1. The incoming intro enters the audible blend gradually at S. Its first steady downbeat
+   aligns at A on the playing pattern's phrase/bar boundary, BPM matched (FR-3.4/AD-28).
+2. Gain and pattern EQ cover the whole audible S→E window: incoming low → near parity →
+   outgoing fades out by the safe Mix-Out/decoded end, with handoff no earlier than the incoming
+   steady beat whenever jointly feasible (AD-21/AD-28).
 3. When the outgoing deck is silent, a new track is selected for the freed deck and the
    cycle continues (Deck 1 → Deck 2 → Deck 1).
-4. Mix window is 16 bars (~22s at 174 BPM) by default; fade-length buttons live-adjust
-   upcoming transitions (FR-3.5).
+4. Mix window is 16 bars (~22s at 174 BPM) by default; 16/32/64 buttons affect upcoming transitions.
+   It is the intended total audible duration including run-up, extending only when the intro
+   exceeds it; no extra selected window follows. Earlier full/extended fits precede necessary
+   shortening. Existing passive markers show actual committed S/A/E or clearly identified estimates.
 5. Climax: the handover completes cleanly — no dead air, no trainwreck, no jarring edit.
 
 Failures: mid-transition skip → envelope aborts, picker re-picks at the next bar boundary

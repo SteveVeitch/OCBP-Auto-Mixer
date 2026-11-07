@@ -56,6 +56,7 @@ import com.ocbpautomixer.app.ui.UiShapes
 import com.ocbpautomixer.app.ui.UiSpacing
 import com.ocbpautomixer.app.ui.UiType
 import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.core.BlendTimingMarkers
 import com.ocbpautomixer.core.core.Command
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.DeckState
@@ -179,6 +180,11 @@ fun MixerScreen(
     // Nullable with `null` defaults so pre-existing MixerScreen call sites compile unchanged.
     deck1Waveform: List<Float>? = null,
     deck2Waveform: List<Float>? = null,
+    // Story 7.5 (AD-35): the controller's committed blend-timing projections per deck (source
+    // frame S/A/E) — threaded to every DeckColumn call site alongside the waveforms. Nullable
+    // with null defaults so pre-existing call sites compile unchanged (same precedent).
+    deck1BlendMarkers: BlendTimingMarkers? = null,
+    deck2BlendMarkers: BlendTimingMarkers? = null,
     modifier: Modifier = Modifier,
 ) {
     // review, code review 2026-08-15 (on-device finding): statusBarsPadding() - MixerScreen is now
@@ -253,6 +259,7 @@ fun MixerScreen(
                         onSeekRequested = onSeekRequestedDeck1,
                         mixWindowBars = mixWindowBars,
                         waveform = deck1Waveform,
+                        blendMarkers = deck1BlendMarkers,
                         // Story 5.11 (FR-2.6): per-deck transport group + control-mode gate.
                         autoDjEngaged = autoDjEngaged,
                         onStartStop = onStartStopDeck1,
@@ -279,6 +286,7 @@ fun MixerScreen(
                         onSeekRequested = onSeekRequestedDeck2,
                         mixWindowBars = mixWindowBars,
                         waveform = deck2Waveform,
+                        blendMarkers = deck2BlendMarkers,
                         // Story 5.11 (FR-2.6): per-deck transport group + control-mode gate.
                         autoDjEngaged = autoDjEngaged,
                         onStartStop = onStartStopDeck2,
@@ -416,6 +424,7 @@ fun MixerScreen(
                             onSeekRequested = onSeekRequestedDeck1,
                             mixWindowBars = mixWindowBars,
                             waveform = deck1Waveform,
+                            blendMarkers = deck1BlendMarkers,
                             // Story 5.11 (FR-2.6): per-deck transport group + control-mode gate.
                             autoDjEngaged = autoDjEngaged,
                             onStartStop = onStartStopDeck1,

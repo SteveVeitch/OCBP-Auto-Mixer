@@ -28,16 +28,20 @@ Not part of the PRD narrative itself.
 ## Mix mechanics (volunteered)
 
 - Incoming tune must be **accurately matched at the BPM level**.
-- Incoming tune must start at the **beginning of a bar** and at an **appropriate start of a
-  phrase**, aligned to the **same pattern** as the playing tune.
+- Incoming tune's **first steady downbeat** reaches an **Alignment Point** on an appropriate
+  bar/phrase boundary of the playing pattern. Its **Audible Blend Start** may occur earlier so
+  the intro/run-up is heard gradually rather than held entirely silent.
 - Volume envelope of a transition:
-  1. incoming starts **low**
+  1. incoming intro content starts **low and audible as gain rises**
   2. grows to **near parity** with the playing tune
   3. playing tune volume **reduces to fade out**
 - Once faded out, the **next tune is selected for the freed deck**.
 - **Mix window**: 16 bars (~22s at 174 BPM) as default; **configurable and live-adjustable**
-  — a set of fade-length buttons changes the pattern of the live mix (takes effect on upcoming
-  transitions).
+  via 16/32/64-bar buttons for upcoming transitions. This is the intended **total audible blend**,
+  including run-up; extend when the intro exceeds it, without adding another full selected window
+  afterward. Earlier safe full/extended fits precede necessary shortening, and outgoing safe exit
+  remains the ceiling. Impossible outcomes are recorded honestly. *(Owner-approved live correction,
+  2026-10-31; `sprint-change-proposal-2026-10-31.md`.)*
 
 ## Success criteria (volunteered)
 

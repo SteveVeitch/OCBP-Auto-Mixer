@@ -20,4 +20,11 @@ data class EqState(
         EqBand.MID -> copy(mid = value)
         EqBand.TREBLE -> copy(treble = value)
     }
+
+    /** Story 7.4 (AD-34): [band]'s current value — the same branching as [with], read-side. */
+    fun valueFor(band: EqBand): Float = when (band) {
+        EqBand.BASS -> bass
+        EqBand.MID -> mid
+        EqBand.TREBLE -> treble
+    }
 }

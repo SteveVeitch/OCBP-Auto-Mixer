@@ -114,7 +114,7 @@ components:
     border: '{colors.border-hairline}'
     text: '{colors.ink-primary}'
 created: 2026-08-13
-updated: 2026-08-13
+updated: 2026-10-31
 status: final
 sources:
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-08-13/prd.md
@@ -166,7 +166,7 @@ Flat tonal layering — `surface-raised` distinguishes panels; nothing else. No 
 - **speed-bump** — 40px round ± buttons beside the tempo slider; `surface-raised` idle, `accent-brand` while pressed; small, labeled delta (−0.1 / +0.1). Slider reflects the bumped value.
 - **master-volume** — vertical fader on the right of the bottom bar, `control-track` + `control-cap`. **User-only: automation never writes master volume (AD-21).** Never wears the automation glow. Drag or tap-to-set (2026-09-01) — same dual-gesture support as eq-fader.
 - **jog** — circular, phase-only nudge; `control-tick` ring idle, `accent-brand` ring while adjusting. Playback BPM is never changed by the jog (AD-4).
-- **progress-line** — fixed 4px bar above the jog; `control-track` scrim with `accent-brand` fill left→right; line end = track end; time readout in `display` numerals.
+- **progress-line** — fixed 4px bar above the jog; `control-track` scrim with `accent-brand` fill left→right; line end = track end; time readout in `display` numerals. Approved live timing projection (2026-10-31) stays inside the existing waveform/progress area: passive committed audible-start/end markers and a distinguishable alignment marker, using named tokens. Blend End need not be EOF. Uncommitted previews are explicitly estimates and stale projections clear; no new rows, controls, sizing or layout change.
 - **crossfader** — bottom bar slot + cap; visible by default unfolded; folded it slides offscreen when idle, recalled by swipe-up, auto-hides after a generous delay. Never wears the automation glow — automation drives per-deck gain, not the crossfader (AD-21). Drag or tap-to-set (2026-09-01) — same dual-gesture support as eq-fader/master-volume.
 - **mix-window-button** — ≥48dp chip, `surface-raised` idle / `accent-brand` selected; default label "16 BARS", siblings for other lengths (FR-3.5); selected state marks the live-adjust mix window.
 - **transport-button** — ≥48dp round button; `surface-raised` idle, `accent-brand` engaged; play/pause/stop. Skip is a sibling button with the same footprint.

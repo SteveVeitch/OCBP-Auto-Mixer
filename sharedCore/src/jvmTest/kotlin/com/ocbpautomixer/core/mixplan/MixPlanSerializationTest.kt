@@ -3,6 +3,7 @@ package com.ocbpautomixer.core.mixplan
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MixPlanSerializationTest {
@@ -119,6 +120,99 @@ class MixPlanSerializationTest {
         assertEquals(MatchType.OVERRIDE, deserialized.matchType)
         assertTrue(deserialized.analysisPending)
         assertEquals("Best Of", deserialized.filterApplied.album)
+    }
+
+    /**
+     * Story 7.5 (Task 3): the additive Audible-Blend-Start provenance round-trips losslessly on a
+     * post-7.5 plan row — A, requested duration, the precedence-class outcome and the honest
+     * degrade reason all survive, and a non-null `alignmentAudibleFrame` marks the row as the new
+     * policy (S/E meanings for start/end).
+     */
+    @Test
+    fun `round-trips the Story 7_5 audible blend start provenance`() {
+        val plan = MixPlan(
+            sessionId = "session-7-5",
+            planId = "plan-uuid-705",
+            decisionFrame = 240000L,
+            playingTrackId = 10L,
+            playingBpm = 128.0f,
+            playingKey = "8A",
+            candidatePool = emptyList(),
+            chosenTrackId = 30L,
+            chosenBpm = 127.0f,
+            chosenKey = "8A",
+            matchType = MatchType.HARMONIC,
+            structureSchedule = StructureScheduleDecision(
+                startAudibleFrame = 3_498_838L,
+                endAudibleFrame = 4_938_838L,
+                phraseStartSourceFrame = 3_510_000L,
+                mixOutSourceFrame = 14_400_000L,
+                mixOutAudibleFrame = 14_400_000L,
+                usedPhraseMap = false,
+                usedOutro = true,
+                mode = "bar",
+                committedTempo = 1f,
+                patternId = "classic-crossfade",
+                requestedPatternId = "classic-crossfade",
+                incomingPreRollFrames = 11_162L,
+                alignmentAudibleFrame = 3_510_000L,
+                requestedDurationAudibleFrames = 1_440_000L,
+                selectionOutcome = "extended-bar",
+                degradeReason = null,
+            ),
+        )
+
+        val serialized = json.encodeToString(plan)
+        val deserialized = json.decodeFromString<MixPlan>(serialized)
+        assertEquals(plan, deserialized)
+        val record = deserialized.structureSchedule!!
+        assertEquals(3_510_000L, record.alignmentAudibleFrame)
+        assertEquals(1_440_000L, record.requestedDurationAudibleFrames)
+        assertEquals("extended-bar", record.selectionOutcome)
+    }
+
+    /**
+     * Story 7.5 (Task 3, AD-35): a LEGACY row serialized before the additive fields existed
+     * decodes with nulls — startAudibleFrame/endAudibleFrame keep their pre-7.5 meaning (the
+     * transition start / envelope end), never silently reinterpreted as S/E.
+     */
+    @Test
+    fun `legacy rows without the new fields decode with null provenance and old meanings`() {
+        val legacyJson = """
+            {
+              "sessionId": "legacy-session",
+              "planId": "plan-legacy",
+              "decisionFrame": 48000,
+              "playingTrackId": 10,
+              "playingBpm": 128.0,
+              "playingKey": "8A",
+              "chosenTrackId": 20,
+              "chosenBpm": 127.0,
+              "chosenKey": "8A",
+              "matchType": "HARMONIC",
+              "structureSchedule": {
+                "startAudibleFrame": 3510000,
+                "endAudibleFrame": 4950000,
+                "phraseStartSourceFrame": null,
+                "mixOutSourceFrame": null,
+                "mixOutAudibleFrame": null,
+                "usedPhraseMap": false,
+                "usedOutro": false,
+                "mode": "mvp",
+                "committedTempo": 1.0
+              }
+            }
+        """.trimIndent()
+
+        val deserialized = json.decodeFromString<MixPlan>(legacyJson)
+        val record = deserialized.structureSchedule!!
+        assertEquals(3_510_000L, record.startAudibleFrame)
+        assertEquals(4_950_000L, record.endAudibleFrame)
+        assertNull(record.alignmentAudibleFrame, "absent field = legacy row: startAudibleFrame keeps its old meaning")
+        assertNull(record.requestedDurationAudibleFrames)
+        assertNull(record.selectionOutcome)
+        assertNull(record.degradeReason)
+        assertEquals(0L, record.incomingPreRollFrames)
     }
 
     @Test

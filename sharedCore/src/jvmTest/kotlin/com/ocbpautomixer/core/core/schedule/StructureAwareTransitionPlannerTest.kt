@@ -115,10 +115,21 @@ class StructureAwareTransitionPlannerTest {
     }
 
     @Test
-    fun `compressed bar fallback chooses latest viable boundary`() {
-        val result = plan(outroAnatomy = outro(36_000L))!!
-        assertEquals(20_000L, result.startBoundaryFrame)
-        assertEquals(36_000L, result.phases.last().outgoing.endFrame)
+    fun `70 - review-patch - compression prefers usable duration over a later tiny fit (superseded 7_5)`() {
+        // SUPERSEDED by Story 7.5's approved precedence (sprint-change-proposal-2026-10-31 §3):
+        // the old policy accepted the LATEST bar admitting the 4-bar minimum (start 20_000,
+        // length 16_000); the new policy genuinely compresses only when no full class fits and
+        // then prefers USABLE duration over a later tiny fit — the earliest bar (8_000) with
+        // the maximum remaining runway (28_000) wins, recorded as compressed-bar.
+        val decision = StructureAwareTransitionPlanner.decide(
+            playingGrid = grid, playingTempo = 1f, playingAudibleNow = 5_000L,
+            playingRemainingAudibleFrames = 200_000L, mixWindowBars = 8,
+            structureSignals = StructureAwareTransitionPlanner.StructureSignals(null, outro(36_000L)),
+        )!!
+        assertEquals(8_000L, decision.plan.startBoundaryFrame)
+        assertEquals(36_000L, decision.plan.phases.last().outgoing.endFrame)
+        assertEquals("compressed-bar", decision.record.selectionOutcome)
+        assertEquals(8_000L, decision.record.alignmentAudibleFrame)
     }
 
     @Test
@@ -146,19 +157,28 @@ class StructureAwareTransitionPlannerTest {
 
     @Test
     fun `AC-3 - the mix-out point is a hard ceiling that compresses the window`() {
-        val result = plan(phrase = phraseMap(16_000L, 32_000L), outroAnatomy = outro(52_000L))
+        // SUPERSEDED by Story 7.5: the old policy kept the LATEST phrase boundary compressed to
+        // the runway (start 32_000, 20_000 envelope - the owner-reported "latest short" shape).
+        // The approved full-fits-first precedence now takes the EARLIER phrase whose FULL
+        // 32_000 window still clears the 52_000 ceiling: A = 16_000, S = 16_000, E = 48_000.
+        val result = plan(phrase = phraseMap(16_000L, 32_000L), outroAnatomy = outro(52_000L))!!
 
         assertTrue(result != null)
-        assertEquals(32_000L, result!!.startBoundaryFrame)
+        assertEquals(16_000L, result!!.startBoundaryFrame)
         assertTrue(result.phases.last().outgoing.endFrame <= 52_000L)
     }
 
     @Test
     fun `AC-3 - with no viable phrase boundary it degrades to a shortened bar-phase envelope above the floor`() {
+        // SUPERSEDED by Story 7.5 compression semantics: no full class fits the 30_000 ceiling,
+        // so the bar compression class aligns to the first bar after `now` (8_000) and uses the
+        // maximum remaining runway (22_000) - still above the 16_000 (4 bars) floor and ending
+        // exactly at the ceiling, honestly recorded as compressed-bar instead of the old
+        // "latest 4-bar minimum" shape.
         val result = plan(phrase = phraseMap(16_000L, 32_000L), outroAnatomy = outro(30_000L))
 
         assertTrue(result != null)
-        assertTrue(result!!.startBoundaryFrame >= 12000L)
+        assertEquals(8_000L, result!!.startBoundaryFrame)
         val end = result.phases.last().outgoing.endFrame
         assertTrue(end <= 30_000L)
         assertTrue(end - result.startBoundaryFrame >= 4L * 4_000L)
