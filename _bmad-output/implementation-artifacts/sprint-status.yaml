@@ -233,15 +233,15 @@ development_status:
   1-5-unlinked-folders-removed-files-and-malformed-tags: done
   1-6-configure-the-library-folder: done
   epic-1-retrospective: done
-  # Sprint Change Proposal 2026-09-03 (sprint-change-proposal-2026-09-03.md): library scan
-  # indexed the app's own managed folder (duplicate tracks); exclude it + heal existing rows.
-  # Closed to done 2026-09-04: interface gained an additive managedFolderName: String? = null
-  # (default preserves the legacy full-tree walk); both target scanners prune a directory matching
-  # the CONFIGURED name (never a hardcoded string, so a Settings rename stays excluded) as a whole
-  # subtree; existing duplicate rows heal automatically via tombstoneSweep (kept, never deleted).
-  # New DesktopLibraryScannerTest. One combined code-review pass over the 1-7/2-24/2-25 batch:
-  # Acceptance Auditor confirmed all ACs; findings triaged to accepted-by-design / deferred
-  # (recorded in deferred-work.md - e.g. grant-time startIngest does not heal until next open sweep).
+    # Sprint Change Proposal 2026-09-03 (sprint-change-proposal-2026-09-03.md): library scan
+    # indexed the app's own managed folder (duplicate tracks); exclude it + heal existing rows.
+    # Closed to done 2026-09-04: interface gained an additive managedFolderName: String? = null
+    # (default preserves the legacy full-tree walk); both target scanners prune a directory matching
+    # the CONFIGURED name (never a hardcoded string, so a Settings rename stays excluded) as a whole
+    # subtree; existing duplicate rows heal automatically via tombstoneSweep (kept, never deleted).
+    # New DesktopLibraryScannerTest. One combined code-review pass over the 1-7/2-24/2-25 batch:
+    # Acceptance Auditor confirmed all ACs; findings triaged to accepted-by-design / deferred
+    # (recorded in deferred-work.md - e.g. grant-time startIngest does not heal until next open sweep).
   1-7-library-scan-excludes-managed-folder: done
 
   epic-2: in-progress
@@ -256,9 +256,9 @@ development_status:
   2-9-crossfader-progress-line-transport: done
   epic-2-retrospective: done
 
-  # Pre-Epic-3 readiness prep phase (Epic 2 retrospective action item, 2026-08-16): 7 stories
-  # (Prep A-G) closing the readiness gaps before Story 3.1 starts. Extends Epic 2 (stays
-  # in-progress until the prep phase is done).
+    # Pre-Epic-3 readiness prep phase (Epic 2 retrospective action item, 2026-08-16): 7 stories
+    # (Prep A-G) closing the readiness gaps before Story 3.1 starts. Extends Epic 2 (stays
+    # in-progress until the prep phase is done).
   2-10-live-second-deck-and-config-survival: done
   2-11-bpm-in-mixerstate-and-tag-fast-path: done
   2-12-playability-fail-fast-gate: done
@@ -266,112 +266,112 @@ development_status:
   2-14-norepeat-pool-and-commit-gating: done
   2-15-tempo-audio-consumer-spike: done
   2-16-schema-migration-unification: done
-  # Prep H (correct-course, 2026-08-17): androidTest/Robolectric decision made at Epic 3
-  # kickoff (action item #2) — invest now via a small instrumented-test harness rather than
-  # deferring again. Epic 2 stays in-progress until this closes.
+    # Prep H (correct-course, 2026-08-17): androidTest/Robolectric decision made at Epic 3
+    # kickoff (action item #2) — invest now via a small instrumented-test harness rather than
+    # deferring again. Epic 2 stays in-progress until this closes.
   2-17-android-instrumented-audio-regression-harness: done
-  # Correct-course (2026-08-28, sprint-change-proposal-2026-08-28.md): manual test found
-  # master volume/EQ/crossfader all unwired to real audio despite 2.7/2.9 being done — those
-  # stories correctly delivered bidirectional true-state UI/command-pipeline wiring (their
-  # actual stated scope), but FR-2.3/FR-2.4's audible behavior was never implemented past the
-  # render-graph passthrough stubs. New stories close that gap; Epic 2 stays in-progress.
-  # Code review closed 2026-08-30: AC-7 human-ear pass deferred (accepted for MVP, re-required at the
-  # Story 4.4 parity gate); 5 patches applied (Android sum-clamp-after-master parity fix, NaN
-  # fail-closed on all new clamp paths + reducer, desktop crossfader clamp, bit-exact endpoint snap,
-  # tempos KDoc restore). Fresh jvmTest + desktopTest + native CMake both ABIs green. Closed to done.
+    # Correct-course (2026-08-28, sprint-change-proposal-2026-08-28.md): manual test found
+    # master volume/EQ/crossfader all unwired to real audio despite 2.7/2.9 being done — those
+    # stories correctly delivered bidirectional true-state UI/command-pipeline wiring (their
+    # actual stated scope), but FR-2.3/FR-2.4's audible behavior was never implemented past the
+    # render-graph passthrough stubs. New stories close that gap; Epic 2 stays in-progress.
+    # Code review closed 2026-08-30: AC-7 human-ear pass deferred (accepted for MVP, re-required at the
+    # Story 4.4 parity gate); 5 patches applied (Android sum-clamp-after-master parity fix, NaN
+    # fail-closed on all new clamp paths + reducer, desktop crossfader clamp, bit-exact endpoint snap,
+    # tempos KDoc restore). Fresh jvmTest + desktopTest + native CMake both ABIs green. Closed to done.
   2-18-master-volume-and-crossfader-audio-wiring: done
-  # Code review closed 2026-08-30 (Story 2-19, final story of the pre-Epic-3 gap-closure run):
-  # AC-7 human-ear listening pass deferred (accepted for MVP by project owner, re-required at the
-  # Story 4.4 parity gate WITH the BH-3 EQ sample-rate-fallback caveat folded in); 10 patch findings
-  # applied — ECH-1 (High) NaN/Inf EQ coefficients fail-closed to identity at setter + render on both
-  # engines (native sanitize loop + eqCoefficientsFinite gate + desktop applyEqBand guard) + new
-  # device-free desktop poison test; JNI jfloatArray length-15 validation; component-wise deck-isolation
-  # test (replacing the vacuous != 0.5+0.3 assert); cross-band torn-read window documented on
-  # BiquadState; LOGW stream-rate!=48000 warning (flagged for the 4.4 listening pass); Biquad/EqCurve
-  # KDoc precision (flat == IDENTITY "as transfer function, not as stored values"); BiquadTest exact-
-  # equality comment; mid-cut + treble-cut tests added; all dB thresholds tightened to nominal ±3 dB.
-  # Fresh cache-free :sharedCore:jvmTest + :platformAudio:desktopTest + :platformAudio:assembleDebug
-  # (native CMake recompiled, both ABIs green). Closed to done.
+    # Code review closed 2026-08-30 (Story 2-19, final story of the pre-Epic-3 gap-closure run):
+    # AC-7 human-ear listening pass deferred (accepted for MVP by project owner, re-required at the
+    # Story 4.4 parity gate WITH the BH-3 EQ sample-rate-fallback caveat folded in); 10 patch findings
+    # applied — ECH-1 (High) NaN/Inf EQ coefficients fail-closed to identity at setter + render on both
+    # engines (native sanitize loop + eqCoefficientsFinite gate + desktop applyEqBand guard) + new
+    # device-free desktop poison test; JNI jfloatArray length-15 validation; component-wise deck-isolation
+    # test (replacing the vacuous != 0.5+0.3 assert); cross-band torn-read window documented on
+    # BiquadState; LOGW stream-rate!=48000 warning (flagged for the 4.4 listening pass); Biquad/EqCurve
+    # KDoc precision (flat == IDENTITY "as transfer function, not as stored values"); BiquadTest exact-
+    # equality comment; mid-cut + treble-cut tests added; all dB thresholds tightened to nominal ±3 dB.
+    # Fresh cache-free :sharedCore:jvmTest + :platformAudio:desktopTest + :platformAudio:assembleDebug
+    # (native CMake recompiled, both ABIs green). Closed to done.
   2-19-real-eq-dsp: done
-  # Sprint Change Proposal 2026-09-01 (sprint-change-proposal-2026-09-01.md): project-owner
-  # review against the originally agreed mockups found layout drift, a missing SYNC BPM
-  # readout, duplicated per-deck transport, an unbuilt Load/Jog concentric-circle control, a
-  # desktop/Android window-size mismatch, and no user-facing half-tempo BPM correction.
+    # Sprint Change Proposal 2026-09-01 (sprint-change-proposal-2026-09-01.md): project-owner
+    # review against the originally agreed mockups found layout drift, a missing SYNC BPM
+    # readout, duplicated per-deck transport, an unbuilt Load/Jog concentric-circle control, a
+    # desktop/Android window-size mismatch, and no user-facing half-tempo BPM correction.
   2-20-deck-layout-mockup-fidelity-sync-bpm-unified-transport: done
   2-21-tap-to-move-master-volume-eq-crossfader: done
   2-22-desktop-window-sizing-parity: done
   2-23-bpm-analysis-range-selector: done
-  # Sprint Change Proposal 2026-09-03 (sprint-change-proposal-2026-09-03.md): status-message
-  # relocation + drop 'Next track in N bars' line. Closed to done 2026-09-04: the persistent
-  # 'Next track in N bars.' dispatch removed (Command.nextTrackInMessage + its tests deleted as
-  # dead); other transient status messages render on the '{artist} · {bpm} bpm' meta line appended
-  # with ' - ' and disappear with the prefix on task completion (reducer already clears to '');
-  # cold-open keeps its standalone status line. Human visual pass deferred to the batch parity spot-check.
+    # Sprint Change Proposal 2026-09-03 (sprint-change-proposal-2026-09-03.md): status-message
+    # relocation + drop 'Next track in N bars' line. Closed to done 2026-09-04: the persistent
+    # 'Next track in N bars.' dispatch removed (Command.nextTrackInMessage + its tests deleted as
+    # dead); other transient status messages render on the '{artist} · {bpm} bpm' meta line appended
+    # with ' - ' and disappear with the prefix on task completion (reducer already clears to '');
+    # cold-open keeps its standalone status line. Human visual pass deferred to the batch parity spot-check.
   2-24-status-message-relocation: done
-  # Sprint Change Proposal 2026-09-03 (sprint-change-proposal-2026-09-03.md): SYNC BPM numeral
-  # size parity with the deck label. Closed to done 2026-09-04: SyncIndicator's 'SYNC nnn' now uses
-  # UiType.ControlLabel, matching the adjacent deck-id label (style-only; semantics/accessibility
-  # untouched). Human visual pass deferred to the batch parity spot-check.
+    # Sprint Change Proposal 2026-09-03 (sprint-change-proposal-2026-09-03.md): SYNC BPM numeral
+    # size parity with the deck label. Closed to done 2026-09-04: SyncIndicator's 'SYNC nnn' now uses
+    # UiType.ControlLabel, matching the adjacent deck-id label (style-only; semantics/accessibility
+    # untouched). Human visual pass deferred to the batch parity spot-check.
   2-25-sync-bpm-numeral-size-parity: done
-  # Sprint Change Proposal 2026-09-10 (sprint-change-proposal-2026-09-10-gain-fader.md):
-  # deliberate AD-21 deviation (owner-approved) - a per-deck gain fader surfacing the auto-mix
-  # volume automation (crossfader stays centered during transitions by design; the actual mix
-  # level lives on AD-21's per-deck gain envelopes). ControlId.GAIN + DeckGainChanged/
-  # GainAutomationResumed/DeckGainEnvelopeChanged; user hold = absolute deck volume (static render
-  # hold ramp, zero platformAudio diff), 3s idle re-anchors onto the live envelope (AD-4 arrival
-  # invariant); load/stop/EOS resets; SessionRestored normalizes pre-GAIN sessions' automationEngaged.
-  # Full regression green (:sharedCore:jvmTest, :platformAudio:desktopTest, :composeApp:desktopTest
-  # incl. new GainReadbackTest). Code review 2026-09-10 (commit e5e0414): 8 patch findings applied
-  # (resume-vs-arm clobber, paced glide + crossing-gated glow/mirror, stalled-clock guard, NaN
-  # fail-closed hold, revoke cancels gain-resume jobs, SessionRestored forces GAIN=false, YAML
-  # indent fix, gain fader gesture tests) + 1 defer (deferred-work.md); all suites re-verified green.
-  # Closed to DONE 2026-09-10 (carry-over tree excluded from the commit).
+    # Sprint Change Proposal 2026-09-10 (sprint-change-proposal-2026-09-10-gain-fader.md):
+    # deliberate AD-21 deviation (owner-approved) - a per-deck gain fader surfacing the auto-mix
+    # volume automation (crossfader stays centered during transitions by design; the actual mix
+    # level lives on AD-21's per-deck gain envelopes). ControlId.GAIN + DeckGainChanged/
+    # GainAutomationResumed/DeckGainEnvelopeChanged; user hold = absolute deck volume (static render
+    # hold ramp, zero platformAudio diff), 3s idle re-anchors onto the live envelope (AD-4 arrival
+    # invariant); load/stop/EOS resets; SessionRestored normalizes pre-GAIN sessions' automationEngaged.
+    # Full regression green (:sharedCore:jvmTest, :platformAudio:desktopTest, :composeApp:desktopTest
+    # incl. new GainReadbackTest). Code review 2026-09-10 (commit e5e0414): 8 patch findings applied
+    # (resume-vs-arm clobber, paced glide + crossing-gated glow/mirror, stalled-clock guard, NaN
+    # fail-closed hold, revoke cancels gain-resume jobs, SessionRestored forces GAIN=false, YAML
+    # indent fix, gain fader gesture tests) + 1 defer (deferred-work.md); all suites re-verified green.
+    # Closed to DONE 2026-09-10 (carry-over tree excluded from the commit).
   2-26-per-deck-gain-fader: done
-# Sprint Change Proposal 2026-09-14 (sprint-change-proposal-2026-09-14.md): post-implementation
-   # polish + transport semantics + auto-mix rearm + sync accuracy. 4 new Epic 2 stories + 2 new
-   # Epic 3 stories. All six story files filed 2026-09-14 via bmad-create-story; ready-for-dev.
+  # Sprint Change Proposal 2026-09-14 (sprint-change-proposal-2026-09-14.md): post-implementation
+     # polish + transport semantics + auto-mix rearm + sync accuracy. 4 new Epic 2 stories + 2 new
+     # Epic 3 stories. All six story files filed 2026-09-14 via bmad-create-story; ready-for-dev.
   2-27-reset-decks: done
-   # (2-27 closed to done 2026-09-15 by bmad-code-review; see story file's Review Findings.)
+     # (2-27 closed to done 2026-09-15 by bmad-code-review; see story file's Review Findings.)
   2-28-deck-surface-relayout-and-iconography: review
   2-29-master-volume-knob-crossfader-resize: review
   2-30-sync-indicator-click-to-sync: review
 
-  # Sprint Change Proposal 2026-09-14 (sprint-change-proposal-2026-09-14.md): reopens Epic 3
-  # (was completed) for 2 new stories — skip rearm bug fix + transport semantics rework.
+    # Sprint Change Proposal 2026-09-14 (sprint-change-proposal-2026-09-14.md): reopens Epic 3
+    # (was completed) for 2 new stories — skip rearm bug fix + transport semantics rework.
   epic-3: in-progress
   3-1-harmonic-bpm-picker: done
   3-2-beat-grid-bar-phase-scheduling: done
   3-3-mixplan-commit-gating-survival: done
   3-4-transition-scheduling-volume-envelope: done
-  # Correct-course (2026-08-28, sprint-change-proposal-2026-08-28.md): this story was marked
-  # done without ever being executed — its own file showed status: ready-for-dev, every task
-  # unchecked, empty Dev Agent Record. Reopened; see the story file's own correction note.
-  # Corrected scope implemented + verified on-device on both platforms 2026-08-28; see the
-  # story file's Dev Agent Record. Closed to review; all 8 review patches applied + verification
-  # fixes landed 2026-08-29 (full jvmTest suite 373/373 green, desktop + Android builds green).
-  # Closed to done.
+    # Correct-course (2026-08-28, sprint-change-proposal-2026-08-28.md): this story was marked
+    # done without ever being executed — its own file showed status: ready-for-dev, every task
+    # unchecked, empty Dev Agent Record. Reopened; see the story file's own correction note.
+    # Corrected scope implemented + verified on-device on both platforms 2026-08-28; see the
+    # story file's Dev Agent Record. Closed to review; all 8 review patches applied + verification
+    # fixes landed 2026-08-29 (full jvmTest suite 373/373 green, desktop + Android builds green).
+    # Closed to done.
   3-5-continuous-auto-dj-loop: done
   3-6-override-support-skip-the-pick-or-force-a-track: done
   3-7-versioned-mixerstate-mixplan-serialization-contract: done
-  # Found during Story 3.5's on-device verification (2026-08-28, not part of 3.5's own scope —
-  # TransitionPlanner is Story 3.2/3.4 territory): see action_items entry below.
-  # Code review closed 2026-08-30: 5 patches applied (Long-arithmetic hardening, multi-cycle AC-6
-  # test, exact cap-boundary assert, midpoint-stronger runway test, indentation fix), 1 decision
-  # deferred (accepted for MVP), 1 defer filed. Fresh cache-free jvmTest green. Closed to done.
+    # Found during Story 3.5's on-device verification (2026-08-28, not part of 3.5's own scope —
+    # TransitionPlanner is Story 3.2/3.4 territory): see action_items entry below.
+    # Code review closed 2026-08-30: 5 patches applied (Long-arithmetic hardening, multi-cycle AC-6
+    # test, exact cap-boundary assert, midpoint-stronger runway test, indentation fix), 1 decision
+    # deferred (accepted for MVP), 1 defer filed. Fresh cache-free jvmTest green. Closed to done.
   3-8-transition-pacing-and-track-runtime: done
-  # Sprint Change Proposal 2026-09-01 (sprint-change-proposal-2026-09-01.md): mix-window bar
-  # options widened per project-owner review against the mockups (16/32/64, default 16,
-  # replacing 4/8/16 default 8) - resolves the PRD's own flagged-open "mix-window fine-tuning"
-  # item now that a real session has run.
+    # Sprint Change Proposal 2026-09-01 (sprint-change-proposal-2026-09-01.md): mix-window bar
+    # options widened per project-owner review against the mockups (16/32/64, default 16,
+    # replacing 4/8/16 default 8) - resolves the PRD's own flagged-open "mix-window fine-tuning"
+    # item now that a real session has run.
   3-9-mix-window-bar-range-widened: done
-  # Sprint Change Proposal 2026-09-09 (sprint-change-proposal-2026-09-09-phase-alignment.md):
-  # beat-grid phase measurement (F1/F2/F4) + incoming-deck phase-roll (F3) — the C1/C2/C3
-  # sample-head-metronome alignment defects. Filed backlog; the proposal pins scope and the
-  # carry-over exclusions.
+    # Sprint Change Proposal 2026-09-09 (sprint-change-proposal-2026-09-09-phase-alignment.md):
+    # beat-grid phase measurement (F1/F2/F4) + incoming-deck phase-roll (F3) — the C1/C2/C3
+    # sample-head-metronome alignment defects. Filed backlog; the proposal pins scope and the
+    # carry-over exclusions.
   3-10-grid-phase-measurement-and-phase-roll: done
-  # Sprint Change Proposal 2026-09-14 (sprint-change-proposal-2026-09-14.md): reopens Epic 3
-  # (was completed) for 2 new stories — skip rearm bug fix + transport semantics rework.
-  # Both story files filed 2026-09-14 via bmad-create-story; ready-for-dev.
+    # Sprint Change Proposal 2026-09-14 (sprint-change-proposal-2026-09-14.md): reopens Epic 3
+    # (was completed) for 2 new stories — skip rearm bug fix + transport semantics rework.
+    # Both story files filed 2026-09-14 via bmad-create-story; ready-for-dev.
   3-11-auto-mix-rearm-on-skip: review
   3-12-transport-semantics-rework: review
   epic-3-retrospective: optional
@@ -384,262 +384,262 @@ development_status:
   4-4-cross-target-parity-gate: done
   epic-4-retrospective: optional
 
-# Epic 5: not part of the original epics.md breakdown - filed ad hoc to close the Epic 2
-   # action item below (progress-bar tap-to-move/seek, explicitly descoped 2026-09-01 pending
-   # its own future story).
+  # Epic 5: not part of the original epics.md breakdown - filed ad hoc to close the Epic 2
+     # action item below (progress-bar tap-to-move/seek, explicitly descoped 2026-09-01 pending
+     # its own future story).
   epic-5: in-progress
   5-1-progress-bar-seek: review
   5-2-library-scan-button: review
-   # Sprint Change Proposal 2026-09-18 (sprint-change-proposal-2026-09-18.md): track
-   # visualization - waveform + beat grid + mix start/end markers. 2 new Epic 5 stories:
-   # 5-3 computes/persists the waveform overview (existing schema-only waveform_overview column,
-   # AD-9, populated for the first time; merge-preserve per the decoded_total_frames precedent;
-   # waveform-less rows backfill at the AD-8 escalation gate); 5-4 renders waveform + beat-grid
-   # tick lines + vertical mix start/end lines on both fold states (mix start via the existing
-   # TransitionPlanner.previewMixStartFrame, mix end = track end). Approved 2026-09-18.
+     # Sprint Change Proposal 2026-09-18 (sprint-change-proposal-2026-09-18.md): track
+     # visualization - waveform + beat grid + mix start/end markers. 2 new Epic 5 stories:
+     # 5-3 computes/persists the waveform overview (existing schema-only waveform_overview column,
+     # AD-9, populated for the first time; merge-preserve per the decoded_total_frames precedent;
+     # waveform-less rows backfill at the AD-8 escalation gate); 5-4 renders waveform + beat-grid
+     # tick lines + vertical mix start/end lines on both fold states (mix start via the existing
+     # TransitionPlanner.previewMixStartFrame, mix end = track end). Approved 2026-09-18.
   5-3-waveform-overview-compute-and-persist: done
   5-4-waveform-beat-grid-mix-markers-ui: done
-   # Project-owner follow-ups 2026-09-27 (post session-3 pacing diagnosis + post-5-3 coverage
-   # measurement): 5-5 widens Command.TEMPO_MIN/TEMPO_MAX from the reducer's +-8% to cover the
-   # picker's full +-10% strict tolerance (an admitted 1.10 candidate was clamped to 1.08 -> ~2%
-   # audible BPM gap in the blend); 5-6 treats tag-sourced BPM rows (integer-rounded by
-   # TagFileWriter, never decoded) as under-analysis in the auto-DJ picker/commit-gate so scored +
-   # locked values are the detector's full-precision BPM. Both closed to done 2026-09-27 after the
-   # code-review pass (5-5 D1 -> reciprocal bounds; 5-6 D2 kept + all findings applied, suite green).
+     # Project-owner follow-ups 2026-09-27 (post session-3 pacing diagnosis + post-5-3 coverage
+     # measurement): 5-5 widens Command.TEMPO_MIN/TEMPO_MAX from the reducer's +-8% to cover the
+     # picker's full +-10% strict tolerance (an admitted 1.10 candidate was clamped to 1.08 -> ~2%
+     # audible BPM gap in the blend); 5-6 treats tag-sourced BPM rows (integer-rounded by
+     # TagFileWriter, never decoded) as under-analysis in the auto-DJ picker/commit-gate so scored +
+     # locked values are the detector's full-precision BPM. Both closed to done 2026-09-27 after the
+     # code-review pass (5-5 D1 -> reciprocal bounds; 5-6 D2 kept + all findings applied, suite green).
   5-5-widen-tempo-lock-range: done
   5-6-tag-sourced-bpm-under-analysis: done
-   # Project-owner follow-up 2026-09-27 (not from epics.md - a direct surface request): 5-7 slims
-   # the crossfader's drawn band 60dp -> 30dp so it reads like the EQ controls' width, while
-   # DELIBERATELY keeping the 48dp hit-test band (a disclosed deviation from 2-29 AC-7's "touch
-   # height matches track height" - halving both would drop below the UX-DR20/FR-2.1 >=48dp floor).
-   # Width becomes call-site-owned: the unfolded bottom bar stretches it to fill the region 2-29
-   # AC-6 vacated (master fader moved to the toolbar) with the --||-- label centred under it; the
-   # folded overlay stays pinned at 160dp. Status review pending a human visual pass - AC-4/5/6
-   # (stretch, centre, folded pin) have no automated assertion and are layout-modifier changes.
+     # Project-owner follow-up 2026-09-27 (not from epics.md - a direct surface request): 5-7 slims
+     # the crossfader's drawn band 60dp -> 30dp so it reads like the EQ controls' width, while
+     # DELIBERATELY keeping the 48dp hit-test band (a disclosed deviation from 2-29 AC-7's "touch
+     # height matches track height" - halving both would drop below the UX-DR20/FR-2.1 >=48dp floor).
+     # Width becomes call-site-owned: the unfolded bottom bar stretches it to fill the region 2-29
+     # AC-6 vacated (master fader moved to the toolbar) with the --||-- label centred under it; the
+     # folded overlay stays pinned at 160dp. Status review pending a human visual pass - AC-4/5/6
+     # (stretch, centre, folded pin) have no automated assertion and are layout-modifier changes.
   5-7-crossfader-slim-stretched-centred-label: done
-   # Project-owner report 2026-09-30 (not from epics.md - a live correctness bug): 5-8 corrects a
-   # dotted-quarter (3:2) autocorrelation peak that BpmDetector was preferring on score ratio alone,
-   # so 174 BPM DnB tunes were stored (sidecar AND MP3 tag) at ~115-116 BPM. The ratio-only rule was
-   # REJECTED by calibration over the real 239-track library - correct and collapsed candidates' score
-   # ratios overlap almost completely - and replaced by a structural rule: not already octave-explained,
-   # ratio >= 0.5, and a strict INTERIOR candidate peak (the decisive guard; three band-floor artifacts
-   # landed exactly at lag 30 = the array edge and were removed with it). Calibration promoted exactly
-   # the 63 tracks previously stored below 130 BPM and left the other 176 untouched.
-   # The version bump alone would have been DEFEATED twice over: TrackAnalysisResolver's tag fast-path
-   # treats a plausible TBPM as authoritative without re-detecting (and that tag is a copy of the very
-   # stale measurement, not an independent source of truth), and a stale row's musical key would have
-   # been left describing an inconsistent measurement. Hence stale rows now route straight to detection,
-   # plus an additive BPM-only TagWriter.clearBpmTag (TKEY deliberately preserved - key detection is
-   # unaffected by a tempo fix). Migrated the real library through the real production path against the
-   # real DB: 247/247 detected, 0 failed, 63 BPMs corrected, 0 TKEY losses, tag/sidecar agree, file set
-   # and all file sizes identical to the pre-migration backup. 8 out-of-root DB rows are real existing
-   # files under an earlier library root, not corruption - flagged, not tombstoned. Suite green: 768
-   # tests, 0 failures.
+     # Project-owner report 2026-09-30 (not from epics.md - a live correctness bug): 5-8 corrects a
+     # dotted-quarter (3:2) autocorrelation peak that BpmDetector was preferring on score ratio alone,
+     # so 174 BPM DnB tunes were stored (sidecar AND MP3 tag) at ~115-116 BPM. The ratio-only rule was
+     # REJECTED by calibration over the real 239-track library - correct and collapsed candidates' score
+     # ratios overlap almost completely - and replaced by a structural rule: not already octave-explained,
+     # ratio >= 0.5, and a strict INTERIOR candidate peak (the decisive guard; three band-floor artifacts
+     # landed exactly at lag 30 = the array edge and were removed with it). Calibration promoted exactly
+     # the 63 tracks previously stored below 130 BPM and left the other 176 untouched.
+     # The version bump alone would have been DEFEATED twice over: TrackAnalysisResolver's tag fast-path
+     # treats a plausible TBPM as authoritative without re-detecting (and that tag is a copy of the very
+     # stale measurement, not an independent source of truth), and a stale row's musical key would have
+     # been left describing an inconsistent measurement. Hence stale rows now route straight to detection,
+     # plus an additive BPM-only TagWriter.clearBpmTag (TKEY deliberately preserved - key detection is
+     # unaffected by a tempo fix). Migrated the real library through the real production path against the
+     # real DB: 247/247 detected, 0 failed, 63 BPMs corrected, 0 TKEY losses, tag/sidecar agree, file set
+     # and all file sizes identical to the pre-migration backup. 8 out-of-root DB rows are real existing
+     # files under an earlier library root, not corruption - flagged, not tombstoned. Suite green: 768
+     # tests, 0 failures.
   5-8-bpm-3x2-collapse-correction: done
-   # Project-owner request (new functionality): 5-9 introduces a theme system — UiColors
-   # refactored from a static object to a CompositionLocal-provided data class; four palettes
-   # defined (Dark/default, Light, Auto/device-follows, IBM Carbon Black); ThemePreference
-   # persisted in LibraryConfig; selector exposed in SettingsScreen under a new "Appearance"
-   # section.
+     # Project-owner request (new functionality): 5-9 introduces a theme system — UiColors
+     # refactored from a static object to a CompositionLocal-provided data class; four palettes
+     # defined (Dark/default, Light, Auto/device-follows, IBM Carbon Black); ThemePreference
+     # persisted in LibraryConfig; selector exposed in SettingsScreen under a new "Appearance"
+     # section.
   5-9-theme-system: review
-   # Project-owner request (new functionality): 5-10 adds an AUTO MIX toggle button to the top
-   # toolbar row (unfolded view only). Disabling stops future mix cycles (non-windowed transitions
-   # interrupted; windowed ones complete gracefully). Re-enabling re-arms requestMixCycle
-   # immediately from the current playing deck with no grace delay and no audible gap.
+     # Project-owner request (new functionality): 5-10 adds an AUTO MIX toggle button to the top
+     # toolbar row (unfolded view only). Disabling stops future mix cycles (non-windowed transitions
+     # interrupted; windowed ones complete gracefully). Re-enabling re-arms requestMixCycle
+     # immediately from the current playing deck with no grace delay and no audible gap.
   5-10-auto-mix-toggle-button: done
-# Sprint Change Proposal 2026-10-10 (sprint-change-proposal-2026-10-10.md): per-deck manual
-   # transport + auto-mix control-mode gating. 5-11 adds a START/STOP toggle (alternating
-   # play/stop glyph) + CUE button (centred dot — review decision 2026-10-10 kept the dot over
-   # the origin `|<`; press-and-hold plays from the cue point = track start,
-   # release returns to cue and pauses) to each deck, left of the jog, controlling DECK 1 and
-   # DECK 2 individually. Gating: the shared transport cluster (Play/Pause/Skip/Stop) and the
-   # 3 mix-window BAR buttons are auto-mix controls shown only when auto-mix is engaged; the
-   # per-deck START/STOP + CUE show only when disengaged. Added FR-2.6. Approved 2026-10-10.
+  # Sprint Change Proposal 2026-10-10 (sprint-change-proposal-2026-10-10.md): per-deck manual
+     # transport + auto-mix control-mode gating. 5-11 adds a START/STOP toggle (alternating
+     # play/stop glyph) + CUE button (centred dot — review decision 2026-10-10 kept the dot over
+     # the origin `|<`; press-and-hold plays from the cue point = track start,
+     # release returns to cue and pauses) to each deck, left of the jog, controlling DECK 1 and
+     # DECK 2 individually. Gating: the shared transport cluster (Play/Pause/Skip/Stop) and the
+     # 3 mix-window BAR buttons are auto-mix controls shown only when auto-mix is engaged; the
+     # per-deck START/STOP + CUE show only when disengaged. Added FR-2.6. Approved 2026-10-10.
   5-11-per-deck-start-stop-cue-and-auto-mix-gating: done
-   # Project-owner change 2026-10-15 (not from epics.md): a new-track tap only LOADS
-   # (transport STOPPED, identity intact, silence) — the start is owned by AUTO MIX when
-   # engaged (arm-as-next-blended when a reference deck plays; engine-start + pick-grace
-   # when nothing plays; nothing when the other deck is PAUSED) and by the user otherwise.
-   # The idle-mixer "tap auto-engages AUTO MIX" bootstrap seam (autoDjBootstrapEnabled) is
-   # removed. DeckTrackLoaded also projects STOPPED; manual picks record an override MixPlan
-   # (AD-6). Delivered + self-reviewed via the quick-dev flow from baseline 5c683fc; all
-   # suites green; 2 findings deferred (deferred-work.md).
+     # Project-owner change 2026-10-15 (not from epics.md): a new-track tap only LOADS
+     # (transport STOPPED, identity intact, silence) — the start is owned by AUTO MIX when
+     # engaged (arm-as-next-blended when a reference deck plays; engine-start + pick-grace
+     # when nothing plays; nothing when the other deck is PAUSED) and by the user otherwise.
+     # The idle-mixer "tap auto-engages AUTO MIX" bootstrap seam (autoDjBootstrapEnabled) is
+     # removed. DeckTrackLoaded also projects STOPPED; manual picks record an override MixPlan
+     # (AD-6). Delivered + self-reviewed via the quick-dev flow from baseline 5c683fc; all
+     # suites green; 2 findings deferred (deferred-work.md).
   5-12-track-tap-loads-stopped-auto-mix-owns-start: done
-    # Project-owner request 2026-10-17 (branch feature/advanced-mixology): the deck ± jog buttons
-    # are wired on the control side (DeckJogNudged -> DeckState.jogPhaseOffset, PHASE resume timer)
-    # but dead on the audio side - nothing in either engine reads the nudge, so the buttons are
-    # silent. 5-13 makes the nudge audible via AD-25's frozen mechanism: a per-deck consumer-side
-    # fractional resampler (a rate-bend, deliberately NOT SoundTouch tempo) driven by a
-    # frame-indexed bend schedule committed on RenderSnapshot by the control thread; engines
-    # evaluate only. 1/8-beat net shift, ±1-beat accumulated cap, pause-revoke, position stays in
-    # the single post-stretch audible space (audiblePositionFrames). Filed ready-for-dev.
+      # Project-owner request 2026-10-17 (branch feature/advanced-mixology): the deck ± jog buttons
+      # are wired on the control side (DeckJogNudged -> DeckState.jogPhaseOffset, PHASE resume timer)
+      # but dead on the audio side - nothing in either engine reads the nudge, so the buttons are
+      # silent. 5-13 makes the nudge audible via AD-25's frozen mechanism: a per-deck consumer-side
+      # fractional resampler (a rate-bend, deliberately NOT SoundTouch tempo) driven by a
+      # frame-indexed bend schedule committed on RenderSnapshot by the control thread; engines
+      # evaluate only. 1/8-beat net shift, ±1-beat accumulated cap, pause-revoke, position stays in
+      # the single post-stretch audible space (audiblePositionFrames). Filed ready-for-dev.
   5-13-jog-rate-bend-audible-nudge: done
-    # Code-review / architecture follow-up 2026-10-18 (branch feature/advanced-mixology): found
-    # during Story 5.13's AD-25 architecture review and deliberately NOT coupled to it (adding a
-    # third interaction to the fragile desktop stretch producer inside the jog story was judged too
-    # risky). DesktopAudioEngine.publish() re-bases the stretch producer's pacing clock
-    # (stretchProducerEngagedNanos/stretchProducerConsumedInput) ONLY on the rising edge of
-    # engagement and on pause-release; a committed-tempo change while the deck is ALREADY engaged
-    # (user tempo-slider drag, speed-bump, or an automation tempo move mid-transition) re-prices
-    # owed = elapsed x SAMPLE_RATE x target against the whole elapsed budget at the new target -
-    # tempo up bursts the decode-ahead, tempo down stalls the producer into silence. Same bug class
-    # as the 2026-09-27 pause re-base. Desktop ONLY: Android applies SoundTouch in-callback with no
-    # owed-budget (OboeEngine.cpp stretchDeck), so no C++ change. Fix = backlog-preserving re-anchor
-    # on a mid-stream target change + an injectable nano-time seam so the budget is unit-testable.
-    # Filed from the ARCHITECTURE-SPINE Deferred row + .memlog.md (gap) 2026-10-17. ready-for-dev.
+      # Code-review / architecture follow-up 2026-10-18 (branch feature/advanced-mixology): found
+      # during Story 5.13's AD-25 architecture review and deliberately NOT coupled to it (adding a
+      # third interaction to the fragile desktop stretch producer inside the jog story was judged too
+      # risky). DesktopAudioEngine.publish() re-bases the stretch producer's pacing clock
+      # (stretchProducerEngagedNanos/stretchProducerConsumedInput) ONLY on the rising edge of
+      # engagement and on pause-release; a committed-tempo change while the deck is ALREADY engaged
+      # (user tempo-slider drag, speed-bump, or an automation tempo move mid-transition) re-prices
+      # owed = elapsed x SAMPLE_RATE x target against the whole elapsed budget at the new target -
+      # tempo up bursts the decode-ahead, tempo down stalls the producer into silence. Same bug class
+      # as the 2026-09-27 pause re-base. Desktop ONLY: Android applies SoundTouch in-callback with no
+      # owed-budget (OboeEngine.cpp stretchDeck), so no C++ change. Fix = backlog-preserving re-anchor
+      # on a mid-stream target change + an injectable nano-time seam so the budget is unit-testable.
+      # Filed from the ARCHITECTURE-SPINE Deferred row + .memlog.md (gap) 2026-10-17. ready-for-dev.
   5-14-desktop-stretch-producer-midstream-tempo-rebase: review
-    # Device bug 2026-10-27 (branch feature/advanced-mixology), reported on the Fold7: a deck under a
-    # committed non-unity tempo played back at the SOURCE tempo (captured PCM 169.97 BPM under a
-    # 176 BPM lock, +772 ms per 16 bars) with crackle. Root cause: OboeEngine::stretchDeck received
-    # into the same one-callback buffer it fed from, so at tempo > 1 the receive legitimately came
-    # up short and onAudioReady silence-filled the gap - content stretched correctly, pacing wrong.
-    # 5-15 replaces it with a per-deck staging buffer + frame-space ledger
-    # (owed = ceil(produced*tempo) + 4800 lookahead - fed, no wall clock, AD-20) and bounds the
-    # per-callback feed burst. Crackle was the SINK missing its deadline (stubUnderruns 0,
-    # streamXRuns 217): in-callback TDStretch does 6.5-8.6 ms bulk passes every 32 callbacks, which
-    # cannot fit the 4 ms AAudio period, so the stream now requests a fixed 16 ms buffer
-    # (kOutputBufferFrames 768, AD-15). First-beep click was the partial-buffer prime - a deck that
-    # has never sounded stays muted until primed (position still advances), while an already-sounding
-    # deck repays in one bounded burst and is never muted. RT-safe callback/spike/starvation
-    # diagnostics added; the instrumented tempo test was rewritten to assert real-time pacing (the
-    # old "roughly half at tempo 2.0" assertion encoded the bug). Fold7: 175.953 BPM, 0 xRuns,
-    # 0 over-budget callbacks, clean onset; 10/10 instrumented tests; desktop suites green.
-    # Review closed 2026-10-27: all 18 patches verified, 6 deferrals retained. Actual-FIFO re-anchor
-    # + tempo-dependent input reserve fix the new 1.5 -> 0.75 -> 1.5 regression; diagnostic lifecycle,
-    # reset, spike storage and evidence hardened. 912 desktop + 10 native tests green; fresh 26 s
-    # control 175.953079 BPM, 0 xRuns / over-budget callbacks at 16 ms. AC-5 evidence limits recorded.
+      # Device bug 2026-10-27 (branch feature/advanced-mixology), reported on the Fold7: a deck under a
+      # committed non-unity tempo played back at the SOURCE tempo (captured PCM 169.97 BPM under a
+      # 176 BPM lock, +772 ms per 16 bars) with crackle. Root cause: OboeEngine::stretchDeck received
+      # into the same one-callback buffer it fed from, so at tempo > 1 the receive legitimately came
+      # up short and onAudioReady silence-filled the gap - content stretched correctly, pacing wrong.
+      # 5-15 replaces it with a per-deck staging buffer + frame-space ledger
+      # (owed = ceil(produced*tempo) + 4800 lookahead - fed, no wall clock, AD-20) and bounds the
+      # per-callback feed burst. Crackle was the SINK missing its deadline (stubUnderruns 0,
+      # streamXRuns 217): in-callback TDStretch does 6.5-8.6 ms bulk passes every 32 callbacks, which
+      # cannot fit the 4 ms AAudio period, so the stream now requests a fixed 16 ms buffer
+      # (kOutputBufferFrames 768, AD-15). First-beep click was the partial-buffer prime - a deck that
+      # has never sounded stays muted until primed (position still advances), while an already-sounding
+      # deck repays in one bounded burst and is never muted. RT-safe callback/spike/starvation
+      # diagnostics added; the instrumented tempo test was rewritten to assert real-time pacing (the
+      # old "roughly half at tempo 2.0" assertion encoded the bug). Fold7: 175.953 BPM, 0 xRuns,
+      # 0 over-budget callbacks, clean onset; 10/10 instrumented tests; desktop suites green.
+      # Review closed 2026-10-27: all 18 patches verified, 6 deferrals retained. Actual-FIFO re-anchor
+      # + tempo-dependent input reserve fix the new 1.5 -> 0.75 -> 1.5 regression; diagnostic lifecycle,
+      # reset, spike storage and evidence hardened. 912 desktop + 10 native tests green; fresh 26 s
+      # control 175.953079 BPM, 0 xRuns / over-budget callbacks at 16 ms. AC-5 evidence limits recorded.
   5-15-android-stretch-feed-pacing-and-callback-budget: done
 
-  # Analysis Enhancements Increment (2026-10-18): structure-aware auto-mix. Source:
-  # prds/prd-OCBP Auto Mixer-2026-10-18/ (prd.md + addendum.md) + ARCHITECTURE-SPINE
-  # AD-26/27/28 (+ AD-13 capture-scope amendment). Engine-facing only — no manual
-  # control, no AUTO MIX control-mode change. Epics 6 (analysis lane) and 7 (auto-mix
-  # integration) added to epics.md; 6 new stories filed as backlog. Increment-local
-  # requirement IDs are ENH FR-1..8 / ENH NFR-A..E.
+    # Analysis Enhancements Increment (2026-10-18): structure-aware auto-mix. Source:
+    # prds/prd-OCBP Auto Mixer-2026-10-18/ (prd.md + addendum.md) + ARCHITECTURE-SPINE
+    # AD-26/27/28 (+ AD-13 capture-scope amendment). Engine-facing only — no manual
+    # control, no AUTO MIX control-mode change. Epics 6 (analysis lane) and 7 (auto-mix
+    # integration) added to epics.md; 6 new stories filed as backlog. Increment-local
+    # requirement IDs are ENH FR-1..8 / ENH NFR-A..E.
   epic-6: in-progress
-   # Code review closed 2026-10-19 (bmad-code-review, review_mode full; baseline 590d37f, diff
-   # 590d37f..031436f): 7 patches applied + all suites re-run green; 1 decision (D1, AC-3 Fold7
-   # budget measurement) resolved by owner = accept the deferral (budget fixed from the pacing-model
-   # estimate; on-device figure tracked in deferred-work.md; Budget-measurement subtask unchecked);
-   # 8 deferrals filed. review -> done.
+     # Code review closed 2026-10-19 (bmad-code-review, review_mode full; baseline 590d37f, diff
+     # 590d37f..031436f): 7 patches applied + all suites re-run green; 1 decision (D1, AC-3 Fold7
+     # budget measurement) resolved by owner = accept the deferral (budget fixed from the pacing-model
+     # estimate; on-device figure tracked in deferred-work.md; Budget-measurement subtask unchecked);
+     # 8 deferrals filed. review -> done.
   6-1-structure-detector-build-spike-raw-signal-port-extension: done
-    # Filed ready-for-dev 2026-10-19 (bmad-create-story): Beat Grid derivation — pure-core (commonMain)
-    # true Downbeat anchor + measured tempo over Story 6-1's StructureSignals, persisted as an additive
-    # beat_grid_doc (marker: MEASURED | BPM_FALLBACK | LOW_CONFIDENCE) + a persisted confidence; low-
-    # confidence falls back to BeatGrid.fromBpm with no stall (confidence != pending); tag fast-path
-    # writes the derived-from-BPM-only marker; a legacy unmarked grid row backfills on next encounter.
-    # Includes the 6-1 code-review deferral: the structure_fingerprint == null escalation gate so the
-    # lane reaches the already-analyzed/tag-fast-path population (no clearBpmTag, no version bump).
-    # Implemented 2026-10-19 (opencode / big-pickle): pure-core BeatGridDerivation + BeatGridDoc
-    # (confidence + GridSource marker, kotlinx.serialization codec); resolver persists the measured
-    # grid / LOW_CONFIDENCE fallback / tag-path BPM_FALLBACK marker; escalation gate; measured-grid
-    # integration guard. :sharedCore:jvmTest + :platformAudio:desktopTest + :composeApp:desktopTest
-    # green; both-target Android compiles green. Status -> review.
-   6-2-beat-grid-derivation-beatgridding: done
-  # Code review 2026-10-24: P1-P4 applied; optional outro-only backfill + local rhythm derivation +
-  # fingerprint invalidation. Desktop regressions and all Android module compiles passed.
+      # Filed ready-for-dev 2026-10-19 (bmad-create-story): Beat Grid derivation — pure-core (commonMain)
+      # true Downbeat anchor + measured tempo over Story 6-1's StructureSignals, persisted as an additive
+      # beat_grid_doc (marker: MEASURED | BPM_FALLBACK | LOW_CONFIDENCE) + a persisted confidence; low-
+      # confidence falls back to BeatGrid.fromBpm with no stall (confidence != pending); tag fast-path
+      # writes the derived-from-BPM-only marker; a legacy unmarked grid row backfills on next encounter.
+      # Includes the 6-1 code-review deferral: the structure_fingerprint == null escalation gate so the
+      # lane reaches the already-analyzed/tag-fast-path population (no clearBpmTag, no version bump).
+      # Implemented 2026-10-19 (opencode / big-pickle): pure-core BeatGridDerivation + BeatGridDoc
+      # (confidence + GridSource marker, kotlinx.serialization codec); resolver persists the measured
+      # grid / LOW_CONFIDENCE fallback / tag-path BPM_FALLBACK marker; escalation gate; measured-grid
+      # integration guard. :sharedCore:jvmTest + :platformAudio:desktopTest + :composeApp:desktopTest
+      # green; both-target Android compiles green. Status -> review.
+  6-2-beat-grid-derivation-beatgridding: done
+    # Code review 2026-10-24: P1-P4 applied; optional outro-only backfill + local rhythm derivation +
+    # fingerprint invalidation. Desktop regressions and all Android module compiles passed.
   6-3-outro-anatomy-classification-mix-out-point: done
-  # Implemented 2026-10-24: true bar spans, relative novelty labels, versioned phrase docs,
-  # optional cached refresh and explicit weak-analysis markers. Desktop suites + Android compiles green.
-  # Review patches P1-P5 verified 2026-10-24: grid provenance/validation, yielding optional capture,
-  # coherent dependent outro refresh and EMPTY invalidation; desktop suites + Android compiles green.
+    # Implemented 2026-10-24: true bar spans, relative novelty labels, versioned phrase docs,
+    # optional cached refresh and explicit weak-analysis markers. Desktop suites + Android compiles green.
+    # Review patches P1-P5 verified 2026-10-24: grid provenance/validation, yielding optional capture,
+    # coherent dependent outro refresh and EMPTY invalidation; desktop suites + Android compiles green.
   6-4-phrase-analysis-labelled-arrangement-map: done
-  # Filed ready-for-dev 2026-10-30 (bmad-create-story, from the 2026-10-30 live-run root cause):
-  # Beat Grid interval precision — robust sub-frame tempo fit (comb-supported interval search +
-  # least-squares refinement over 10 ms-quantised onsets), a 2% adoption guard against the precise
-  # BPM grid, and a BeatGridDoc derivation fingerprint so the 264 stale rows re-derive through the
-  # Story 7.3 warm-up. No CURRENT_VERSION bump, no raw-signal/detector/tag change.
-  # Implemented 2026-10-30: robust period/phase fit, 2% adoption guard, grid derivation fingerprint.
-  # Desktop 711 + 149 (2 opt-in skipped) + 97; Android compiles green. Fold7 RFCY71NTX8Y:
-  # 17 passed + 1 opt-in skipped, including new shared quantisation/promotion cases. Status -> review.
-  # Review closed 2026-10-30: both owner decisions + all 8 patch findings applied (10 items).
-  # Full desktop 720 + 152 (3 opt-in skipped) + 97; Android compiles green. Fold7 RFCY71NTX8Y:
-  # 19 passed + 1 promotion-cost skip, committed grid-fit cost enabled (<10 ms warmed in 4 bands).
-  # One pre-existing tempo-lock integration follow-up deferred; 2 dismissed. No commit/push.
+    # Filed ready-for-dev 2026-10-30 (bmad-create-story, from the 2026-10-30 live-run root cause):
+    # Beat Grid interval precision — robust sub-frame tempo fit (comb-supported interval search +
+    # least-squares refinement over 10 ms-quantised onsets), a 2% adoption guard against the precise
+    # BPM grid, and a BeatGridDoc derivation fingerprint so the 264 stale rows re-derive through the
+    # Story 7.3 warm-up. No CURRENT_VERSION bump, no raw-signal/detector/tag change.
+    # Implemented 2026-10-30: robust period/phase fit, 2% adoption guard, grid derivation fingerprint.
+    # Desktop 711 + 149 (2 opt-in skipped) + 97; Android compiles green. Fold7 RFCY71NTX8Y:
+    # 17 passed + 1 opt-in skipped, including new shared quantisation/promotion cases. Status -> review.
+    # Review closed 2026-10-30: both owner decisions + all 8 patch findings applied (10 items).
+    # Full desktop 720 + 152 (3 opt-in skipped) + 97; Android compiles green. Fold7 RFCY71NTX8Y:
+    # 19 passed + 1 promotion-cost skip, committed grid-fit cost enabled (<10 ms warmed in 4 bands).
+    # One pre-existing tempo-lock integration follow-up deferred; 2 dismissed. No commit/push.
   6-5-beat-grid-interval-fit-precision: done
   epic-6-retrospective: optional
 
   epic-7: in-progress
-  # Implemented 2026-10-24: precedence planner, prompt exit, single coordinate conversion,
-  # additive MixPlan schedule provenance; desktop suites + Android compiles green.
-  # Review 2026-10-24: six patches applied and verified; single-fade emergency delivery,
-  # viable near-phrase starts, common rounding lane and pattern replay provenance.
+    # Implemented 2026-10-24: precedence planner, prompt exit, single coordinate conversion,
+    # additive MixPlan schedule provenance; desktop suites + Android compiles green.
+    # Review 2026-10-24: six patches applied and verified; single-fade emergency delivery,
+    # viable near-phrase starts, common rounding lane and pattern replay provenance.
   7-1-structure-aware-transition-scheduling: done
-  # Prepared 2026-10-27: cached MVP data stays usable without enhanced docs; optional legacy marker
-  # repair replaces mandatory structure-only re-detection. Shared JVM/ART picker/commit/fallback
-  # regressions and guarded optional publication; existing committed grids and tag policy retained.
-  # Review 2026-10-27: all ACs met with new resolver/controller/policy tests; pre-existing CUE
-  # race (documented Story 6.2) remains non-blocking (isolated pass). Evidence in
-  # test-artifacts/story-7-2-verification-2026-10-27.md and routines/logs/story-7-2-2026-10-27.md.
+    # Prepared 2026-10-27: cached MVP data stays usable without enhanced docs; optional legacy marker
+    # repair replaces mandatory structure-only re-detection. Shared JVM/ART picker/commit/fallback
+    # regressions and guarded optional publication; existing committed grids and tag policy retained.
+    # Review 2026-10-27: all ACs met with new resolver/controller/policy tests; pre-existing CUE
+    # race (documented Story 6.2) remains non-blocking (isolated pass). Evidence in
+    # test-artifacts/story-7-2-verification-2026-10-27.md and routines/logs/story-7-2-2026-10-27.md.
   7-2-graceful-degradation-picker-unchanged: done
-  # Added 2026-10-28 (sprint-change-proposal-2026-10-28.md, from 7.2 code review decision):
-  # inactive-track measured-grid promotion + nearest-to-play background warm-up (AD-27 amendment).
+    # Added 2026-10-28 (sprint-change-proposal-2026-10-28.md, from 7.2 code review decision):
+    # inactive-track measured-grid promotion + nearest-to-play background warm-up (AD-27 amendment).
   7-3-measured-grid-promotion-library-warm-up: done
-  # Owner-approved live run-up correction (bmad-correct-course, 2026-10-31): preserve completed
-  # 7.1-7.3 history and the new UI; architecture/delivery review precedes dedicated story creation.
-  # 7.4 provides bounded frame delivery/genuine origins; 7.5 applies audible full/extended windows
-  # and truthful committed markers. Full production restart-restoration repair is excluded.
+    # Owner-approved live run-up correction (bmad-correct-course, 2026-10-31): preserve completed
+    # 7.1-7.3 history and the new UI; architecture/delivery review precedes dedicated story creation.
+    # 7.4 provides bounded frame delivery/genuine origins; 7.5 applies audible full/extended windows
+    # and truthful committed markers. Full production restart-restoration repair is excluded.
   7-4-frame-committed-blend-delivery-and-origins: done
-   # Story 7-4 closed to done 2026-11-07 (review pass triaged + all findings resolved): D1 owner
-   # decision = the 2-knot gain minimum is intentional (constant gain = two identical knots,
-   # documented in OboeEngine.h / gainPolylineAt / GainPolyline KDoc); 3 native patches applied
-   # (resolveDeckProgram adopt-forward guard, setBlendProgram duplicate-deck refusal,
-   # gainPolylineAt count guard) + a seqlock-reset protocol-walk comment; 6 findings verified
-   # already correct (naming, kBlendFeedbackFields, fixed-capacity memcpy via JNI length
-   # validation, JNI null-checks, piecewise-constant EQ, release-path feedback publish).
-   # Post-patch gate green: :platformAudio:assembleDebug both ABIs + 208 focused shared-core
-   # blend tests + :platformAudio:desktopTest. Two pre-existing MixerControllerTest flakes
-   # (CUE press-and-hold; 3-12 HELD-restore) seen across retries, green on the final run.
-   # Fold7 instrumented parity run UNPERFORMED (no device) - deferred-work.md, folds into 7.5.
-   # 2026-11-07 (Fold7 attached, evidence day): the parity suite RAN on-device - 8/8 GREEN after
-   # one native fix (stop() now clears a stale per-field envelope; a prior session's 0.6 envelope
-   # survived restarts and scaled post-restart renders - found by the suite's first execution,
-   # fixed in OboeEngine.cpp with the identity-restart discipline). Physical listening pass open.
+     # Story 7-4 closed to done 2026-11-07 (review pass triaged + all findings resolved): D1 owner
+     # decision = the 2-knot gain minimum is intentional (constant gain = two identical knots,
+     # documented in OboeEngine.h / gainPolylineAt / GainPolyline KDoc); 3 native patches applied
+     # (resolveDeckProgram adopt-forward guard, setBlendProgram duplicate-deck refusal,
+     # gainPolylineAt count guard) + a seqlock-reset protocol-walk comment; 6 findings verified
+     # already correct (naming, kBlendFeedbackFields, fixed-capacity memcpy via JNI length
+     # validation, JNI null-checks, piecewise-constant EQ, release-path feedback publish).
+     # Post-patch gate green: :platformAudio:assembleDebug both ABIs + 208 focused shared-core
+     # blend tests + :platformAudio:desktopTest. Two pre-existing MixerControllerTest flakes
+     # (CUE press-and-hold; 3-12 HELD-restore) seen across retries, green on the final run.
+     # Fold7 instrumented parity run UNPERFORMED (no device) - deferred-work.md, folds into 7.5.
+     # 2026-11-07 (Fold7 attached, evidence day): the parity suite RAN on-device - 8/8 GREEN after
+     # one native fix (stop() now clears a stale per-field envelope; a prior session's 0.6 envelope
+     # survived restarts and scaled post-restart renders - found by the suite's first execution,
+     # fixed in OboeEngine.cpp with the identity-restart discipline). Physical listening pass open.
   7-5-audible-run-up-windows-and-truthful-markers: done
-    # Story 7-5 implemented + closed to review 2026-11-07 (bmad-dev-story, baseline 93f2410):
-    # StructureAwareTransitionPlanner owns S=A-R / D=max(W,R) / E<=C with the approved 4-class
-    # precedence (full/extended phrase latest-first -> bar -> compression preferring usable
-    # duration -> prompt floor); BlendProgramCompiler gained caller-owned incomingShiftFrames
-    # (controller passes 0L - unshifted audible curves are the ONLY coherent delivery of the new
-    # plan geometry, and the legacy per-phase path now publishes the same shapes; the old
-    # startAt=boundary-preRoll double-shift is documented+fixed); MixerController projects
-    # BlendTimingMarkers (side-band StateFlow, revision/generation/track-keyed, cleared in
-    # clearActiveBlendProgram) threaded App->MixerScreen->DeckColumn (committed S/E + distinct A
-    # pin, estimate-labeled fallback, no layout change); MixPlan gains additive nullable
-    # alignmentAudibleFrame/requestedDuration/selectionOutcome/degradeReason (legacy rows decode
-    # with nulls + old meanings, serialization pinned). New AudibleBlendTimingTest (9) +
-    # WaveformMixMarkersTest cases (6 new/3 rewritten) + MixPlan provenance rows (2). Full gate
-    # green (4m21s, 774 tests; the documented CUE flake once, green on isolated re-run). Native
-    # both ABIs + instrumented parity suite compiled; Fold7 on-device run UNPERFORMED (no adb
-    # device, recorded per AC-6). Final APK gate: composeApp-debug.apk rebuilt 2026-11-07 with UI
-    # + timing fix, SHA-256 95AA37382945B92269A84D22801BD3DCC7468789B2BB392647281D80889C0769
-    # (supersedes the UI-only interim 4BD02A11...; pre-review build). No commit (repo policy:
-    # explicit request only - still the case at close).
-    # Story 7-5 code-review close-out 2026-11-07 (review_mode full; Blind Hunter + Edge Case
-    # Hunter + Acceptance Auditor on the story-scoped diff 93f2410..worktree):
-    # 24 raw findings (3 layers) triaged to 17 patch (ALL applied + verified) / 2 defer
-    # (deferred-work.md) / 2 dismissed. Headline: the committed mix-zone band drew right-anchored
-    # ([1-(E-S),1] instead of [S,E]) - fixed via explicit layout placement; markers hardened
-    # (committed-tempo conversion, seek clears projection, late-start order, attempt revision);
-    # the compiler rejects a gate-swallowing shift; legacy per-phase path extracted to
-    # deliverLegacyPerPhase (proper indent, same behavior); 32/64-bar planner tests + the
-    # full-cycle MixPlan provenance assert + a desktop PCM run-up-rise test added; story
-    # interpretation/task wording amended to the delivered contract (dated review amendments).
-    # Review gate green (full suites + 3 android compiles). Post-review APK:
-    # SHA-256 2C2F1D3B4577362226F2A501D7D0DF4914966EAE4895C172153F1A67163F27C8 (supersedes
-    # 95AA3738...). Fold7 on-device parity: PERFORMED 2026-11-07 - final run 8/8 green (5.4s);
-    # one intermittent first-run failure of the seek test recorded honestly (no source change,
-    # immediate re-run green; the documented on-device wait-until liveness race family, same as
-    # the MixerControllerTest device-flake action item). APK A3AC6F98... installed on the Fold7.
-    # Physical listening pass + visual committed-marker pass open.
-    # Status -> done 2026-11-07.
-    # Story 7-5 filed ready-for-dev 2026-11-07 (bmad-create-story, baseline 93f2410): activates the
-    # audible-intro policy on top of 7.4's delivered program contract — S/A/E/D=max(W,R)
-    # planning with full/extended-before-compression precedence (StructureAwareTransitionPlanner),
-    # shift-0 incoming curves (BlendProgramCompiler), additive MixPlan provenance
-    # (alignmentAudibleFrame/outcome/reason), the controller-owned committed S/A/E source-frame
-    # marker projection replacing the preview-only strip markers (AD-35), and the final
-    # UI-plus-timing-fix APK gate. Prerequisite 7.4 done + reviewed contract satisfied 2026-11-07.
+      # Story 7-5 implemented + closed to review 2026-11-07 (bmad-dev-story, baseline 93f2410):
+      # StructureAwareTransitionPlanner owns S=A-R / D=max(W,R) / E<=C with the approved 4-class
+      # precedence (full/extended phrase latest-first -> bar -> compression preferring usable
+      # duration -> prompt floor); BlendProgramCompiler gained caller-owned incomingShiftFrames
+      # (controller passes 0L - unshifted audible curves are the ONLY coherent delivery of the new
+      # plan geometry, and the legacy per-phase path now publishes the same shapes; the old
+      # startAt=boundary-preRoll double-shift is documented+fixed); MixerController projects
+      # BlendTimingMarkers (side-band StateFlow, revision/generation/track-keyed, cleared in
+      # clearActiveBlendProgram) threaded App->MixerScreen->DeckColumn (committed S/E + distinct A
+      # pin, estimate-labeled fallback, no layout change); MixPlan gains additive nullable
+      # alignmentAudibleFrame/requestedDuration/selectionOutcome/degradeReason (legacy rows decode
+      # with nulls + old meanings, serialization pinned). New AudibleBlendTimingTest (9) +
+      # WaveformMixMarkersTest cases (6 new/3 rewritten) + MixPlan provenance rows (2). Full gate
+      # green (4m21s, 774 tests; the documented CUE flake once, green on isolated re-run). Native
+      # both ABIs + instrumented parity suite compiled; Fold7 on-device run UNPERFORMED (no adb
+      # device, recorded per AC-6). Final APK gate: composeApp-debug.apk rebuilt 2026-11-07 with UI
+      # + timing fix, SHA-256 95AA37382945B92269A84D22801BD3DCC7468789B2BB392647281D80889C0769
+      # (supersedes the UI-only interim 4BD02A11...; pre-review build). No commit (repo policy:
+      # explicit request only - still the case at close).
+      # Story 7-5 code-review close-out 2026-11-07 (review_mode full; Blind Hunter + Edge Case
+      # Hunter + Acceptance Auditor on the story-scoped diff 93f2410..worktree):
+      # 24 raw findings (3 layers) triaged to 17 patch (ALL applied + verified) / 2 defer
+      # (deferred-work.md) / 2 dismissed. Headline: the committed mix-zone band drew right-anchored
+      # ([1-(E-S),1] instead of [S,E]) - fixed via explicit layout placement; markers hardened
+      # (committed-tempo conversion, seek clears projection, late-start order, attempt revision);
+      # the compiler rejects a gate-swallowing shift; legacy per-phase path extracted to
+      # deliverLegacyPerPhase (proper indent, same behavior); 32/64-bar planner tests + the
+      # full-cycle MixPlan provenance assert + a desktop PCM run-up-rise test added; story
+      # interpretation/task wording amended to the delivered contract (dated review amendments).
+      # Review gate green (full suites + 3 android compiles). Post-review APK:
+      # SHA-256 2C2F1D3B4577362226F2A501D7D0DF4914966EAE4895C172153F1A67163F27C8 (supersedes
+      # 95AA3738...). Fold7 on-device parity: PERFORMED 2026-11-07 - final run 8/8 green (5.4s);
+      # one intermittent first-run failure of the seek test recorded honestly (no source change,
+      # immediate re-run green; the documented on-device wait-until liveness race family, same as
+      # the MixerControllerTest device-flake action item). APK A3AC6F98... installed on the Fold7.
+      # Physical listening pass + visual committed-marker pass open.
+      # Status -> done 2026-11-07.
+      # Story 7-5 filed ready-for-dev 2026-11-07 (bmad-create-story, baseline 93f2410): activates the
+      # audible-intro policy on top of 7.4's delivered program contract — S/A/E/D=max(W,R)
+      # planning with full/extended-before-compression precedence (StructureAwareTransitionPlanner),
+      # shift-0 incoming curves (BlendProgramCompiler), additive MixPlan provenance
+      # (alignmentAudibleFrame/outcome/reason), the controller-owned committed S/A/E source-frame
+      # marker projection replacing the preview-only strip markers (AD-35), and the final
+      # UI-plus-timing-fix APK gate. Prerequisite 7.4 done + reviewed contract satisfied 2026-11-07.
   epic-7-retrospective: optional
 
 

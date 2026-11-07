@@ -49,3 +49,4 @@ _bmad-output/test-artifacts/**/baseline-complete/
 _bmad-output/test-artifacts/**/test-results/
 __pycache__/
 *.pyc
+_bmad/render/
