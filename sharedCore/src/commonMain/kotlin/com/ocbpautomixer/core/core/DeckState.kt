@@ -51,7 +51,20 @@ data class DeckState(
      * actually sounding). Mirrors `Deck.positionFrames`'s own KDoc.
      */
     val positionFrames: Long = 0,
-    /** Track total duration in 48 kHz output frames. `-1` = duration unknown, not a zero-length track — mirrors `TrackDecoder.totalFrames()`'s own convention. */
+    /**
+     * Track total duration in 48 kHz output frames. `-1` = duration unknown, not a zero-length
+     * track (the field's original convention mirrors `TrackDecoder.totalFrames()`). CAP-3
+     * (spec-epic7-live-session-followups story 3): the published value prefers the analysis
+     * lane's VERIFIED decoded length (`AnalysisResult.decodedTotalFrames`), falling back to the
+     * decoder's header/container estimate when no verified length exists (an un-analyzed track,
+     * a legacy row, a non-positive verified length, or an unavailable row); a deck whose
+     * now-playing identity was cleared (end-of-stream/stop) keeps the state's last displayed
+     * value. One truthful total therefore feeds the mm:ss readout, the progress line's "line end
+     * = track end", the committed [S,A,E]/[0,D] band-fraction denominators, and the car
+     * projection — the auto-mix PLANNER does not consume this field for runway: it reads the
+     * same source row (`TransitionPlanner.remainingAudibleFrames`), which is why the two agree,
+     * not because one value flows to both.
+     */
     val totalFrames: Long = -1,
 
     /**

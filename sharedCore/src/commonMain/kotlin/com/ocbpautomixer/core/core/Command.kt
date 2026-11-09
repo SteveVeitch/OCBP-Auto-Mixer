@@ -37,7 +37,14 @@ sealed interface Command {
      * and the track's total duration, both in 48 kHz output frames. Always overwritten
      * unconditionally (no guard needed — they simply track whatever `Deck` reports each tick, see
      * [DeckState.positionFrames]'s KDoc for the "decode-ahead proxy, not true audible position"
-     * caveat).
+     * caveat). CAP-3 (spec-epic7-live-session-followups story 3): the PUBLISHED [totalFrames]
+     * prefers the analysis lane's verified decoded length, falls back to `Deck.totalFrames`'
+     * header estimate when no verified length exists, and — for a deck whose state carries no
+     * now-playing identity (natural end-of-stream, or any stop that cleared it) — passes the
+     * state's OWN value through so an ended track's readout keeps showing the verified truth it
+     * was already showing instead of jumping to the header estimate. See
+     * [DeckState.totalFrames] for the shared-truth contract. The reducer's mirror semantics here
+     * are unchanged: it still applies what it is given, unconditionally.
      */
     data class DeckTransportSynced(
         val deckId: DeckId,

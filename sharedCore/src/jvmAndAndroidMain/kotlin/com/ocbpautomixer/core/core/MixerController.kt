@@ -1024,6 +1024,23 @@ class MixerController(
         scope.launch {
             while (isActive) {
                 for ((deckId, deck) in decks) {
+                    // CAP-3 (spec-epic7-live-session-followups story 3): the synced total prefers
+                    // the analysis lane's VERIFIED decoded length (the same truth
+                    // TransitionPlanner.remainingAudibleFrames consumes) over the decoder's
+                    // header/container estimate (desktop file-length/first-frame-bitrate estimate
+                    // billing ID3 bytes as audio + mis-estimating VBR; Android container
+                    // duration), so the mm:ss readout, the progress line, the committed
+                    // [S,A,E]/[0,D] band-fraction denominators and the car projection share one
+                    // truthful total. A deck that just reached natural end-of-stream has no
+                    // now-playing identity left in state — its ended track was showing the
+                    // verified truth, so the state's own value passes through unchanged (a header
+                    // clobber would be a visible jump); a never-loaded deck falls back to Deck's
+                    // own field.
+                    val stateDeck = store.state.value.decks[deckId]
+                    val syncedTotalFrames = when (val trackId = stateDeck?.nowPlayingTrackId) {
+                        null -> stateDeck?.totalFrames ?: deck.totalFrames
+                        else -> verifiedTotalFor(deckId, trackId) ?: deck.totalFrames
+                    }
                     store.dispatch(
                         Command.DeckTransportSynced(
                             deckId = deckId,
@@ -1031,7 +1048,7 @@ class MixerController(
                             lastError = deck.lastError,
                             isAtEndOfStream = deck.isAtEndOfStream,
                             positionFrames = deck.positionFrames,
-                            totalFrames = deck.totalFrames,
+                            totalFrames = syncedTotalFrames,
                         ),
                     )
                     // handoff/sprint-change 2026-09-09 (Fix 3): a deck that hits NATURAL
@@ -1052,6 +1069,62 @@ class MixerController(
                 // disengages the flag; sweep it here on the same cadence as the periodic save.
                 disengageAutoDjIfBothStopped()
             }
+        }
+    }
+
+    // ===============================================================================
+    // CAP-3 (spec-epic7-live-session-followups story 3): verified deck totals
+    // ===============================================================================
+
+    // The 200ms poll must not re-read the sidecar row every tick, so verified lengths are
+    // memoized per deck. Writer coverage: the load child's `detectAndPersist`, the scan's own
+    // detect, and the scan's verify escalation all call [invalidateVerifiedTotalCache] eagerly;
+    // the engine's commit-gated detect lane (`MixCycleEngine.awaitAnalysis`) does not — that
+    // track is adopted at its post-load lookup, and the bounded re-check below is its safety
+    // net (CAP-3 review: keep this wording honest — the re-check is the catch-all, not proof of
+    // full eager coverage). While a value is UNKNOWN the entry re-checks on the bounded
+    // interval (e.g. a tag-fast-path row a later pass backfills first) or after a transient
+    // repository failure, whose `null` cannot be distinguished from "row has no verified
+    // length" until the re-check. A memoized POSITIVE value is never re-read: every other row
+    // write preserves the column (`AnalysisRepository`'s merge) and the only writers that can
+    // change it re-run the same deterministic decode count, so a same-track re-write that
+    // differs by a single chunk is not a CAP-3-class error. An invalidation racing a
+    // concurrent lookup can leave a checked-at-now entry behind; the bounded re-check
+    // converges it — no sequencing guard is warranted.
+    private class VerifiedTotalCacheEntry(val trackId: Long, val verifiedFrames: Long?, val checkedAtMs: Long)
+    private val verifiedTotalCache = ConcurrentHashMap<DeckId, VerifiedTotalCacheEntry>()
+
+    /**
+     * The track's verified decoded length for display totals — `null` when the analysis row is
+     * absent, never verified, or non-positive (the poll site then falls back to the decoder's
+     * header total). Repository failures are swallowed into the same `null` fallback, never
+     * surfaced to a poll tick (a dead store must not turn the readback into an error path).
+     */
+    private fun verifiedTotalFor(deckId: DeckId, trackId: Long): Long? {
+        val now = System.currentTimeMillis()
+        verifiedTotalCache[deckId]?.let { cached ->
+            if (cached.trackId == trackId &&
+                (cached.verifiedFrames != null || now - cached.checkedAtMs < VERIFIED_TOTAL_RECHECK_INTERVAL_MS)
+            ) {
+                return cached.verifiedFrames
+            }
+        }
+        val verified = runCatching { analysisRepository.loadAnalysis(trackId)?.decodedTotalFrames }
+            .getOrNull()
+            ?.takeIf { it > 0L }
+        verifiedTotalCache[deckId] = VerifiedTotalCacheEntry(trackId, verified, now)
+        return verified
+    }
+
+    /** Drop memoized verified totals for [trackId]: its analysis row just gained a verified length. */
+    private fun invalidateVerifiedTotalCache(trackId: Long) {
+        // Explicit iterator sweep (CAP-3 review): `java.util.Collection#removeIf` is an interface
+        // default method the toolchain may not desugar for a minSdk-23 runtime — a converging,
+        // thread-safe iterator is one line and returns none of that risk. ConcurrentHashMap's
+        // entry iterators support removal.
+        val entries = verifiedTotalCache.entries.iterator()
+        while (entries.hasNext()) {
+            if (entries.next().value.trackId == trackId) entries.remove()
         }
     }
 
@@ -1240,6 +1313,10 @@ class MixerController(
                             // Story 3.2: same commit-on-resolution as the Instant arm above.
                             publishScheduleIfDue(deckId)
                         }
+                        // CAP-3: the detect pass (success or failure) just wrote/merged the row —
+                        // a verified decoded length may exist now even when bpm/grid failed, so
+                        // drop the memoized total before the next poll tick.
+                        invalidateVerifiedTotalCache(trackId)
                         store.dispatch(
                             Command.DeckAnalysisFinished(
                                 deckId = deckId,
@@ -2044,6 +2121,11 @@ class MixerController(
                                 trackAnalysisResolver.detectAndPersist(track.id, source, SCAN_STRUCTURE_PACING_MS)
                             }.getOrNull()
                         }
+                        // CAP-3: the scan's own detect pass wrote/merged/unwound the row — a
+                        // paused deck can still carry this track (the playing guard only gates
+                        // PLAYING decks), so drop the memoized total before the next tick
+                        // whatever the outcome, exactly like the load child's own detect arm.
+                        invalidateVerifiedTotalCache(track.id)
                         if (detected is TrackAnalysisResolver.Resolution.Detected) analyzedCount++
                     }
                     is TrackAnalysisResolver.Resolution.Instant -> {
@@ -2058,6 +2140,9 @@ class MixerController(
                             if (verified != null) {
                                 runCatching { analysisRepository.saveAnalysis(track.id, resolution.result.copy(decodedTotalFrames = verified)) }
                                 verifiedCount++
+                                // CAP-3: the row just gained its verified length — adopt it on
+                                // the next poll tick even if this track is loaded on a deck.
+                                invalidateVerifiedTotalCache(track.id)
                             }
                         }
                         val promoted = if (trackAnalysisResolver.isPromotionEligible(resolution.result) && !isTrackActive(track.id)) {
@@ -4361,6 +4446,13 @@ if (decks[freedDeckId]?.transportState != DeckTransportState.HELD ||
 
     private companion object {
         const val TRANSPORT_SYNC_INTERVAL_MS = 200L
+        /**
+         * CAP-3 (spec-epic7-live-session-followups story 3): while a deck's verified decoded
+         * length is still unknown, the memoized lookup re-checks its analysis row on this interval
+         * (paced like [DEFAULT_WARM_UP_IDLE_RECHECK_MS]'s philosophy — a known value never
+         * re-queried; unknown ones converge on later backfills without re-reading every tick).
+         */
+        const val VERIFIED_TOTAL_RECHECK_INTERVAL_MS = 5_000L
         const val DEFAULT_WARM_UP_PACING_MS = 1_000L
         const val DEFAULT_WARM_UP_IDLE_RECHECK_MS = 30_000L
         /** Story 7.3 (AC-7): per-process attempts for an outcome that did not complete. */

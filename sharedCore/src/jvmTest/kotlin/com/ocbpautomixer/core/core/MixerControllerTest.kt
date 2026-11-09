@@ -1753,6 +1753,218 @@ class MixerControllerTest {
         assertTrue(synced.positionFrames >= 0L)
     }
 
+    // CAP-3 (spec-epic7-live-session-followups story 3): the deck's DISPLAYED total must be the
+    // same truthful decoded length the transition planner already consumes (7-5's "truthful
+    // decoded end" discipline). Today the readout's only source is the decoder's load-time
+    // header/container estimate — desktop bills file-length/first-frame-bitrate (ID3 bytes as
+    // audio, VBR first-frame bitrate) and Android reads the container duration — which drifts
+    // signed-positive with per-track variance. These tests pin the verified-length adoption,
+    // the header fallback, and two no-regression invariants.
+
+    @Test
+    fun `CAP-3 - the synced deck total prefers the analysis lane's verified decoded length`() {
+        // Header/container estimate = 200_000 here; the analysis row's VERIFIED decoded length =
+        // 150_000. The synced deck state (readout, progress line, band-fraction denominators, car
+        // projection) must carry the verified value; the Deck's own header field stays the
+        // decoder estimate (TransitionPlanner reads it as its fallback basis, untouched).
+        val database = inMemoryDatabase()
+        val (controller, deck, _) = newController(
+            totalFrames = 200_000,
+            sinkCapacityFrames = 100_000,
+            tagExtractor = tagAnalyzedExtractor(),
+            database = database,
+        )
+        val trackId = insertTrack(database, "file:///verified-total.wav")
+        AnalysisRepository(database).saveAnalysis(
+            trackId,
+            AnalysisResult(
+                AnalysisResult.CURRENT_VERSION,
+                128f,
+                "8A",
+                null,
+                decodedTotalFrames = 150_000L,
+                waveformOverview = listOf(0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+            ),
+        )
+        controller.start()
+
+        tapAndPlay(controller, DeckId.DECK_1, trackId, "Verified", source("verified-total"))
+
+        waitUntil(timeoutMs = 2_000) {
+            controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames == 150_000L
+        }
+        assertEquals(150_000L, controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames)
+        assertEquals(200_000L, deck.totalFrames, "the Deck's own header field stays the decoder estimate")
+    }
+
+    @Test
+    fun `CAP-3 - without a verified decoded length the synced deck total is the header estimate`() {
+        // Same fixture, NO analysis row: the header/container estimate keeps carrying — the
+        // graceful-degradation fallback (ENH FR-7 class: no stall, never an unknown when the
+        // decoder does know a length).
+        val (controller, _, _) = newController(
+            totalFrames = 200_000,
+            sinkCapacityFrames = 100_000,
+            tagExtractor = tagAnalyzedExtractor(),
+        )
+        controller.start()
+
+        tapAndPlay(controller, DeckId.DECK_1, 1L, "Header Total", source("header-total"))
+
+        waitUntil(timeoutMs = 2_000) {
+            controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames == 200_000L
+        }
+        assertEquals(200_000L, controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames)
+    }
+
+    @Test
+    fun `CAP-3 - a natural end-of-stream never regresses the displayed total to the header estimate`() {
+        // The reducer clears now-playing identity at EOS; the header estimate still sits on
+        // Deck.totalFrames (it survives stop). The ending track's truthful length is the verified
+        // one it was already showing, so the null-identity tick must not clobber it back to the
+        // header value — the readout must not visibly jump the moment a track ends.
+        val database = inMemoryDatabase()
+        val (controller, deck, _) = newController(
+            totalFrames = 200_000,
+            tagExtractor = tagAnalyzedExtractor(),
+            database = database,
+        )
+        val trackId = insertTrack(database, "file:///eos-total.wav")
+        AnalysisRepository(database).saveAnalysis(
+            trackId,
+            AnalysisResult(
+                AnalysisResult.CURRENT_VERSION,
+                128f,
+                "8A",
+                null,
+                decodedTotalFrames = 150_000L,
+                waveformOverview = listOf(0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+            ),
+        )
+        controller.start()
+
+        tapAndPlay(controller, DeckId.DECK_1, trackId, "EOS", source("eos-total"))
+        waitUntil(timeoutMs = 4_000) {
+            controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames == 150_000L
+        }
+        waitUntil(timeoutMs = 4_000) {
+            val synced = controller.state.value.decks.getValue(DeckId.DECK_1)
+            synced.nowPlayingTrackId == null && synced.transportState == DeckTransportState.STOPPED
+        }
+        // At least six further poll ticks (200ms cadence) past the identity clear — the budget
+        // absorbs a stalled Default-pool tick the way this suite's own full-run flake evidence
+        // demonstrates for neighboring wall-clock tests (CAP-3 review).
+        Thread.sleep(1_200)
+        assertEquals(
+            150_000L,
+            controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames,
+            "the ended track's verified total must survive the EOS identity clear",
+        )
+        // The surviving value demonstrably came from the state pass-through, not any deck-side
+        // source: the deck still carries the header estimate (CAP-3 review).
+        assertEquals(200_000L, deck.totalFrames)
+    }
+
+    @Test
+    fun `CAP-3 - a re-load adopts the new track's verified total without a stale cache`() {
+        // Two analyzed rows with DIFFERENT verified lengths on one deck: the second load must
+        // show the new track's value — a per-track cached lookup must never leak the previous
+        // track's total into the next load.
+        val database = inMemoryDatabase()
+        val (controller, _, _) = newController(
+            totalFrames = 200_000,
+            sinkCapacityFrames = 100_000,
+            tagExtractor = tagAnalyzedExtractor(),
+            database = database,
+        )
+        val repository = AnalysisRepository(database)
+        val trackA = insertTrack(database, "file:///total-a.wav")
+        val trackB = insertTrack(database, "file:///total-b.wav")
+        repository.saveAnalysis(
+            trackA,
+            AnalysisResult(
+                AnalysisResult.CURRENT_VERSION,
+                128f,
+                "8A",
+                null,
+                decodedTotalFrames = 150_000L,
+                waveformOverview = listOf(0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+            ),
+        )
+        repository.saveAnalysis(
+            trackB,
+            AnalysisResult(
+                AnalysisResult.CURRENT_VERSION,
+                128f,
+                "8A",
+                null,
+                decodedTotalFrames = 130_000L,
+                waveformOverview = listOf(0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+            ),
+        )
+        controller.start()
+
+        tapAndPlay(controller, DeckId.DECK_1, trackA, "Track A", source("total-a"))
+        waitUntil(timeoutMs = 2_000) {
+            controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames == 150_000L
+        }
+
+        controller.onTrackTap(DeckId.DECK_1, trackB, "Track B", source("total-b"))
+        waitUntil(timeoutMs = 4_000) {
+            controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId == trackB
+        }
+        waitUntil(timeoutMs = 4_000) {
+            controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames == 130_000L
+        }
+        assertEquals(130_000L, controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames)
+    }
+
+    @Test
+    fun `CAP-3 - a verified length backfilled after the load is adopted via the bounded re-check`() {
+        // The engine's commit-gated detect lane (MixCycleEngine.awaitAnalysis) is the one writer
+        // with no invalidation hook: a row that gains its verified length AFTER the deck's cache
+        // already holds UNKNOWN must still converge — the name-tagged tag-analyzed load saves no
+        // row up front, so the first lookup records null, then the row appears mid-play and the
+        // 5s bounded re-check is the ONLY path that can adopt it (CAP-3 review coverage).
+        val database = inMemoryDatabase()
+        val (controller, _, _) = newController(
+            totalFrames = 200_000,
+            sinkCapacityFrames = 100_000,
+            tagExtractor = tagAnalyzedExtractor(),
+            database = database,
+        )
+        val trackId = insertTrack(database, "file:///late-verified.wav")
+        controller.start()
+
+        tapAndPlay(controller, DeckId.DECK_1, trackId, "Late Verified", source("late-verified"))
+        waitUntil(timeoutMs = 2_000) {
+            // Settled on the header fallback — the cache now holds an UNKNOWN (null) entry.
+            controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames == 200_000L
+        }
+
+        AnalysisRepository(database).saveAnalysis(
+            trackId,
+            AnalysisResult(
+                AnalysisResult.CURRENT_VERSION,
+                128f,
+                "8A",
+                null,
+                decodedTotalFrames = 150_000L,
+                waveformOverview = listOf(0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+            ),
+        )
+
+        waitUntil(timeoutMs = 8_000) {
+            controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames == 150_000L
+        }
+        assertEquals(150_000L, controller.state.value.decks.getValue(DeckId.DECK_1).totalFrames)
+    }
+
     @Test
     fun `onTrackTap on DECK_2 routes clear-use-pause engine calls with DECK_2 and leaves DECK_1 untouched (Story 2_10)`() {
         val fixture = newTwoDeckController(tagExtractor = tagAnalyzedExtractor())
