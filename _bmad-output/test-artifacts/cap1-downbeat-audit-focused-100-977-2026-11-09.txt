@@ -1,0 +1,9 @@
+CAP-1 downbeat audit (desktop JVM, fresh capture from the real files, hardened derivation, guarded promotion; delta bars measured on each old row's own stored grid)
+track id | title | old anchor | new anchor | delta bars | confidence (re-derived) | source
+100 | WTFAMB | 531840 | 598080 | 1.00 MOVED>=1bar | 0.7960894 | MEASURED
+977 | When We Murder Sound | 572640 | 639360 | 1.01 MOVED>=1bar | 0.66853935 | MEASURED
+swept 2 MEASURED rows (per-row in-memory sidecars only; live library untouched); 0 rows skipped-noted, 0 rows stuck-noted above
+movers: 2 at >=1 bar, 0 at 0.5-1 bar, 0 same-bar (backward movers among them: 0)
+track 977 | old 572640 -> new 639360 (wanted 638800; delta bars 1.01) — exactly +1 bar, within one beat
+track 100 | old 531840 -> new 598080 (wanted 598000; delta bars 1.00) — exactly +1 bar, within one beat
+involved tracks 977/100 asserted: moved exactly +1 bar, within one beat of the +1-bar target

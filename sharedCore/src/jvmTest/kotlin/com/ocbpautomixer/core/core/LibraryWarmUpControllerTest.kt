@@ -18,7 +18,6 @@ import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.LibraryRepository
 import com.ocbpautomixer.core.metadata.TagExtractor
-import com.ocbpautomixer.core.metadata.TagReadResult
 import com.ocbpautomixer.core.metadata.TagWriter
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 import java.util.concurrent.atomic.AtomicInteger
@@ -42,6 +41,35 @@ class LibraryWarmUpControllerTest {
 
     @Test
     fun `Story 7_3 - warm-up starts no capture while required analysis is in flight and resumes after`() {
+        warmUpResumesAfterRequiredAnalysis(row, expectedNewFingerprint = null)
+    }
+
+    @Test
+    fun `CAP-1 - a stale-fingerprint MEASURED row re-derives through the warm-up queue with the new fingerprint`() {
+        // The live library's pre-CAP-1 shape: a MEASURED doc under the superseded interval-fit
+        // derivation. BeatGridDoc.decode fails for it (stale), so it must queue like a fallback row
+        // and come back as a completed MEASURED re-derivation under the CURRENT fingerprint.
+        val staleRow = row.copy(
+            beatGrid = BeatGrid(0L, 24_000L),
+            beatGridDoc = BeatGridDoc.encode(
+                BeatGridDoc(0L, 24_000L, 0.9f, BeatGridDoc.GridSource.MEASURED)
+                    .copy(derivationFingerprint = "beat-grid/robust-interval-fit-v2"),
+            ),
+            structureFingerprint = StructureSignals.FINGERPRINT,
+        )
+        warmUpResumesAfterRequiredAnalysis(staleRow, expectedNewFingerprint = BeatGridDoc.FINGERPRINT)
+    }
+
+    /**
+     * The shared queue exercise: seed [row], hold required analysis, release it, and let the
+     * warm-up drive the track to a MEASURED outcome ([expectedNewFingerprint] non-null additionally
+     * asserts the CAP-1 re-derivation semantics — published all-three-docs, MVP/tag columns
+     * untouched, and the doc under the new fingerprint, no longer eligible).
+     */
+    private fun warmUpResumesAfterRequiredAnalysis(
+        row: AnalysisResult,
+        expectedNewFingerprint: String?,
+    ) {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         AppDatabase.Schema.create(driver)
         val database = AppDatabase(driver)
@@ -73,9 +101,9 @@ class LibraryWarmUpControllerTest {
             }
         }
         val tags = object : TagExtractor, TagWriter {
-            override fun extract(source: AudioSource) = TagReadResult.Ok(null)
-            override fun writeAnalysisTags(source: AudioSource, bpm: Float, musicalKey: String?) = false
-            override fun clearBpmTag(source: AudioSource) = false
+            override fun extract(source: AudioSource) = error("warm-up must not read tags")
+            override fun writeAnalysisTags(source: AudioSource, bpm: Float, musicalKey: String?) = error("warm-up must not write tags")
+            override fun clearBpmTag(source: AudioSource) = error("warm-up must not clear tags")
         }
         val audio = object : AudioEnginePort {
             override fun start() = Unit
@@ -117,6 +145,19 @@ class LibraryWarmUpControllerTest {
         }
         assertEquals(BeatGrid(48_000L, 24_000L), analysis.loadAnalysis(id)!!.beatGrid)
         assertEquals(1, captures.get())
+        if (expectedNewFingerprint != null) {
+            // CAP-1: the guarded publish replaced every derived doc from the one capture, the
+            // MVP analysis columns are untouched, and the re-derived row left the queue.
+            val saved = analysis.loadAnalysis(id)!!
+            val doc = BeatGridDoc.decode(saved.beatGridDoc)!!
+            assertEquals(expectedNewFingerprint, doc.derivationFingerprint, "the re-derived doc carries the current fingerprint")
+            assertEquals(row.bpm, saved.bpm, "promotion never touches MVP analysis")
+            assertEquals(row.musicalKey, saved.musicalKey, "promotion never touches MVP analysis")
+            assertEquals(row.waveformOverview, saved.waveformOverview, "the waveform survives promotion")
+            assertEquals(row.decodedTotalFrames, saved.decodedTotalFrames, "the decoded length survives promotion")
+            assertEquals(StructureSignals.FINGERPRINT, saved.structureFingerprint)
+            assertTrue(!resolver.isPromotionEligible(saved), "a completed re-derivation leaves the queue")
+        }
         driver.close()
     }
 }

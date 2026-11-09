@@ -1,0 +1,10 @@
+CAP-1 downbeat audit (desktop JVM, fresh capture from the real files, hardened derivation, guarded promotion; delta bars measured on each old row's own stored grid)
+track id | title | old anchor | new anchor | delta bars | confidence (re-derived) | source
+900001 | When We Murder Sound (absent-file clone) | old anchor 572640 | file absent — skipped, noted
+900001.json.bak | non-numeric export name — no track id; skipped, noted
+notes.json | non-numeric export name — no track id; skipped, noted
+swept 0 MEASURED rows (per-row in-memory sidecars only; live library untouched); 3 rows skipped-noted, 0 rows stuck-noted above
+movers: 0 at >=1 bar, 0 at 0.5-1 bar, 0 same-bar (backward movers among them: 0)
+track 977 | NOT re-derived this run (absent export/file, focused sweep only)
+track 100 | NOT re-derived this run (absent export/file, focused sweep only)
+involved tracks pin NOT exercised this run (see the NOT re-derived / failed lines above)

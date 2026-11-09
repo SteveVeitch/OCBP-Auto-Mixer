@@ -1,0 +1,58 @@
+# stories.yaml — spec-epic7-live-session-followups (filed 2026-11-08, owner-confirmed breakdown)
+- id: "1"
+  title: Harden downbeat anchor selection + library re-derivation
+  description: >-
+    Establish "bar 1 = the bar the groove actually opens" in BeatGridDerivation (novelty/energy
+    must rise across the anchor), bump the derivation fingerprint so the warm-up queue re-derives
+    every MEASURED grid, and add an audit pass reporting anchors that moved >= 1 bar (CAP-1 + CAAP
+    companion evidence).
+  spec_checkpoint: true
+  invoke_dev_with: >-
+    Contract: read _bmad-output/specs/spec-epic7-live-session-followups/SPEC.md AND its companion
+    live-session-evidence-2026-11-08.md first. Regression fixtures: involved tracks id 977 (When
+    We Murder Sound) and id 100 (WTFAMB); build a synthetic pad-intro fixture whose first
+    steady-but-quiet bar precedes the true groove bar (RED proves the mis-anchor, GREEN proves the
+    hardened rule). No detector/raw-signal change, no MP3 tag writes, no CURRENT_VERSION bump; new
+    derivation fingerprint (6-5 mechanism) drives re-derivation via the existing 7-3 warm-up
+    queue at lowest priority; audit pass reports anchors moved >= 1 bar. Picker/no-repeat/commit
+    untouched (ENH FR-8 class). Provisioned JDK 17 (eclipse_adoptium-17-amd64-windows.2);
+    standing suites green: :sharedCore:jvmTest :platformAudio:desktopTest :composeApp:desktopTest
+    plus the three Android compile tasks.
+- id: "2"
+  title: Restore per-frame blend automation readback (gain + EQ bands) under programs
+  description: >-
+    During an active blend program the UI gain readback AND all three EQ bands (bass/mid/treble)
+    follow the committed curves' evaluated values on both targets, ownership-mask-aware, via the
+    existing readback path - including the automation-glow marking the controls the program
+    drives (CAP-2, widened 2026-11-09).
+  spec_checkpoint: false
+  invoke_dev_with: >-
+    Contract: read SPEC.md AND live-session-evidence-2026-11-08.md first (CAP-2 evidence + arm-log
+    shape + the 2026-11-09 owner EQ observation). Controller-side evaluation only: evaluate the
+    compiled BlendProgram's committed gain AND per-band EQ curves at the observed position inside
+    the existing observation loop and publish through the existing readback paths - no
+    engine/native change, no MixerState structure change, no new panels/buttons (2026-10-31
+    preservation list). Ownership mask honored PER CONTROL and PER BAND: a user-taken GAIN or EQ
+    band wins and hands back per AD-3/AD-4 (the program's mask already carries band entries from
+    7-4 Task 3). Readback restores the automation-glow display for exactly the program-driven
+    controls (UX-DR17/DR23), including automation-engaged TalkBack state. Tests: outgoing AND
+    incoming readback move through both blend phases under a program for gain and every EQ band
+    (today only the incoming arm-time glide animates; 2-26's paced-glide/crossing-gated mirror
+    behavior is the pattern); user takeover wins per control/band; hand-back ramps to the original
+    endpoint without a snap; standing suites green under the provisioned JDK 17.
+- id: "3"
+  title: Truthful deck total - readout equals decoded length
+  description: >-
+    The deck's mm:ss total readout lands on the same truthful decoded length the strip's [S,E] /
+    [0,D] fraction math uses, eliminating the signed per-track drift observed in the session
+    (CAP-3).
+  spec_checkpoint: false
+  invoke_dev_with: >-
+    Contract: read SPEC.md AND live-session-evidence-2026-11-08.md first (CAP-3 drift table).
+    STEP 1 root-cause the source of the deck's displayed totalFrames (spec assumption:
+    container-duration estimate vs decode-ahead measured vs tag metadata - the evidence shows
+    readout >= decoded with per-track variance, e.g. 202.2s decoded shown as 3:32). STEP 2 make
+    the readout use the truthful decoded length that already drives the strip fractions (7-5's
+    "truthful decoded end" discipline). Tests: readout equals the decoded end within rounding on
+    both targets; progress-line end = decoded track end semantics preserved; no tag or schema
+    change; standing suites green under the provisioned JDK 17.

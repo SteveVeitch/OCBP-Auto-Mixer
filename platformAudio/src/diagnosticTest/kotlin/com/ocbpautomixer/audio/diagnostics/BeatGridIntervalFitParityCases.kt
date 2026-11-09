@@ -56,6 +56,48 @@ object BeatGridIntervalFitParityCases {
         }
     }
 
+    /**
+     * CAP-1 (spec-epic7-live-session-followups, 2026-11-08; level-change amendment 2026-11-09):
+     * the pad-intro anchor case — a quiet steady bar precedes the groove bar, so bar 1 is the bar
+     * the groove establishes, within one beat of its audible strong beat. Runs the identical
+     * synthetic-signal assertion on desktop JVM and Fold7 ART (ENH NFR-B). Also pins the two
+     * "no qualifying level change keeps today's selection" controls: a uniform envelope and a
+     * missing envelope both keep the pre-rule anchor.
+     */
+    fun padIntroAnchorIsTheEstablishedGrooveBar() {
+        val interval = 16_540L
+        val padBars = 2
+        val startFrame = 206_400L
+        val cellFrames = 480L
+        val totalBeats = (padBars + 75) * 4
+        val beats = (0 until totalBeats).map { (startFrame + it.toLong() * interval) / cellFrames * cellFrames }
+        val spanCells = ((startFrame + totalBeats.toLong() * interval) / cellFrames + 1L).toInt()
+        val barAmplitude = { bar: Int -> if (bar < padBars) 0.1f else 1f }
+        val envelope = FloatArray(spanCells)
+        beats.forEachIndexed { index, frame -> envelope[(frame / cellFrames).toInt()] = barAmplitude(index / 4) }
+        val signals = StructureSignals(48_000, 100, envelope.toList(), beats, emptyList())
+
+        val doc = BeatGridDerivation.derive(signals, 174.6f)
+        check(doc.source == BeatGridDoc.GridSource.MEASURED) { "the fit must still be adopted: $doc" }
+        check(abs(doc.intervalFrames - interval) <= 4L) { "cell quantisation survived: $doc" }
+        val grooveStart = beats[padBars * 4]
+        check(doc.startFrame == grooveStart &&
+            abs(doc.startFrame - (startFrame + padBars * 4 * interval)) <= interval) {
+            "the pad bar anchored bar 1 (expected the groove bar $grooveStart): ${doc.startFrame}"
+        }
+
+        val flat = signals.copy(energyEnvelope = List(spanCells) { 1f })
+        val flatDoc = BeatGridDerivation.derive(flat, 174.6f)
+        check(flatDoc.startFrame == beats.first() && flatDoc.source == BeatGridDoc.GridSource.MEASURED) {
+            "a uniform envelope must keep today's selection: $flatDoc"
+        }
+
+        val noEnvelope = signals.copy(energyEnvelope = emptyList())
+        check(
+            BeatGridDerivation.derive(noEnvelope, 174.6f).startFrame == beats.first()
+        ) { "no envelope data must keep today's selection" }
+    }
+
     fun staleRowsRepairPromoteAndConvergeWithoutRequiredAnalysis(database: AppDatabase) = runBlocking {
         for (referenceBpm in listOf(174.6f, 180f)) {
             val source = AudioSource.FilePath("file:///grid-fit-$referenceBpm.mp3", "/grid-fit-$referenceBpm.mp3")

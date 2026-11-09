@@ -370,6 +370,258 @@ class BeatGridDerivationTest {
         assertTrue(abs(doc.intervalFrames - 16_540L) <= 4L)
     }
 
+    // ---------------------------------------------------------------------------------------
+    // CAP-1 (spec-epic7-live-session-followups, 2026-11-08; rule amended to level-change
+    // 2026-11-09) — the groove-establishment anchor: bar 1 is the bar the groove actually
+    // establishes — an energyEnvelope level that materially differs (up or down) from the mass
+    // entering it — not the first merely-steady (quiet pad) bar.
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * CAP-1 — a quantised pad-then-groove train: [padBars] steady bars at [padAmplitude] precede
+     * the groove at [grooveAmplitude]. Every onset still beats at the true interval, so the
+     * interval fit is untouched — only the anchor is in question. The default shape is the
+     * pad-intro case (quiet pad, then the groove's brighter plateau); the margin/loud-pad
+     * fixtures pass [padAmplitude]/[grooveAmplitude] pairs to pin the qualifying margins either
+     * side of [BeatGridDerivation.GROOVE_CHANGE_FRACTION].
+     */
+    private fun padIntro(
+        padBars: Int = 2,
+        grooveBars: Int = 75,
+        trueIntervalFrames: Long = 16_540L,
+        startFrame: Long = 206_400L,
+        cellFrames: Long = 480L,
+        padAmplitude: Float = 0.1f,
+        grooveAmplitude: Float = 1f,
+    ): StructureSignals {
+        val totalBeats = (padBars + grooveBars) * 4
+        val beats = (0 until totalBeats).map {
+            (startFrame + it.toLong() * trueIntervalFrames) / cellFrames * cellFrames
+        }
+        val spanCells = ((startFrame + totalBeats.toLong() * trueIntervalFrames) / cellFrames + 1L).toInt()
+        val envelope = FloatArray(spanCells)
+        beats.forEachIndexed { index, frame ->
+            val bar = index / 4
+            envelope[(frame / cellFrames).toInt()] = if (bar < padBars) padAmplitude else grooveAmplitude
+        }
+        return StructureSignals(
+            sampleRate = sampleRate,
+            envelopeRateHz = 100,
+            energyEnvelope = envelope.toList(),
+            beatPositions = beats,
+            downbeatCandidates = emptyList(),
+        )
+    }
+
+    @Test
+    fun `CAP-1 - bar one is the bar the groove establishes, not the quiet steady pad bar`() {
+        val interval = 16_540L
+        val padBars = 2
+        val startFrame = 206_400L
+        val signals = padIntro(padBars = padBars, trueIntervalFrames = interval, startFrame = startFrame)
+        val grooveStart = signals.beatPositions[padBars * 4]
+        val expectedGrooveBarFrame = startFrame + padBars * (interval * 4)
+
+        val doc = BeatGridDerivation.derive(signals, expectedBpm = 174.6f)
+
+        assertEquals(BeatGridDoc.GridSource.MEASURED, doc.source, "the interval fit must still be adopted: $doc")
+        assertTrue(abs(doc.intervalFrames - interval) <= 4L, "the interval is unchanged: ${doc.intervalFrames}")
+        assertEquals(grooveStart, doc.startFrame, "bar 1 is the groove bar, not the pad bar: $doc")
+        assertTrue(
+            abs(doc.startFrame - expectedGrooveBarFrame) <= interval,
+            "the anchor sits within one beat of the groove bar's strong beat: ${doc.startFrame} vs $expectedGrooveBarFrame",
+        )
+    }
+
+    @Test
+    fun `CAP-1 - uniform energy derives the same anchor as before (flat trains never qualify)`() {
+        val signals = padIntro(padBars = 2)
+        val flat = signals.copy(energyEnvelope = List(signals.energyEnvelope.size) { 1f })
+
+        val doc = BeatGridDerivation.derive(flat, expectedBpm = 174.6f)
+
+        assertEquals(BeatGridDoc.GridSource.MEASURED, doc.source)
+        assertEquals(signals.beatPositions.first(), doc.startFrame, "no qualifying level change keeps today's selection")
+        assertTrue(abs(doc.intervalFrames - 16_540L) <= 4L)
+        assertTrue(doc.confidence >= BeatGridDerivation.MIN_CONFIDENCE)
+    }
+
+    @Test
+    fun `CAP-1 - a degenerate envelope cannot move the anchor`() {
+        val signals = padIntro(padBars = 2)
+        for (broken in listOf(
+            signals.copy(energyEnvelope = emptyList()),
+            signals.copy(envelopeRateHz = 0),
+            signals.copy(envelopeRateHz = -1),
+            signals.copy(energyEnvelope = List(signals.energyEnvelope.size) { it.toFloat() }.map { if (it > 5f) Float.NaN else it }),
+            signals.copy(energyEnvelope = List(signals.energyEnvelope.size) { -1f }),
+        )) {
+            val doc = BeatGridDerivation.derive(broken, expectedBpm = 174.6f)
+            assertEquals(signals.beatPositions.first(), doc.startFrame, "no envelope data keeps today's selection: $doc")
+            assertTrue(doc.confidence.isFinite() && doc.confidence in 0f..1f)
+        }
+    }
+
+    @Test
+    fun `CAP-1 precedence - a detector downbeat candidate at the pad bar cannot beat a qualifying groove bar`() {
+        val interval = 16_540L
+        val padBars = 2
+        val startFrame = 206_400L
+        val padIntroSignals = padIntro(padBars = padBars, trueIntervalFrames = interval, startFrame = startFrame)
+        // The pre-rule selection chain would snap to this candidate (the pad bar's beat); the
+        // groove-establishment rule must outrank it, never the other way round.
+        val signals = padIntroSignals.copy(downbeatCandidates = listOf(padIntroSignals.beatPositions.first()))
+        val grooveStart = signals.beatPositions[padBars * 4]
+
+        val doc = BeatGridDerivation.derive(signals, expectedBpm = 174.6f)
+
+        assertEquals(grooveStart, doc.startFrame, "the qualifying groove bar outranks the pad-bar candidate: $doc")
+    }
+
+    @Test
+    fun `CAP-1 precedence - a detector candidate agreeing at the groove bar yields the same anchor`() {
+        val interval = 16_540L
+        val padBars = 2
+        val startFrame = 206_400L
+        val signals = padIntro(padBars = padBars, trueIntervalFrames = interval, startFrame = startFrame)
+        val grooveStart = signals.beatPositions[padBars * 4]
+        val agreeing = signals.copy(downbeatCandidates = listOf(grooveStart))
+
+        val baseline = BeatGridDerivation.derive(signals, expectedBpm = 174.6f)
+        val doc = BeatGridDerivation.derive(agreeing, expectedBpm = 174.6f)
+
+        assertEquals(grooveStart, baseline.startFrame, "the governing comparison anchor: $baseline")
+        assertEquals(baseline.startFrame, doc.startFrame, "an agreeing candidate changes nothing: $doc")
+    }
+
+    @Test
+    fun `CAP-1 real margin - a 15-18 percent level change with mass above the floor anchors the groove bar`() {
+        // The involved tracks qualify at -18.2% (id 977) / -14.2% (id 100) relative to what
+        // entered bar 1 — 1.9-2.4x the shipped threshold. Both directions are pinned here so
+        // threshold/scan-window retuning cannot silently re-introduce CAP-1 with suites green.
+        val interval = 16_540L
+        val padBars = 2
+        val startFrame = 206_400L
+        // Down-direction (the involved tracks' shape): pad 1.0 -> groove 0.85 (-15%) / 0.82 (-18%).
+        for (grooveFraction in listOf(0.85f, 0.82f)) {
+            val signals = padIntro(
+                padBars = padBars, trueIntervalFrames = interval, startFrame = startFrame,
+                padAmplitude = 1f, grooveAmplitude = grooveFraction,
+            )
+            val doc = BeatGridDerivation.derive(signals, expectedBpm = 174.6f)
+            assertEquals(BeatGridDoc.GridSource.MEASURED, doc.source, "the fit must still be adopted: $doc")
+            assertEquals(signals.beatPositions[padBars * 4], doc.startFrame,
+                "the ${(1f - grooveFraction) * 100f}% down-change anchors the groove bar: $doc")
+        }
+        // Up-direction control at the same ~15% margin: pad 0.1 -> groove 0.115.
+        val up = padIntro(
+            padBars = padBars, trueIntervalFrames = interval, startFrame = startFrame,
+            padAmplitude = 0.1f, grooveAmplitude = 0.115f,
+        )
+        val docUp = BeatGridDerivation.derive(up, expectedBpm = 174.6f)
+        assertEquals(up.beatPositions[padBars * 4], docUp.startFrame,
+            "the 15% up-change anchors the groove bar too: $docUp")
+    }
+
+    @Test
+    fun `CAP-1 real margin - a just-below-the-floor level change keeps today's selection`() {
+        // ~6% change, either direction: under the shipped 7.5% margin this never qualifies — and
+        // if the margin were retuned down to ~5%, this fixture turns red, so the margin is pinned
+        // from both sides without any hard-coded threshold readback.
+        val interval = 16_540L
+        val padBars = 2
+        val startFrame = 206_400L
+        val down = padIntro(
+            padBars = padBars, trueIntervalFrames = interval, startFrame = startFrame,
+            padAmplitude = 1f, grooveAmplitude = 0.94f,
+        )
+        val up = padIntro(
+            padBars = padBars, trueIntervalFrames = interval, startFrame = startFrame,
+            padAmplitude = 0.1f, grooveAmplitude = 0.106f,
+        )
+        assertEquals(down.beatPositions.first(), BeatGridDerivation.derive(down, 174.6f).startFrame,
+            "a sub-margin down-change keeps today's selection")
+        assertEquals(up.beatPositions.first(), BeatGridDerivation.derive(up, 174.6f).startFrame,
+            "a sub-margin up-change keeps today's selection")
+    }
+
+    @Test
+    fun `CAP-1 loud pad - a material level under an entering bar louder than the groove plateau anchors the groove`() {
+        // Review 2026-11-09 (B13): the mass gate's peak must come from the scanned bars'
+        // within-side masses, not from the entering windows — a loud entering bar that dominates
+        // an entering-side peak would gate every quieter groove bar out of the scan and silently
+        // re-introduce the pad anchor.
+        val interval = 16_540L
+        val startFrame = 206_400L
+        val padBars = 1
+        val signals = padIntro(padBars = padBars, trueIntervalFrames = interval, startFrame = startFrame,
+            padAmplitude = 8f, grooveAmplitude = 1f)
+        val grooveStart = signals.beatPositions[padBars * 4]
+        val expectedGrooveBarFrame = startFrame + padBars * (interval * 4)
+
+        val doc = BeatGridDerivation.derive(signals, expectedBpm = 174.6f)
+
+        assertEquals(BeatGridDoc.GridSource.MEASURED, doc.source, "the fit must still be adopted: $doc")
+        assertEquals(grooveStart, doc.startFrame, "the groove bar must not be mass-gated by the loud entering bar: $doc")
+        assertTrue(
+            abs(doc.startFrame - expectedGrooveBarFrame) <= interval,
+            "the anchor sits within one beat of the groove bar's strong beat: $doc",
+        )
+    }
+
+    @Test
+    fun `CAP-1 loud pad - an entering bar louder than a similar plateau cannot move the anchor`() {
+        // The loud-pad AC row: pad 1.0 entering the plateau at 0.94 (~6% below the margin). The
+        // mass gate must be able to PASS here (a loud entering bar cannot defeat the scan), and
+        // the honest answer is then "no qualifying level change" — today's selection stands.
+        val signals = padIntro(padBars = 2, padAmplitude = 1f, grooveAmplitude = 0.94f)
+        val padAnchor = signals.beatPositions.first()
+
+        val doc = BeatGridDerivation.derive(signals, expectedBpm = 174.6f)
+
+        assertEquals(BeatGridDoc.GridSource.MEASURED, doc.source, "the fit must still be adopted: $doc")
+        assertEquals(padAnchor, doc.startFrame, "a loud pad at the plateau's own level never anchors later: $doc")
+    }
+
+    @Test
+    fun `CAP-1 - uniform energy over a late steady start derives the pre-rule chain's anchor`() {
+        // The second uniform-energy input class: irregular leading beats (a sub-plausible-band
+        // aperiodic pickup) under a uniform envelope over the whole capture, no candidates. The
+        // groove rule must be invisible here — the anchor is the pre-rule chain's steadyStart
+        // (the steady region's first beat), never beatPositions.first().
+        val interval = round(60.0 / 128.0 * sampleRate).toLong() // 22_500
+        val intro = listOf(0L, 5_000L, 9_000L, 13_000L)
+        val steadyRegion = (0 until 12).map { 50_000L + it * interval }
+        val signals = StructureSignals(
+            sampleRate = sampleRate,
+            envelopeRateHz = 100,
+            // 600 cells cover all scanned bars uniformly, so the groove scan genuinely compares
+            // (and must find no qualifying level change in a flat envelope).
+            energyEnvelope = List(600) { 1f },
+            beatPositions = intro + steadyRegion,
+            downbeatCandidates = emptyList(),
+        )
+
+        val doc = BeatGridDerivation.derive(signals)
+
+        assertEquals(BeatGridDoc.GridSource.MEASURED, doc.source, "the fit must still be adopted: $doc")
+        assertEquals(50_000L, doc.startFrame,
+            "uniform inputs anchor as the pre-rule chain does — the steady start, not the first beat: $doc")
+        assertTrue(doc.confidence >= BeatGridDerivation.MIN_CONFIDENCE)
+    }
+
+    @Test
+    fun `CAP-1 - a doc under the superseded interval-fit fingerprint decodes as stale`() {
+        val superseded = """{"startFrame":572640,"intervalFrames":16540,"confidence":0.717,"source":"MEASURED",
+            "derivationFingerprint":"beat-grid/robust-interval-fit-v2"}""".encodeToByteArray().toList()
+        assertNull(
+            BeatGridDoc.decode(superseded),
+            "the superseded derivation fingerprint is stale (never usable) so the warm-up re-derives it",
+        )
+        assertEquals(BeatGrid(572_640L, 16_540L), BeatGridDoc.committedMeasuredGrid(superseded),
+            "coordinate provenance survives so the committed grid is protected while stale")
+    }
+
     @Test
     fun `Story 6_5 review P2 - measured commit provenance round-trips without granting stale quality`() {
         val grid = BeatGrid(45_120L, 22_560L)

@@ -314,6 +314,53 @@ class StructureDegradationResolverTest {
     }
 
     @Test
+    fun `CAP-1 - a superseded-fingerprint measured doc is stale and re-derives under the new fingerprint`() = runBlocking {
+        // The live library's pre-CAP-1 shape: a real MEASURED doc carrying the superseded v2
+        // derivation marker. Same queue behavior as a legacy doc: stale, re-derive, converge.
+        val supersededMeasured = offGridBase.copy(
+            beatGridDoc = """{"startFrame":0,"intervalFrames":24000,"confidence":0.9,"source":"MEASURED",
+                "derivationFingerprint":"beat-grid/robust-interval-fit-v2"}""".encodeToByteArray().toList(),
+            structureFingerprint = StructureSignals.FINGERPRINT,
+        )
+        Fixture(supersededMeasured).use { fx ->
+            assertNull(BeatGridDoc.decode(supersededMeasured.beatGridDoc), "a superseded-fingerprint doc decodes as stale")
+            assertTrue(fx.resolver.isPromotionEligible(supersededMeasured), "stale-fingerprint MEASURED = eligible")
+            fx.captureSignals = offGridSignals
+            assertEquals(TrackAnalysisResolver.PromotionOutcome.Promoted, fx.resolver.promoteIfEligible(fx.id, source))
+            val saved = assertNotNull(fx.repository.loadAnalysis(fx.id))
+            val doc = assertNotNull(BeatGridDoc.decode(saved.beatGridDoc))
+            assertEquals(BeatGridDoc.FINGERPRINT, doc.derivationFingerprint, "re-derived under the current fingerprint")
+            assertEquals(BeatGrid(48_000L, 24_000L), saved.beatGrid)
+            assertTrue(supersededMeasured.copy(beatGrid = saved.beatGrid, beatGridDoc = saved.beatGridDoc,
+                phraseMapDoc = saved.phraseMapDoc, outroAnatomyDoc = saved.outroAnatomyDoc) == saved,
+                "MVP/tag-era columns untouched (bpm/key/rawBpm/decoded/waveform)")
+            assertFalse(fx.resolver.isPromotionEligible(saved), "a completed re-derivation leaves the queue")
+            fx.assertNoRequiredWork()
+        }
+    }
+
+    @Test
+    fun `CAP-1 - a stale measured row whose capture fails keeps the grid and stays eligible`() = runBlocking {
+        val staleMeasured = offGridBase.copy(
+            beatGridDoc = """{"startFrame":0,"intervalFrames":24000,"confidence":0.9,"source":"MEASURED",
+                "derivationFingerprint":"beat-grid/robust-interval-fit-v2"}""".encodeToByteArray().toList(),
+            structureFingerprint = StructureSignals.FINGERPRINT,
+        )
+        for (signals in listOf<StructureSignals?>(null, StructureSignals.EMPTY)) {
+            Fixture(staleMeasured).use { fx ->
+                fx.captureSignals = signals
+                assertEquals(TrackAnalysisResolver.PromotionOutcome.Unavailable, fx.resolver.promoteIfEligible(fx.id, source))
+                assertEquals(staleMeasured, fx.repository.loadAnalysis(fx.id), "a failed/absent capture keeps the grid and its doc")
+                assertTrue(
+                    fx.resolver.isPromotionEligible(staleMeasured),
+                    "unavailable is retryable (bounded later by the queue), not completed",
+                )
+                fx.assertNoRequiredWork()
+            }
+        }
+    }
+
+    @Test
     fun `Story 6_5 - a stale measured marker repairs without a capture or a committed grid change`() = runBlocking {
         val oldGrid = assertNotNull(offGridBase.beatGrid)
         val stale = offGridBase.copy(

@@ -641,3 +641,22 @@ Review of the Task 7.1 tempo-reset patch (`DeckTrackLoaded` writes `tempo = 1.0f
   class is `compressed-bar`. The recorded class is honest about what delivered the envelope;
   there is no audible difference; only the label differs from a hypothetical formula reading.
 
+## Deferred from: bmad-build review loop 1 — spec-epic7-live-session-followups story 1 (2026-11-09)
+
+- source_spec: `_bmad-output/specs/spec-epic7-live-session-followups/stories/1-harden-downbeat-anchor-selection-library-re-derivation.md`
+  summary: Snap-fall-forward — a qualifying groove bar without an observed on-fit beat keeps scanning, so the anchor can land one bar past the establishment (the CAP-1 symptom class) on sparse-onset intros.
+  evidence: Verified in the shipped scan (`grooveEstablishedAnchor` continues on snap failure); occurrence on real captures unknown (977/100 pins passed). Settle with a sweep diagnostic counter of snap-fallbacks and/or a sparse-onset fixture; if real, medium-high.
+- source_spec: `_bmad-output/specs/spec-epic7-live-session-followups/stories/1-harden-downbeat-anchor-selection-library-re-derivation.md`
+  summary: Fold7 cost of the whole-library re-derivation wave unmeasured — the fingerprint bump queues ~217 re-derivations per install; per-track cost is estimated (wall-days) but not measured on-device for this wave.
+  evidence: Stories 6.1/7.3 measured the promotion class on the Fold7 previously; this wave's numbers are desktop-only. Settle with a connected-Fold7 instrumented run plus warm-up soak counters.
+- source_spec: `_bmad-output/specs/spec-epic7-live-session-followups/stories/1-harden-downbeat-anchor-selection-library-re-derivation.md`
+  summary: Probe harness hedge — the 90 s row budget relies on suspension points; a hypothetical non-suspending hang class would bypass both the row budget and the 4 h cap (Future+interrupt hedge).
+  evidence: The observed hang was carrier-less suspension and the hardened rerun completed 2h25m with 0 stuck rows, so current evidence says it works; settle with a hang-corpus/stress rerun before adopting the heavier mechanism.
+- source_spec: `_bmad-output/specs/spec-epic7-live-session-followups/stories/1-harden-downbeat-anchor-selection-library-re-derivation.md`
+  summary: Companion/memlog text defects pre-dating the story — rev-4's A appears as both 12,175,680 and 12,166,400; rev-1's identity row shows identical frames with a nonzero delta; memlog "≤70 ms every A" vs the rev-4 bar-lane fallback; "six transitions" vs seven completed + rev 8; "CAAP" typo; "two copy slips" listing three.
+  evidence: Authored by the owner's filing session and now entering git via this change; owner-owned artifacts needing reconciliation, not a code change. Settle with an owner-led reconciliation pass over `.memlog.md` and `live-session-evidence-2026-11-08.md`.
+- source_spec: `_bmad-output/specs/spec-epic7-live-session-followups/stories/1-harden-downbeat-anchor-selection-library-re-derivation.md`
+  summary: Fold7/ART device run of the shared pad-intro parity case is owed — compile-verified only (`:platformAudio:compileDebugAndroidTestKotlin` green, no device run this session); the desktop suite runs the identical shared case, and ENH NFR-B's physical cross-target evidence stays with Story 7.3's standing device suite.
+  evidence: Verified from the run log + both suite registrations; settle by running `:platformAudio:connectedDebugAndroidTest` on a device-attached owner session and recording the parity-case result beside the audit artifacts.
+
+

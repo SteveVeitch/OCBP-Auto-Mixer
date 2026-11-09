@@ -71,11 +71,18 @@ data class BeatGridDoc(
     companion object {
         /**
          * Story 6.5 (AD-26) — the derivation-algorithm marker. Bumped when the *derivation* changes
-         * (never when the raw signals change — that is [StructureSignals.FINGERPRINT]). This value
-         * identifies the robust comb-search + least-squares interval fit that replaced the median of
-         * 10 ms-quantised onset gaps (the regression that derived 16 320 for nearly every track).
+         * (never when the raw signals change — that is [StructureSignals.FINGERPRINT]). The current
+         * value identifies the CAP-1 (2026-11-08, level-change amendment 2026-11-09)
+         * groove-establishment anchor ("bar 1 is the bar the groove actually establishes — the
+         * earliest steady-region bar whose envelope level materially DIFFERS, either direction, from
+         * what entered it — not the first merely-steady pad bar") layered on the robust comb-search
+         * + least-squares interval fit (the superseded `beat-grid/robust-interval-fit-v2` derivation
+         * that replaced the median of 10 ms-quantised onset gaps). A doc under a superseded
+         * fingerprint decodes stale ([decode] returns `null`), so every previously measured grid —
+         * the whole live library — re-derives through the existing Story 7.3 warm-up queue at
+         * lowest priority.
          */
-        const val FINGERPRINT = "beat-grid/robust-interval-fit-v2"
+        const val FINGERPRINT = "beat-grid/established-groove-v1"
 
         /**
          * Bounded via [ignoreUnknownKeys] so a doc written by a superset build still decodes; a

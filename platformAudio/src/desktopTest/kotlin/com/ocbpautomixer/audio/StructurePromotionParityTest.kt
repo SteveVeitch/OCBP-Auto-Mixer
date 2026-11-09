@@ -13,6 +13,9 @@ class StructurePromotionParityTest {
     @Test fun quantisedFitPreservesSteadyPhaseAndFingerprint() {
         BeatGridIntervalFitParityCases.quantisedFitPreservesSteadyPhaseAndFingerprint()
     }
+    @Test fun padIntroAnchorIsTheEstablishedGrooveBar() {
+        BeatGridIntervalFitParityCases.padIntroAnchorIsTheEstablishedGrooveBar()
+    }
     @Test fun staleRowsRepairPromoteAndConvergeWithoutRequiredAnalysis() = withDatabase {
         BeatGridIntervalFitParityCases.staleRowsRepairPromoteAndConvergeWithoutRequiredAnalysis(it)
     }

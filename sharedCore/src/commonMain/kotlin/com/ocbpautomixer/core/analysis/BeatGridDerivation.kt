@@ -4,6 +4,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.round
 
 /**
@@ -55,6 +56,19 @@ import kotlin.math.round
  *   pickup) is skipped, so the anchor is never file position zero and never blindly
  *   `beatPositions.first()`. A capture with no run of [STEADY_RUN] steady intervals has no derivable
  *   grid and returns the marked low-confidence result.
+ * - **Established groove (CAP-1, 2026-11-08)** — bar 1 is the bar the groove actually establishes,
+ *   not the first merely-steady (quiet pad) bar: [grooveEstablishedAnchor] scans the first
+ *   [GROOVE_SCAN_BARS] candidate bars of the steady region on the fitted grid (bar 0 is today's
+ *   selection by definition) and anchors at the earliest bar whose [StructureSignals.energyEnvelope]
+ *   level materially differs ([GROOVE_CHANGE_FRACTION], EITHER direction, noise-floored by
+ *   [GROOVE_NOISE_FRACTION]) from the mass entering it while carrying real mass ([GROOVE_MASS_FRACTION]
+ *   of the scanned bars' loudest within-bar mass — the within-side peak, so a loud entering
+ *   pad/transient bar cannot defeat the gate) — the bar where the groove's own level is set. No
+ *   qualifying bar (a flat/degenerate envelope, an intro whose pad sits at the groove's own level)
+ *   keeps today's selection exactly, so uniform-click-train inputs derive byte-identical anchors as
+ *   before, and the scan is bounded so a later arrangement event cannot push the anchor deep into
+ *   the track. The groove-wins precedence: a qualifying groove bar outranks the Downbeat-candidate
+ *   snap; the candidate snap only applies when no bar qualifies.
  * - **Confidence** — [BeatGridDoc.confidence] is the fraction of beats at/after the anchor landing
  *   within [INTERVAL_TOLERANCE_RATIO]·interval of the final stored grid (beats before the anchor are not
  *   extrapolated backwards onto it); at/above [MIN_CONFIDENCE] the result is
@@ -66,6 +80,15 @@ import kotlin.math.round
  * Scope: derivation only. The measured grid is applied to the row by the resolver
  * (`TrackAnalysisResolver.detectAndPersist`); this object never touches persistence, the tag, or the
  * audio-facing snapshot.
+ *
+ * Load-bearing decode asymmetry (CAP-1 audit, 2026-11-09): the opt-in whole-library audit probe
+ * (`RealLibraryDownbeatAuditProbeTest`) decodes the old side's stored docs fingerprint-INSENSITIVELY
+ * (raw JSON, `RealAnalysisInput.readAudit`) so a superseded fingerprint's MEASURED coordinates remain
+ * readable as audit provenance, while row eligibility intentionally keys off [BeatGridDoc.decode]
+ * returning `null` for superseded fingerprints (`isPromotionEligible` treats a null doc as
+ * "stale ⇒ re-derive"). The two consumers must never be "unified": hardening the probe's decode
+ * would erase its old anchors, and softening the eligibility path would strand the stale rows the
+ * fingerprint bump queues for re-derivation.
  */
 object BeatGridDerivation {
 
@@ -109,6 +132,45 @@ object BeatGridDerivation {
 
     /** Story 6.5 (AC-2): the half-width (in beats) of the phase-support window scored per candidate. */
     const val PHASE_SUPPORT_HALF_WIDTH = 0.2
+
+    /**
+     * CAP-1 (2026-11-08; rule amended to "material level difference, either direction" on
+     * 2026-11-09): the bounded groove-establishment scan window, in candidate bars counted from
+     * the steady start. Bar 0 is the steady-start bar; candidate bar k spans
+     * `[steadyStart + k·4·interval, steadyStart + (k+1)·4·interval)` for `1 ≤ k ≤ GROOVE_SCAN_BARS`. The
+     * establishment has to sit near the start to be the groove's establishment rather than a
+     * later arrangement event (a mid-track breakdown/drop entering the window would otherwise
+     * move the anchor by many bars), and the cap prevents pathological late anchors on all-pad
+     * tracks: nothing qualifies past the window, so today's selection stands.
+     */
+    const val GROOVE_SCAN_BARS = 8
+
+    /**
+     * CAP-1: a candidate bar is the established groove only if the envelope mass WITHIN it
+     * reaches this fraction of the scan window's loudest within-bar — the groove must carry real
+     * energy, so a near-silent bar can never anchor bar 1. The peak is taken over the scanned
+     * bars' WITHIN-side masses (candidate bars 1..8, i.e. bar 0 dropped): a loud entering
+     * pad/transient bar must not defeat the gate — under an entering-inclusive peak, an intro
+     * whose pad bar is louder than the groove plateau gates every quieter groove bar out of the
+     * scan and silently re-introduces the pad anchor (review 2026-11-09, B13).
+     */
+    const val GROOVE_MASS_FRACTION = 0.35f
+
+    /**
+     * CAP-1: the establishment margin — the mass within the candidate bar must differ from the
+     * mass entering it by at least this relative fraction. EITHER DIRECTION establishes: a quiet
+     * pad bar before the groove enters (a rise), or a loud intro/transient bar whose level the
+     * groove's own plateau settles below (the involved live-session tracks' shape — their
+     * qualifying change is a drop). Evidence on those tracks: bar 0→1 differs by 18 %
+     * (id 977) and 14 % (id 100). */
+    const val GROOVE_CHANGE_FRACTION = 0.075f
+
+    /**
+     * CAP-1: the noise floor, as a fraction of the scan window's loudest within-bar mass — a
+     * flat click train's entering/within masses differ by float-level deltas only and must
+     * never qualify.
+     */
+    const val GROOVE_NOISE_FRACTION = 0.02f
 
     /** Phase histogram resolution for the comb search (100 bins = 0.01 beat). */
     private const val PHASE_BINS = 100
@@ -154,9 +216,13 @@ object BeatGridDerivation {
         // AC-2: the anchor is the first beat of the STEADY region. A capture with no run of steady
         // intervals has no derivable grid — marked, never anchored at `beats.first()` (review 2026-10-19).
         val steadyStart = firstSteadyBeat(beats, fit, tolerance) ?: return lowConfidence(0L, 0L)
-        // Downbeat preference: snap the anchor to the earliest Downbeat/anchor candidate on the
-        // steady grid (the true Downbeat); keep the steady region's start when none fits.
-        val startFrame = firstDownbeatOnGrid(signals.downbeatCandidates, steadyStart, fit, tolerance)
+        // CAP-1 (2026-11-08): bar 1 is the bar the groove actually establishes — the earliest
+        // steady-region bar whose envelope level materially differs (up or down) from what
+        // entered it (see grooveEstablishedAnchor). No qualifying bar keeps today's selection
+        // exactly: the Downbeat-candidate snap, else the steady region's start — uniform-input
+        // anchors are unchanged.
+        val startFrame = grooveEstablishedAnchor(signals, beats, steadyStart, fit, tolerance)
+            ?: firstDownbeatOnGrid(signals.downbeatCandidates, steadyStart, fit, tolerance)
             ?: steadyStart
         // Confidence describes the STORED grid, not a fractional slope that disappears at the
         // serialization boundary. Half-frame rounding can drift off grid on a long recording.
@@ -490,6 +556,138 @@ object BeatGridDerivation {
     private fun isOnFit(beat: Long, fit: GridFit, tolerance: Double): Boolean {
         val k = round((beat - fit.anchor) / fit.intervalFrames)
         return abs(beat - (fit.anchor + k * fit.intervalFrames)) <= tolerance
+    }
+
+    /** CAP-1: one scanned bar's representative envelope mass entering it vs within it (`null`
+     * when the window reads no envelope cells at all). */
+    private data class BarMass(val entering: Double?, val within: Double?)
+
+    /**
+     * CAP-1 (2026-11-08; rule amended to level change 2026-11-09) — the groove-establishment
+     * anchor: the earliest steady-region candidate bar, `bar k` for `1 ≤ k ≤ GROOVE_SCAN_BARS`
+     * (bar k spans `[steadyStart + k·4·interval, steadyStart + (k+1)·4·interval)`; `bars[k - 1]`
+     * holds its masses in the scan below), whose [StructureSignals.energyEnvelope] level materially
+     * differs ([GROOVE_CHANGE_FRACTION], EITHER direction, noise-floored by
+     * [GROOVE_NOISE_FRACTION]) from the mass entering it (bar k−1) while carrying real mass
+     * ([GROOVE_MASS_FRACTION] of the scanned bars' loudest within-bar mass) — the bar where the
+     * groove's own level is set, superseding the first merely-steady bar's transient (a
+     * pad-intro pad never anchors bar 1). Bar 0 is today's selection by definition: the scan
+     * asks where the groove moves from it, never whether it is itself the establishment.
+     *
+     * Deterministic and bounded: a fixed bar window over the quantised cell lattice, means over
+     * clamped cell ranges, a relative change margin above a noise floor, and the mass gate's
+     * peak taken over the scanned bars' within-side masses only — a flat/degenerate envelope can
+     * never qualify and the scan can never reach a late arrangement event. The qualifying bar k
+     * then snaps the anchor to an observed fitted beat within [tolerance] of bar k's own downbeat
+     * line (`steadyStart + k·4·interval`) — never the intercept, never a whole beat off the
+     * committed grid — and the anchor is never earlier than [steadyStart], hence never file
+     * position zero beyond today's own rule. `null` (today's outcome: the Downbeat-candidate
+     * snap, else the steady region's start) whenever nothing qualifies or the envelope is
+     * unusable — uniform-energy inputs derive byte-identical anchors as before. Never throws;
+     * positions stay source-file frames at the anchor rate (AD-28).
+     */
+    private fun grooveEstablishedAnchor(
+        signals: StructureSignals,
+        beats: List<Long>,
+        steadyStart: Long,
+        fit: GridFit,
+        tolerance: Double,
+    ): Long? {
+        val envelope = signals.energyEnvelope
+        if (signals.envelopeRateHz <= 0 || signals.sampleRate <= 0 || envelope.isEmpty()) return null
+        // Fail closed on a poisoned envelope: the real producer emits non-negative finite
+        // spectral-flux cells (StructureDetector.processFrame); a NaN/negative cell is outside
+        // the port contract (synthetic corruption in tests at most) and would silently mis-read
+        // every mean below.
+        for (value in envelope) {
+            if (!value.isFinite() || value < 0f) return null
+        }
+        val perFrame = signals.envelopeRateHz.toDouble() / signals.sampleRate
+        val barFrames = 4.0 * fit.intervalFrames
+        if (!perFrame.isFinite() || perFrame <= 0.0 || !barFrames.isFinite() || barFrames <= 0.0) return null
+        // Candidate bar k's mass windows are read on the quantised onset lattice — the detector's
+        // own cell grid: bar k's cells are `[cell(line_k), cell(line_{k+1}))` where `cell(line)`
+        // floors the fitted bar line onto a cell. Tiling at the lines' own cells — not at raw
+        // frame edges — is load-bearing on sparse hit-cell envelopes: a DRIFTING window edge
+        // double-counts (or drops) the boundary onset's shared cell between adjacent bars, so the
+        // committed grid's constant bar-line phase drift reads as a fake ±25 % level change there
+        // (found by the CAP-1 below-margin fixtures, 2026-11-09). Cell-aligned windows reduce
+        // that drift to an equal ±1-cell count per bar — far below [GROOVE_NOISE_FRACTION] — so a
+        // plateau's inter-bar change stays noise-floored and only genuine level moves qualify.
+        // bars[k - 1] masses candidate bar k (1-based above): entering window = bar k-1's cells,
+        // within window = bar k's cells. The scan stops at the usable envelope's end; later bars
+        // can only go further past it.
+        fun cellOf(line: Double): Int = floor(line * perFrame).toInt()
+        val bars = ArrayList<BarMass>(GROOVE_SCAN_BARS)
+        for (bar in 1..GROOVE_SCAN_BARS) {
+            val barLine = steadyStart.toDouble() + bar * barFrames
+            val lineCell = cellOf(barLine)
+            val previousCell = cellOf(barLine - barFrames)
+            val within = meanEnvelopeMass(signals, lineCell, cellOf(barLine + barFrames))
+            bars.add(BarMass(meanEnvelopeMass(signals, previousCell, lineCell), within))
+            if (within == null) break
+        }
+        // The mass gate's peak is the scanned bars' within-side masses only (bar 0 dropped):
+        // under an entering-inclusive peak a loud intro pad/transient bar would gate every
+        // quieter groove bar out of the window and silently re-introduce the pad anchor
+        // (review 2026-11-09, B13 — "drop only the pre-steady segment" of the old basis).
+        var peak = 0.0
+        for (mass in bars) {
+            mass.within?.let { if (it > peak) peak = it }
+        }
+        if (peak <= 0.0) return null
+        val noiseFloor = peak * GROOVE_NOISE_FRACTION
+        // index is 0-based here by construction: candidate BAR k = index + 1, so bar k's downbeat
+        // line is `steadyStart + (index + 1) * barFrames` — never re-derive k from a rebound
+        // loop variable (the 0-based/1-bound trap the first cut died on).
+        for (index in bars.indices) {
+            val within = bars[index].within ?: break // past the usable envelope; nothing qualifies from here
+            if (within < peak * GROOVE_MASS_FRACTION) continue
+            val entering = bars[index].entering ?: continue
+            val change = abs(within - entering)
+            if (change < entering * GROOVE_CHANGE_FRACTION || change < noiseFloor) continue
+            // Snap to the observed fitted beat at the qualifying bar's own downbeat line (the
+            // groove's strong beat, within [tolerance] of the line so the anchor never drifts a
+            // whole beat off the committed grid); no observed beat there keeps scanning for
+            // determinism.
+            val anchor = fittedBeatNear(beats, fit, steadyStart.toDouble() + (index + 1) * barFrames, tolerance)
+            if (anchor != null && anchor >= steadyStart) return anchor
+        }
+        return null
+    }
+
+    /**
+     * Mean envelope mass over the half-open CELL range `[fromCell, toCell)` — clamped to the
+     * usable envelope; `null` when the range is empty or reads nothing at all (e.g. wholly past
+     * the envelope's end). Mean over the CLAMPED range (the covered span), matching the
+     * truncation semantics: a bar extending past the captured envelope keeps its local level
+     * rather than reading weaker just because the capture ended mid-bar. Cell conversion happens
+     * once, locally, on this raw-signal read.
+     */
+    private fun meanEnvelopeMass(signals: StructureSignals, fromCell: Int, toCell: Int): Double? {
+        val envelope = signals.energyEnvelope
+        val count = envelope.size
+        if (count <= 0 || fromCell < 0 || fromCell >= count) return null
+        val end = min(toCell, count)
+        if (end <= fromCell) return null
+        var sum = 0.0
+        for (cell in fromCell until end) sum += envelope[cell]
+        return sum / (end - fromCell)
+    }
+
+    /** The first observed fitted beat within [tolerance] of [barLine] — the groove's strong beat
+     * as the committed fit's lattice places it — or `null` when no observed onset sits there (the
+     * anchor never drifts a whole beat off the committed grid). */
+    private fun fittedBeatNear(beats: List<Long>, fit: GridFit, barLine: Double, tolerance: Double): Long? {
+        var index = 0
+        while (index < beats.size && beats[index] < barLine - tolerance) index++
+        while (index < beats.size) {
+            val beat = beats[index]
+            if (beat > barLine + tolerance) return null
+            if (isOnFit(beat, fit, tolerance)) return beat
+            index++
+        }
+        return null
     }
 
     /**

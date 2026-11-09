@@ -590,11 +590,20 @@ class TrackAnalysisResolver(
     }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it else false }
 
     /** Story 7.3: a row still serving a fallback grid that has not completed a promotion attempt.
-     * MEASURED, or LOW_CONFIDENCE with a stamped capture fingerprint, is a completed outcome. */
+     * MEASURED, or LOW_CONFIDENCE with a stamped capture fingerprint, is a completed outcome.
+     *
+     * CAP-1 (2026-11-08): a MEASURED doc is a completed derivation ONLY when it carries the current
+     * [BeatGridDoc.FINGERPRINT] — and [BeatGridDoc.decode] returns `null` for a superseded
+     * fingerprint, so a stale (pre-bump) MEASURED row never reaches the branch below: it enters
+     * through the `?: return true` above and re-derives via the warm-up queue. Only the row actually
+     * decoded under the current derivation stays ineligible; BPM_FALLBACK marker repair and the
+     * LOW_CONFIDENCE capture-stamp rule are untouched by that. */
     fun isPromotionEligible(result: AnalysisResult): Boolean {
         if (result.analysisVersion != AnalysisResult.CURRENT_VERSION || result.waveformOverview == null || result.bpm == null) return false
         val doc = BeatGridDoc.decode(result.beatGridDoc) ?: return true
         return when (doc.source) {
+            // Reached only by a doc decoded under the CURRENT derivation (see this method's KDoc):
+            // a completed, trusted re-derivation — never part of the work queue.
             BeatGridDoc.GridSource.MEASURED -> false
             BeatGridDoc.GridSource.BPM_FALLBACK -> true
             BeatGridDoc.GridSource.LOW_CONFIDENCE -> result.structureFingerprint != StructureSignals.FINGERPRINT

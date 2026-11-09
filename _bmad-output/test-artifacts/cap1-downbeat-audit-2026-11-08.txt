@@ -1,0 +1,270 @@
+CAP-1 downbeat audit (desktop JVM, fresh capture from the real files, hardened derivation, guarded promotion; delta bars measured on each old row's own stored grid)
+track id | title | old anchor | new anchor | delta bars | confidence | source
+1 | 1. TURNO - UAV ONLINE (BONUS LEVELS) | 1103040 | 1431840 | 5.00 MOVED | 0.91449815 | MEASURED
+2 | 2. TURNO - MONSTA (BONUS LEVELS) | 563520 | 629760 | 1.00 MOVED | 0.9308176 | MEASURED
+3 | 3. TURNO - NEXT LEVEL (BONUS LEVELS) | 1152480 | 1152480 | 0.00 same-bar | 0.98165137 | MEASURED
+4 | 4. TURNO - PAY ATTENTION (BOUNUS LEVELS) | 50400 | 181920 | 2.00 MOVED | 0.96954316 | MEASURED
+5 | 5. TURNO - WOODLOUSE (BONUS LEVELS) | 2118240 | 2382720 | 4.00 MOVED | 0.990625 | MEASURED
+6 | 6. TURNO - TELL ME (BONUS LEVELS) | 265920 | 365280 | 1.50 MOVED | 0.89915967 | MEASURED
+7 | 7. TURNO - FINAL BOSS (BONUS LEVELS) | 1053600 | 1316640 | 4.00 MOVED | 0.9661017 | MEASURED
+8 | 8. TURNO - GAME OVER (BONUS LEVELS) | 659040 | 790560 | 2.00 MOVED | 0.9632184 | MEASURED
+9 | If Only | 996000 | 1458720 | 6.99 MOVED | 0.7593985 | MEASURED
+10 | Castles In The Sky | 1772160 | 1904640 | 2.00 MOVED | 0.8718663 | MEASURED
+11 | Focus | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+12 | It's Dark (RAIDO Remix) | 1137120 | 1318080 | 2.75 MOVED | 0.93657506 | MEASURED
+13 | Lose Your Shit | 1055040 | 396960 | -10.00 MOVED | 0.66729677 | MEASURED
+14 | X12 | 1590240 | 1788480 | 3.00 MOVED | 0.88018435 | MEASURED
+15 | Half Life 3 | 1788960 | 1920960 | 2.00 MOVED | 0.68591225 | MEASURED
+16 | Nation Of The Damned | 741120 | 842400 | 1.54 MOVED | 0.81316346 | MEASURED
+17 | Hot Pepper (Objectiv Remix) (feat. Riko Dan) | 416160 | 531840 | 1.75 MOVED | 0.9762309 | MEASURED
+18 | Demons | 1959360 | 2090880 | 2.00 MOVED | 0.878453 | MEASURED
+19 | Ruff Stuff | 1739040 | 1656480 | -1.25 MOVED | 0.902439 | MEASURED
+20 | Train Track | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+21 | Immortal | 808320 | 808320 | 0.00 same-bar | 0.93948126 | MEASURED
+22 | Wide Awake (feat. Sam Harper) | 1260480 | 1325760 | 0.99 MOVED | 0.8170426 | MEASURED
+23 | Nowhere to Hide (blkout. Remix) | 548160 | 663840 | 1.75 MOVED | 0.8370497 | MEASURED
+24 | Challenger | 1137120 | 1170240 | 0.50 MOVED | 0.8707317 | MEASURED
+25 | Don't Use Your Mind | 1576320 | 1642080 | 0.98 MOVED | 0.66295266 | MEASURED
+26 | Little Bit Of Bass | 117600 | 183360 | 1.00 MOVED | 0.8340249 | MEASURED
+27 | Seizure | 70560 | 120480 | 0.75 MOVED | 0.7743702 | MEASURED
+28 | Planet Dust (Latte Remix) | 1061280 | 1061280 | 0.00 same-bar | 0.77080667 | MEASURED
+29 | Good Luck (Circadian Bootleg - Extended) | 551040 | 618240 | 1.02 MOVED | 0.8037135 | MEASURED
+30 | No Looking Back | 1400160 | 1630560 | 3.50 MOVED | 0.99234694 | MEASURED
+31 | Carry The Fire | 3062400 | 3062400 | 0.00 same-bar | 0.8502994 | MEASURED
+32 | Turn Up The Bass | 333120 | 399360 | 1.00 MOVED | 0.73706007 | MEASURED
+33 | WILD EYE (feat. JYXE) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+34 | Reload | 2053440 | 2102880 | 0.75 MOVED | 0.78205127 | MEASURED
+35 | So Right | 1623360 | 1755840 | 2.00 MOVED | 0.9546667 | MEASURED
+36 | Say Less (feat. IRAH & Mr. Williamz) | 1620000 | 1821120 | 3.01 MOVED | 0.7236842 | MEASURED
+37 | Did You Really | 2400 | 68640 | 1.00 MOVED | 0.92075473 | MEASURED
+38 | Turn Up (The Music) (Pola & Bryson Remix) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+39 | Through The Pain (feat. Pozer) | 246720 | 644160 | 5.97 MOVED | 0.80982906 | MEASURED
+40 | Baddadan VIP (Extended - Clean Version) | 1188960 | 1304160 | 1.75 MOVED | 0.90909094 | MEASURED
+41 | BADMAN | 298560 | 531840 | 3.53 MOVED | 0.8174905 | MEASURED
+42 | Throw Me That Spanner | 2400 | 270240 | 4.00 MOVED | 0.8863636 | MEASURED
+43 | Amsterdam | 1106880 | 1210560 | 1.55 MOVED | 0.8442822 | MEASURED
+44 | Bunker | 1329120 | 1329120 | 0.00 same-bar | 0.68088466 | MEASURED
+45 | Untapped | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+46 | Purge (Figure Remix) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+47 | Arkanoid | 2880 | 69120 | 1.00 MOVED | 0.65068495 | MEASURED
+48 | Control the World | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+49 | Day of the Dead | 1755840 | 1755840 | 0.00 same-bar | 0.784466 | MEASURED
+50 | Substance | 3161760 | 2649120 | -7.75 MOVED | 0.9048913 | MEASURED
+51 | Vandal | 1060800 | 912000 | -2.25 MOVED | 0.913738 | MEASURED
+52 | Ladies Night (Burr Oak Remix) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+53 | MIT DEN JUNGS (Preview) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+54 | Rolling High | 7680 | 199680 | 3.00 MOVED | 0.9833729 | MEASURED
+55 | Hands Up | 532320 | 598080 | 0.99 MOVED | 0.8460366 | MEASURED
+56 | SOS (DOIL Remix) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+57 | Moulin Rouge (Dieselboy, Kaos & Karl K Remix) (feat. Kemal) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+58 | Move On | 841920 | 945120 | 1.56 MOVED | 0.8546366 | MEASURED
+59 | BOMBOCLAT DUB | 965760 | 1358880 | 5.94 MOVED | 0.8597786 | MEASURED
+60 | Ruffneck Soldier | 1854720 | 1987200 | 2.00 MOVED | 0.61649483 | MEASURED
+61 | Pretender | 2119680 | 2319360 | 3.02 MOVED | 0.7236842 | MEASURED
+62 | Routine | 1639680 | 1970880 | 5.01 MOVED | 0.8621974 | MEASURED
+63 | Warehouse | 1061280 | 1127040 | 0.99 MOVED | 0.94289696 | MEASURED
+64 | Salty | 2400 | 67200 | 1.00 MOVED | 0.95961225 | MEASURED
+65 | Rocket Sex | 1077600 | 962400 | -1.74 MOVED | 0.6751592 | MEASURED
+66 | Pushy Party | 68640 | 581280 | 7.75 MOVED | 0.82767624 | MEASURED
+67 | Blush (feat. MPH) | 1059840 | 1125600 | 1.00 MOVED | 0.6688453 | MEASURED
+68 | Outlaw | 1061760 | 1591200 | 8.00 MOVED | 0.8888889 | MEASURED
+69 | Berlin Sex Club | 995520 | 1061760 | 1.00 MOVED | 0.783715 | MEASURED
+70 | Hardcore Vibes (DubbleT Remix) | 267360 | 333120 | 0.99 MOVED | 0.9457701 | MEASURED
+71 | Off The Ground | 1662240 | 1731360 | 1.03 MOVED | 0.86713284 | MEASURED
+72 | Rushin' | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+73 | Contact (Annix Remix) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+74 | Shellshock (Synergy Remix) (feat. Noisia) | 136320 | 270240 | 2.00 MOVED | 0.857685 | MEASURED
+75 | Monsoon | 1630560 | 1811520 | 2.75 MOVED | 0.9129594 | MEASURED
+76 | Bigwanar | 594240 | 726240 | 2.01 MOVED | 0.9543058 | MEASURED
+77 | Deadly Venom | 528480 | 792000 | 4.01 MOVED | 0.96768403 | MEASURED
+78 | Diminish | 1038240 | 1104000 | 1.00 MOVED | 0.8730435 | MEASURED
+79 | Cut Em Down | 1060800 | 1127040 | 1.00 MOVED | 0.9002268 | MEASURED
+80 | Never Know (Love You So) | 1060800 | 1060800 | 0.00 same-bar | 0.75213677 | MEASURED
+81 | Systems Armed | 1722720 | 1656480 | -1.00 MOVED | 0.8329049 | MEASURED
+82 | Ignition | 1860960 | 1647360 | -3.25 MOVED | 0.7604167 | MEASURED
+83 | I GOT U | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+84 | DJ Csillag | 220320 | 547200 | 4.97 MOVED | 0.9131579 | MEASURED
+85 | Good Time | 1055040 | 1120800 | 1.00 MOVED | 0.7677419 | MEASURED
+86 | Jungle Daze (Break Remix) (feat. Natalie Williams) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+87 | Jungle Daze (feat. Natalie Williams) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+88 | Virgil (Seba & Paradox Remix) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+89 | Combination | 1590240 | 1656480 | 1.00 MOVED | 0.9224283 | MEASURED
+90 | Concrete | 2400 | 68160 | 1.00 MOVED | 0.94808745 | MEASURED
+91 | Dizzy | 594240 | 923520 | 5.01 MOVED | 0.93609023 | MEASURED
+92 | Sexy Time (Dan Lee Remix) | 721920 | 986400 | 4.00 MOVED | 0.82633054 | MEASURED
+93 | Shrine | 1855200 | 1904640 | 0.75 MOVED | 0.8859935 | MEASURED
+94 | Arson | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+95 | Goose Chase | 763680 | 829440 | 1.00 MOVED | 0.9402299 | MEASURED
+96 | Loco | 1061280 | 1127520 | 1.00 MOVED | 0.8551402 | MEASURED
+97 | Take Me (To The Moon) | 224160 | 536640 | 4.75 MOVED | 0.84788734 | MEASURED
+98 | Hide Away (DnB edit) | 146400 | 258240 | 1.75 MOVED | 0.6283988 | MEASURED
+99 | Smoke | 498720 | 548160 | 0.75 MOVED | 0.90686274 | MEASURED
+100 | WTFAMB | 531840 | 598080 | 1.00 MOVED | 0.7960894 | MEASURED
+101 | Bad For You | 1384800 | 1567680 | 2.73 MOVED | 0.7330317 | MEASURED
+102 | Spas-12 | 1045440 | 1239360 | 3.00 MOVED | 0.97236615 | MEASURED
+103 | On A Mission | 18720 | 150240 | 2.00 MOVED | 0.85955054 | MEASURED
+104 | It's Not You | 1343040 | 1392000 | 0.74 MOVED | 0.77642274 | MEASURED
+105 | Slipping | 1077600 | 1126560 | 0.74 MOVED | 0.8198614 | MEASURED
+106 | Stomp | 796320 | 862560 | 1.00 MOVED | 0.97587717 | MEASURED
+107 | Tethys | 1176960 | 1308960 | 2.00 MOVED | 0.6506469 | MEASURED
+108 | No Comprende | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+109 | 100 REPS | 1325760 | 1243200 | -1.25 MOVED | 0.91595197 | MEASURED
+110 | Round Ere | 627360 | 676800 | 0.75 MOVED | 0.9662162 | MEASURED
+111 | Touchdown | 1548960 | 1979040 | 6.50 MOVED | 0.939759 | MEASURED
+112 | Sonic Energy | 1060800 | 1127040 | 1.00 MOVED | 0.87061405 | MEASURED
+113 | EZ | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+114 | Rodan | 2119680 | 2189280 | 1.05 MOVED | 0.91566265 | MEASURED
+115 | SABOTAGE (feat. sanna frankie) | 10560 | 10560 | 0.00 same-bar | 0.8618619 | MEASURED
+116 | Framed | 1123680 | 1190400 | 1.00 MOVED | 0.9271758 | MEASURED
+117 | Hooked | 1308960 | 1308960 | 0.00 same-bar | 0.7758112 | MEASURED
+118 | Left To Right | 529440 | 660480 | 2.00 MOVED | 0.907767 | MEASURED
+119 | SIMON SAYS DON DARKOE VIP (KUMERA BOOTLEG) | 367200 | 598080 | 3.01 MOVED | 0.77165353 | MEASURED
+120 | Sleep Now | 1709280 | 1775520 | 1.00 MOVED | 0.99132323 | MEASURED
+121 | Whole Place Lift | 1688160 | 2083200 | 6.01 MOVED | 0.7647059 | MEASURED
+122 | Monster | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+123 | Ligado | 528480 | 577920 | 0.75 MOVED | 0.82244897 | MEASURED
+124 | Tunnel Vision (Zombie Cats & Nemean Remix) | 2617440 | 2814720 | 2.99 MOVED | 0.6870416 | MEASURED
+125 | Y.O.U.V.I.P | 2400 | 67680 | 1.00 MOVED | 0.95866454 | MEASURED
+126 | On The Gas | 1186560 | 380640 | -12.25 MOVED | 0.8325688 | MEASURED
+127 | Regulators (VIP) | 796320 | 862560 | 1.00 MOVED | 0.982659 | MEASURED
+128 | Gimme That Bounce (ÆON:MODE Flip) (Free Download) | 74400 | 74400 | 0.00 same-bar | 0.91078836 | MEASURED
+129 | Mariana | 316800 | 581760 | 4.01 MOVED | 0.7417722 | MEASURED
+130 | I Need U | 199680 | 265440 | 1.00 MOVED | 0.9634888 | MEASURED
+131 | Move Your Body (Hedex Remix) Lumia "Police" Edit | 530400 | 596640 | 1.01 MOVED | 0.91853935 | MEASURED
+132 | Death Itself | 1071360 | 1202880 | 2.00 MOVED | 0.71929824 | MEASURED
+133 | Type Sh*t (10xx DnB Bootleg) (Free Download) | 2059200 | 1878240 | -2.74 MOVED | 0.80463576 | MEASURED
+134 | Dustup (Mefjus Remix) | 588000 | 1040160 | 6.76 MOVED | 0.6248237 | MEASURED
+135 | Waiting (YAANO Edit) (Free Download) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+136 | The Walls | 3062880 | 3109920 | 0.71 MOVED | 0.7512077 | MEASURED
+137 | Zombie | 2145120 | 2479680 | 5.00 MOVED | 0.73345935 | MEASURED
+138 | Blade | 2107200 | 2173440 | 1.01 MOVED | 0.9448819 | MEASURED
+139 | Wild Thing | 85920 | 336960 | 3.75 MOVED | 0.6886395 | MEASURED
+140 | Rewind | 730080 | 796320 | 1.00 MOVED | 0.67581046 | MEASURED
+141 | The Infamous VIP | 1186560 | 1318080 | 2.00 MOVED | 0.8746736 | MEASURED
+142 | What Ya Got 4 Me | 446400 | 512160 | 1.00 MOVED | 0.8682842 | MEASURED
+143 | NIRVANA (The Living Proof Remix) | 1140000 | 1542240 | 6.01 MOVED | 0.7985782 | MEASURED
+144 | Real Badman | 1499040 | 1630560 | 2.00 MOVED | 0.87532467 | MEASURED
+145 | Twilight (Live Mix) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+146 | Listen (Live Mix) | 5677440 | 5677440 | 0.00 same-bar | 0.7768595 | MEASURED
+147 | Stampede (Tim Reaper Remix) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+148 | Stampede | 2516640 | 2632800 | 1.76 MOVED | 0.91152817 | MEASURED
+149 | The One I Need (Live Mix) | 2642880 | 2742240 | 1.50 MOVED | 0.75816995 | MEASURED
+150 | Insomnia (Live Mix) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+151 | Want It (feat. IYAMAH) | 2400 | 266880 | 4.00 MOVED | 0.67333335 | MEASURED
+152 | Want It (Live Mix) | 2665440 | 2798880 | 2.02 MOVED | 0.7583082 | MEASURED
+153 | Want It [Mefjus Remix] (feat. IYAMAH) | 119520 | 253440 | 2.00 MOVED | 0.6702899 | MEASURED
+154 | Action | 184320 | 366240 | 2.75 MOVED | 0.75374734 | MEASURED
+155 | Booyah | 101760 | 168000 | 1.00 MOVED | 0.8081264 | MEASURED
+156 | Concrete Sirens | 411360 | 713760 | 5.00 MOVED | 0.7301038 | MEASURED
+157 | That's Basically It | 796320 | 300000 | -7.50 MOVED | 0.938918 | MEASURED
+158 | Malicious Code | 2107680 | 2173440 | 1.00 MOVED | 0.982906 | MEASURED
+159 | Escapism. (Pola & Bryson Bootleg) | 565920 | 632160 | 1.00 MOVED | 0.685259 | MEASURED
+160 | SWEET TALKER | 1859040 | 1859040 | 0.00 same-bar | 0.6068966 | MEASURED
+161 | BURN | 2516640 | 2185920 | -5.00 MOVED | 0.79036146 | MEASURED
+162 | GYGFU | 1170240 | 1170240 | 0.00 same-bar | 0.72079206 | MEASURED
+163 | The Siren (Audio Remix) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+164 | 1993 | 265440 | 495840 | 3.50 MOVED | 0.6826568 | MEASURED
+165 | Buster scruggs | 1044480 | 1110720 | 1.00 MOVED | 0.96006656 | MEASURED
+166 | Dub Monster (VIP) | 509280 | 1032480 | 8.00 MOVED | 0.8062678 | MEASURED
+167 | Inforcer | 1226880 | 1292640 | 0.99 MOVED | 0.8533917 | MEASURED
+168 | The Middle | 577440 | 644640 | 1.00 MOVED | 0.7478992 | MEASURED
+169 | Good Time | 581280 | 581280 | 0.00 same-bar | 0.6136364 | MEASURED
+170 | Still The Same (Submotive Remix) (feat. CASISDEAD) | 1561920 | 1595520 | 0.50 MOVED | 0.9955157 | MEASURED
+171 | Alpha Omega | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+172 | Backgammon Blues | 2220000 | 2694240 | 7.00 MOVED | 0.8238173 | MEASURED
+173 | Goldikus (Phase Remix) (feat. Cleveland Watkiss) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+174 | Metal Detekt | 2210880 | 2478720 | 4.00 MOVED | 0.9540889 | MEASURED
+175 | Metal Giants | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+176 | People & Places (Submotive VIP) | 2348160 | 1076640 | -19.00 MOVED | 0.6533101 | MEASURED
+177 | RDNA | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+178 | Still The Same (Special Request Remix) (feat. CASISDEAD) | 151680 | 151680 | 0.00 same-bar | 0.76541555 | MEASURED
+179 | Virgil (Seba & Paradox Remix) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+180 | No Way Out (feat. Vaces & Tara Lisa) | 1176960 | 1176960 | 0.00 same-bar | 0.75059384 | MEASURED
+181 | This Is Goodbye | 2666400 | 2699520 | 0.50 MOVED | 0.91515154 | MEASURED
+182 | Gravity | 742560 | 989280 | 3.75 MOVED | 0.8690987 | MEASURED
+183 | Like I Do | 1071360 | 1120800 | 0.75 MOVED | 0.8597701 | MEASURED
+184 | Come With It | 1318080 | 1565280 | 3.76 MOVED | 0.84934497 | MEASURED
+185 | El Gato (VIP) | 51840 | 118080 | 1.01 MOVED | 0.8420039 | MEASURED
+186 | Round Here (VIP Mix) (feat. Rider Shafique) | 51840 | 101280 | 0.75 MOVED | 0.7988904 | MEASURED
+187 | STACKER | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+188 | I LIKE THE NOISE (I made this song in 1 hour while I was pooping) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+189 | Count 10 | 447360 | 513120 | 1.00 MOVED | 0.89612675 | MEASURED
+190 | Devious | 1055040 | 1120800 | 1.00 MOVED | 0.94128114 | MEASURED
+191 | Foreshadow | 2107200 | 2239680 | 2.01 MOVED | 0.9526066 | MEASURED
+192 | Juicy Lips | 780000 | 581280 | -3.00 MOVED | 0.8127753 | MEASURED
+193 | Pond Affair (ATMOS Remix) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+194 | OMGF (Waeys Remix) | 2119680 | 2185920 | 1.00 MOVED | 0.8518519 | MEASURED
+195 | Do U Feel It Now? | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+196 | Aztec | 167520 | 301440 | 2.00 MOVED | 0.74941725 | MEASURED
+197 | On & On | 1325760 | 1325760 | 0.00 same-bar | 0.7771588 | MEASURED
+198 | Original Don | 1044480 | 1011360 | -0.50 MOVED | 0.8363636 | MEASURED
+199 | Sub Focus, Fireboy DML – Ecuador (JANA Bootleg) | Drum & Bass 2026 | 2400 | 134400 | 1.99 MOVED | 0.8566176 | MEASURED
+200 | Take You There (feat. Sonam) | 2119680 | 2582880 | 7.00 MOVED | 0.9018692 | MEASURED
+201 | Digital Waveband | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+202 | Six Gold Coins | 647520 | 680640 | 0.50 MOVED | 0.96428573 | MEASURED
+203 | Heartless | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+204 | Bebe | 531840 | 647520 | 1.75 MOVED | 0.9317073 | MEASURED
+205 | Vybez | 1080480 | 1146720 | 1.00 MOVED | 0.90859234 | MEASURED
+206 | Where's My Money (Aries Remix) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+207 | Break My Heart | 1712640 | 1712640 | 0.00 same-bar | 0.8685121 | MEASURED
+208 | Drop It | 2400 | 134880 | 2.00 MOVED | 0.83809525 | MEASURED
+209 | Future | 265440 | 693120 | 6.50 MOVED | 0.6340909 | MEASURED
+210 | Hype | 84480 | 528480 | 6.75 MOVED | 0.8035714 | MEASURED
+211 | Interference | 2400 | 198720 | 3.00 MOVED | 0.9239374 | MEASURED
+212 | Lightweight | 729120 | 862080 | 2.02 MOVED | 0.95454544 | MEASURED
+213 | Transformer I Drum & Bass | 3360 | 463680 | 7.00 MOVED | 0.8410795 | MEASURED
+214 | Transformer | 2400 | 396960 | 6.00 MOVED | 0.8083832 | MEASURED
+215 | Feel You | 2148960 | 2215200 | 0.99 MOVED | 0.9288136 | MEASURED
+216 | Mind My Mind | 322560 | 322560 | 0.00 same-bar | 0.73202616 | MEASURED
+217 | Click Clack (Burr Oak Remix) | 1358880 | 1358880 | 0.00 same-bar | 0.79917186 | MEASURED
+218 | Procedure V6 (Chugganaut) | 1160160 | 1292640 | 2.00 MOVED | 0.79113925 | MEASURED
+219 | Escape (feat. RIA) | 333120 | 333120 | 0.00 same-bar | 0.80184335 | MEASURED
+220 | Wubber Subber | 51840 | 117600 | 1.00 MOVED | 0.8780842 | MEASURED
+221 | Obsolete VIP | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+222 | Chat About | 1055040 | 1055040 | 0.00 same-bar | 0.86383927 | MEASURED
+223 | Silence | 627360 | 693120 | 1.00 MOVED | 0.9455782 | MEASURED
+224 | Light Up The Rave | 1153440 | 1416960 | 4.01 MOVED | 0.82885903 | MEASURED
+225 | RUDEBOI | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+226 | Who Dis | 2518560 | 2551680 | 0.50 MOVED | 0.78064513 | MEASURED
+227 | Do You | 760320 | 957600 | 3.00 MOVED | 0.975048 | MEASURED
+228 | Wicked Lost [Nocturnal Demons] | 395040 | 328800 | -1.00 MOVED | 0.7779633 | MEASURED
+229 | SYSTEM | 673440 | 1071360 | 6.05 MOVED | 0.85532993 | MEASURED
+230 | Sentry Gun | 1564800 | 1630560 | 1.00 MOVED | 0.90929204 | MEASURED
+231 | Barbera (VIP) | 1894560 | 1253280 | -9.75 MOVED | 0.8731884 | MEASURED
+232 | Barbera | 1716000 | 1318560 | -6.04 MOVED | 0.82578397 | MEASURED
+233 | Star Fox | 53280 | 512640 | 6.98 MOVED | 0.93078053 | MEASURED
+234 | Facehugger | 1801440 | 1801440 | 0.00 same-bar | 0.6993988 | MEASURED
+235 | Chakra (Extended Mix) | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+236 | Let Off | 2119680 | 2185920 | 1.00 MOVED | 0.84090906 | MEASURED
+237 | Arrows | 465600 | 531840 | 1.00 MOVED | 0.97637796 | MEASURED
+238 | Heads Anthem | 2649120 | 2715360 | 1.00 MOVED | 0.96779966 | MEASURED
+239 | Crux | 1515360 | 1564800 | 0.75 MOVED | 0.8580247 | MEASURED
+240 | Next Record | 2400 | 68640 | 1.01 MOVED | 0.96747965 | MEASURED
+241 | Similarities | 1926720 | 1993440 | 1.00 MOVED | 0.9268293 | MEASURED
+242 | Stopping Turning | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+243 | Back & Forth [Free Download] | 237600 | 568320 | 5.00 MOVED | 0.79012346 | MEASURED
+244 | Recoil | 1672800 | 1873440 | 3.03 MOVED | 0.7488789 | MEASURED
+245 | TIK TOK TIK TOK (Buzz Remix) | 1590240 | 1838400 | 3.75 MOVED | 0.7637969 | MEASURED
+246 | Left Nothing (Zombie Cats Remix) | 3047520 | 3181440 | 2.00 MOVED | 0.8996865 | MEASURED
+247 | Can't Love Me | 1093920 | 1424640 | 5.00 MOVED | 0.8022923 | MEASURED
+973 | Jaded | 68640 | 266880 | 3.00 MOVED | 0.7875817 | MEASURED
+974 | Dead Orbit | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+975 | All Junglists | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+976 | Get Low | 151200 | 400320 | 3.77 MOVED | 0.7901991 | MEASURED
+977 | When We Murder Sound | 572640 | 639360 | 1.01 MOVED | 0.66853935 | MEASURED
+978 | Kerosene | 1011360 | 1011360 | 0.00 same-bar | 0.9897084 | MEASURED
+979 | Shell A Verse (Malpractice Remix) (Free Download) | 1849440 | 1980960 | 2.00 MOVED | 0.8076923 | MEASURED
+980 | This Time | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+981 | Deeper | 1590240 | 1722720 | 2.00 MOVED | 0.8888889 | MEASURED
+982 | Mood | 1992480 | 2304960 | 4.75 MOVED | 0.9411765 | MEASURED
+983 | Genesis | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+984 | Rukus | 1292640 | 1557120 | 4.00 MOVED | 0.9655172 | MEASURED
+985 | Stupid | 1044480 | 862560 | -2.75 MOVED | 0.641844 | MEASURED
+986 | Virgil | 2144160 | 2478720 | 5.00 MOVED | 0.6313726 | MEASURED
+987 | Sub Focus, Fireboy DML – Ecuador (JANA Bootleg) | Drum & Bass 2026 | 2400 | 134400 | 1.99 MOVED | 0.8566176 | MEASURED
+988 | JUNGLUED | not a MEASURED row (LOW_CONFIDENCE) — outside the audit scope
+989 | Wrong Phase, Right Time | 7200 | 533760 | 8.00 MOVED | 0.67774934 | MEASURED
+swept 217 MEASURED rows (per-row in-memory sidecars only; live library untouched); 47 rows skipped-noted, 0 rows stuck-noted above
+track 977 | old 572640 -> new 639360 (wanted 638800; delta bars 1.01) — exactly +1 bar, within one beat
+track 100 | old 531840 -> new 598080 (wanted 598000; delta bars 1.00) — exactly +1 bar, within one beat
+involved tracks 977/100 asserted: moved exactly +1 bar, within one beat
