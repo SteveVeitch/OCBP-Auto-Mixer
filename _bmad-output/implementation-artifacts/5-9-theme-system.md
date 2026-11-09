@@ -2,7 +2,7 @@
 key: 5-9
 title: "Theme system — Dark / Light / Auto / IBM Carbon Black"
 epic: 5
-status: review
+status: done
 baseline_commit: 39e56aded45ca44fbbc51d244440f65a37dd2553
 ---
 
@@ -141,6 +141,7 @@ The existing `UiColors` object in [`UiTokens.kt`](composeApp/src/commonMain/kotl
 ## Change Log
 
 - Story 5.9 implemented: theme system with Dark / Light / Auto / IBM Carbon Black palettes. `UiColors` refactored to CompositionLocal-backed data class; `ThemePreference` enum added to sharedCore; Settings screen updated with Appearance chip row; App.kt threads preference through UiTheme and persists via LibraryConfig. All tests green (pre-existing MixerControllerTest flakiness noted).
+- 2026-11-09: closed review → done by sprint-status reconciliation (batch code review 2026-10-28 PASS: sole finding deferred into the standing selected-chip contrast defer).
 
 ## Review Findings
 

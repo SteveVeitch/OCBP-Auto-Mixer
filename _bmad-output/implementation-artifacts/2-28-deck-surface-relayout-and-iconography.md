@@ -4,7 +4,7 @@ baseline_commit: f486b6a
 
 # Story 2.28: Deck control surface relayout and iconography
 
-Status: review
+Status: done
 
 ## Story
 
@@ -245,6 +245,8 @@ were found). Deviations from the Dev Notes' suggested approach, with rationale:
   Master label removed. New tests: `EqDoubleTapToggleTest.kt` (3), `FaderTapToSetTest.kt` (+6
   double-tap cases, -3 removed tap-to-set cases). `:sharedCore:jvmTest` +
   `:composeApp:desktopTest` fresh (`--rerun-tasks`) and green. Status → review. No commit made.
+- 2026-11-09: closed review → done by sprint-status reconciliation against the 2026-10-28 batch code
+  review (no actionable findings at HEAD; 1 dismissed).
 
 ### Review Findings (2026-10-28)
 

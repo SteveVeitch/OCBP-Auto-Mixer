@@ -4,7 +4,7 @@ baseline_commit: f486b6a
 
 # Story 3.12: Transport semantics rework — stop/pause/held states
 
-Status: review
+Status: done
 
 > **Architect review required before implementation.** This story rewrites the transport
 > state semantics at the core (`DeckTransportState.HELD`, stop vs pause edge cases, resume
@@ -366,9 +366,13 @@ opencode (big-pickle) — create-story pass, 2026-09-14.
   ~527 sharedCore tests). `:composeApp:compileDebugKotlinAndroid` BUILD SUCCESSFUL
   (`MediaPlaybackService.kt` compile-only verification — no Android instrumented test exists for
   this file, pre-existing gap). Status → review.
+- 2026-11-09: closed review → done by owner decision — the 2026-10-28 batch-review patch (async
+  `completeStopDeckCore` tearing down a just-started HELD deck's play) is dismissed as no longer
+  an issue; the behavior is accepted as-is. The Android-service test and mid-HELD-restore defers
+  stand (tracked in deferred-work.md).
 
 ### Review Findings (2026-10-28)
 
-- [ ] [Review][Patch] Play on a HELD deck is torn down right after starting — `onPlayPause` calls `interruptArmedTransition()`, which `scope.launch`es `completeStopDeckCore` for every HELD deck, then synchronously `deck.play()`s that same deck; the async stop lands afterwards and stops/clears the track the user (or AA/notification `onPlay`, which explicitly targets HELD) just started. Release should skip the deck the caller is about to play, or re-check `transportState == HELD` inside the launched block [sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt:3534]
+- [x] [Review][Patch] Play on a HELD deck is torn down right after starting — `onPlayPause` calls `interruptArmedTransition()`, which `scope.launch`es `completeStopDeckCore` for every HELD deck, then synchronously `deck.play()`s that same deck; the async stop lands afterwards and stops/clears the track the user (or AA/notification `onPlay`, which explicitly targets HELD) just started. Release should skip the deck the caller is about to play, or re-check `transportState == HELD` inside the launched block [sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt:3534] RESOLVED 2026-11-09 (owner): dismissed as no longer an issue — accepted as-is.
 - [x] [Review][Defer] No Android test for MediaPlaybackService HELD handling (`hasResumableSession`/`onPlay`/`onStop`) [composeApp/src/androidMain/kotlin/com/ocbpautomixer/app/MediaPlaybackService.kt:479] — deferred, pre-existing project-wide gap for Android-only service classes
 - [x] [Review][Defer] Restoring a session saved mid-HELD disengages auto-DJ instead of re-arming [sharedCore/src/commonMain/kotlin/com/ocbpautomixer/core/persist/SessionEpochMapper.kt:76] — deferred, owner-accepted trade-off already tested and logged in deferred-work.md

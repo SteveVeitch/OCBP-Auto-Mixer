@@ -2,7 +2,7 @@
 key: 5-1
 title: "Progress-bar seek (tap + drag)"
 epic: 5
-status: review
+status: done
 baseline_commit: NO_VCS
 ---
 
@@ -290,12 +290,13 @@ beat spacing scales too, not just the total duration), `DeckColumn.kt` (`Progres
 | 2026-09-11 | Post-ship bug fixes from on-device report: absolute (not relative) desktop decoder seeking; auto-DJ loop re-arms after a seek; render-side audible position reset to the tempo-converted target instead of 0 |
 | 2026-09-11 | Post-ship bug fix round 2 (on-device report: seek stopped the next track from loading ready for mix): removed the round-1 discard-and-re-pick recovery entirely (it was itself the cause) — an in-flight armed transition now self-corrects once the audible position is reset correctly; added a PLAYING/PAUSED-only precondition and a regression test |
 | 2026-09-11 | Feature addition: mix-start position preview — progress bar highlights the predicted mix-start-to-end section in the automation-glow green, driven by a new pure `TransitionPlanner.previewMixStartFrame` reusing the real engine's own boundary search |
+| 2026-11-09 | Closed review → done by owner decision: the seek silence gap is ACCEPTED as-is; UI-thread seek and failed-seek inconsistency findings dismissed as no longer an issue; the batch-review defers (desktop ring race, Android seek device verification, UI gesture test) stand |
 
 ### Review Findings (2026-10-28)
 
-- [ ] [Review][Patch] Seek runs synchronously on the UI thread — the progress-line callback calls `onSeekRequested` directly; `Deck.seekTo` joins the decode thread (bounded wait) and desktop MP3 seek re-decodes-and-discards from file start, freezing the UI for long tracks/late seeks [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/App.kt:523]
-- [ ] [Review][Decision] Seek on a PLAYING deck produces a silence gap — the ring is flushed and decode stopped before the decoder repositions, so the render side underruns until refill; violates AC "no audible glitch or dropout". Accept brief gap, or pre-fill before swapping / short fade-out-in? — [sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/audio/Deck.kt:360]
-- [ ] [Review][Patch] Seek failure leaves an inconsistent deck — `Deck.seekTo` sets STOPPED with ring already flushed but keeps the decoder and never dispatches/clears state, so the UI can show PLAYING/old position until the next sync with no audio [sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/audio/Deck.kt:370]
+- [x] [Review][Patch] Seek runs synchronously on the UI thread — the progress-line callback calls `onSeekRequested` directly; `Deck.seekTo` joins the decode thread (bounded wait) and desktop MP3 seek re-decodes-and-discards from file start, freezing the UI for long tracks/late seeks [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/App.kt:523] RESOLVED 2026-11-09 (owner): closed/ignored as no longer an issue.
+- [x] [Review][Decision] Seek on a PLAYING deck produces a silence gap — the ring is flushed and decode stopped before the decoder repositions, so the render side underruns until refill; violates AC "no audible glitch or dropout". Accept brief gap, or pre-fill before swapping / short fade-out-in? — [sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/audio/Deck.kt:360] RESOLVED 2026-11-09 (owner): accept the brief silence gap as-is.
+- [x] [Review][Patch] Seek failure leaves an inconsistent deck — `Deck.seekTo` sets STOPPED with ring already flushed but keeps the decoder and never dispatches/clears state, so the UI can show PLAYING/old position until the next sync with no audio [sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/audio/Deck.kt:370] RESOLVED 2026-11-09 (owner): closed/ignored as no longer an issue.
 - [x] [Review][Defer] Ring `clear()` from the control thread while the render thread consumes [platformAudio/src/desktopMain/kotlin/com/ocbpautomixer/audio/DesktopAudioEngine.kt:648] — deferred, SPSC ownership race; no observed failure, needs an engine-side flush flag design
 - [x] [Review][Defer] Android native seek path never build/device-verified per Dev Agent Record [platformAudio/src/androidMain/cpp/OboeEngine.cpp:1] — deferred, needs Fold7 instrumented run
 - [x] [Review][Defer] No UI test for tap/drag gesture → seek frame mapping [composeApp/src/commonMain/kotlin/com/ocbpautomixer/app/DeckColumn.kt:1151] — deferred, controller/Deck seek covered; gesture math untested

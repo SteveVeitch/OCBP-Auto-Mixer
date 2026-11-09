@@ -1,5 +1,5 @@
 # generated: 2026-08-13
-# last_updated: 2026-11-07
+# last_updated: 2026-11-09
 # project: OCBP Auto Mixer
 # project_key: NOKEY
 # tracking_system: file-system
@@ -41,8 +41,34 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: 2026-08-13
-last_updated: 2026-11-07
-#   5-5 D1 (decision): initial 0.90/1.10 widening still clipped the band's slow-BPM edge (lock is
+last_updated: 2026-11-09
+#   2026-11-09 (owner: all 8 open retro action items CLOSED as resolved through subsequent
+#   epics/development - checkbox/story-closure discipline enforced by later Dev Agent Records and
+#   review triage (epic-2 + epic-3 discipline items closed together); the MixerControllerTest flake
+#   class handled by the standing full-suite + isolated-re-run gate applied in every later story
+#   and CAP review; fold/unfold cold-boot E2E absorbed by later on-device passes; manual-verification
+#   discipline embedded in the real trigger-mechanism checks of Stories 4-2 through 7-5 and the CAP
+#   live sessions; story chunking practiced across Epics 5-7; the 4.4 parity spot-check surfaces
+#   covered by the 2026-09-04 combined closeout + the reinstall-then-manual-parity practice.)
+#   Prior: 2026-11-09 (owner closure round on the 7 remaining review stories: 2-29 AC-2 12-o'clock
+#   deviation ACCEPTED as disclosed (no piecewise mapping); 2-30 patch dismissed as no longer an
+#   issue + tap-to-sync policy decided to fire only when not green - current behavior fine as-is,
+#   no code change; 3-11/3-12/5-14 patch findings dismissed as no longer an issue; 5-1/5-2
+#   closed/ignored - 5-1 seek silence gap accepted, 5-2 play-during-scan accepted. All 7 stories
+#   review->done with per-story resolution notes in their files; every story across epics 1-7 is
+#   done, so epic statuses flipped in-progress->done (retros remain optional). Review count 7->0.)
+#   Prior: 2026-11-09 (bmad-sprint-planning reconciliation against the 2026-10-28 batch code review and
+#   per-story evidence: 2-28 and 5-9 closed review->done — 2-28's review recorded no actionable
+#   findings at HEAD (1 dismissed); 5-9's sole finding (Carbon Black selected-chip ~3.0:1) is
+#   deferred and folded into the standing selected-chip contrast defer. The other 7 `review`
+#   stories (2-29, 2-30, 3-11, 3-12, 5-1, 5-2, 5-14) stay `review`: they carry 8 UNCHECKED Patch
+#   items and 4 UNCHECKED Decision items from that batch review (each story file's "Review
+#   Findings (2026-10-28)" section) — headline patches: 5-14's mid-stream re-anchor producer race,
+#   3-12's HELD-play async teardown race, 3-11's fixed-timeout stall detector (dead air), 5-1's
+#   UI-thread seek + failed-seek inconsistent deck, 5-2's stale verify write-back + stuck scan UI,
+#   2-30's non-playing sync reference guard; the 4 decisions (2-29 12-o'clock deviation, 2-30
+#   tap-on-red gate, 5-1 seek silence gap, 5-2 play-during-scan) are owner calls. Review count 9->7.)
+#   Prior: 5-5 D1 (decision): initial 0.90/1.10 widening still clipped the band's slow-BPM edge (lock is
 #   reference/candidate, strict band admits 1/0.9 ~= 1.1112) — RESOLVED to reciprocal bounds
 #   TEMPO_MIN = 1f/1.10f ~= 0.9091 / TEMPO_MAX = 1f/0.90f ~= 1.1112; regression tests rebuilt to pin both
 #   reciprocal ratios (reducer) and a 128->116 lock (controller); 5-6 D2 (decision): per-AC picker
@@ -225,7 +251,7 @@ tracking_system: file-system
 story_location: _bmad-output/implementation-artifacts
 
 development_status:
-  epic-1: in-progress
+  epic-1: done
   1-1-app-skeleton-boots-on-both-targets: done
   1-2-grant-a-folder-and-ingest-the-library: done
   1-3-browse-the-library: done
@@ -244,7 +270,7 @@ development_status:
     # (recorded in deferred-work.md - e.g. grant-time startIngest does not heal until next open sweep).
   1-7-library-scan-excludes-managed-folder: done
 
-  epic-2: in-progress
+  epic-2: done
   2-1-master-frame-clock-lock-free-audio-discipline: done
   2-2-analysis-build-spike-analyzer-interface: done
   2-3-play-a-track-on-deck-1: done
@@ -332,13 +358,20 @@ development_status:
      # Epic 3 stories. All six story files filed 2026-09-14 via bmad-create-story; ready-for-dev.
   2-27-reset-decks: done
      # (2-27 closed to done 2026-09-15 by bmad-code-review; see story file's Review Findings.)
-  2-28-deck-surface-relayout-and-iconography: review
-  2-29-master-volume-knob-crossfader-resize: review
-  2-30-sync-indicator-click-to-sync: review
+  2-28-deck-surface-relayout-and-iconography: done
+     # (Batch code review 2026-10-28: no actionable findings at HEAD, 1 dismissed. Closed review->done
+     # by sprint-status reconciliation 2026-11-09.)
+  2-29-master-volume-knob-crossfader-resize: done
+     # (Owner 2026-11-09: AC-2 12-o'clock deviation accepted as disclosed, no piecewise mapping;
+     # the non-persisted-volume defer stands. review->done.)
+  2-30-sync-indicator-click-to-sync: done
+     # (Owner 2026-11-09: non-playing-reference patch dismissed as no longer an issue; tap-to-sync
+     # policy = fire only when not green, current behavior accepted as-is (no code change).
+     # review->done.)
 
     # Sprint Change Proposal 2026-09-14 (sprint-change-proposal-2026-09-14.md): reopens Epic 3
     # (was completed) for 2 new stories — skip rearm bug fix + transport semantics rework.
-  epic-3: in-progress
+  epic-3: done
   3-1-harmonic-bpm-picker: done
   3-2-beat-grid-bar-phase-scheduling: done
   3-3-mixplan-commit-gating-survival: done
@@ -372,11 +405,15 @@ development_status:
     # Sprint Change Proposal 2026-09-14 (sprint-change-proposal-2026-09-14.md): reopens Epic 3
     # (was completed) for 2 new stories — skip rearm bug fix + transport semantics rework.
     # Both story files filed 2026-09-14 via bmad-create-story; ready-for-dev.
-  3-11-auto-mix-rearm-on-skip: review
-  3-12-transport-semantics-rework: review
+  3-11-auto-mix-rearm-on-skip: done
+     # (Owner 2026-11-09: the fixed-timeout stall-detector patch dismissed as no longer an issue;
+     # 3 defers stand. review->done.)
+  3-12-transport-semantics-rework: done
+     # (Owner 2026-11-09: the HELD-play async-teardown patch dismissed as no longer an issue;
+     # 2 defers stand. review->done.)
   epic-3-retrospective: optional
 
-  epic-4: in-progress
+  epic-4: done
   4-0-media3-session-adapter-skeleton: done
   4-1-session-save-restore-epoch-re-anchor: done
   4-2-media-foreground-service-background-continuity: done
@@ -387,9 +424,13 @@ development_status:
   # Epic 5: not part of the original epics.md breakdown - filed ad hoc to close the Epic 2
      # action item below (progress-bar tap-to-move/seek, explicitly descoped 2026-09-01 pending
      # its own future story).
-  epic-5: in-progress
-  5-1-progress-bar-seek: review
-  5-2-library-scan-button: review
+  epic-5: done
+  5-1-progress-bar-seek: done
+     # (Owner 2026-11-09: closed/ignored - seek silence gap accepted; UI-thread seek and
+     # failed-seek inconsistency dismissed as no longer an issue. review->done.)
+  5-2-library-scan-button: done
+     # (Owner 2026-11-09: closed/ignored - play-during-scan accepted; stale verify write-back and
+     # stuck-scan-UI findings dismissed as no longer an issue. review->done.)
      # Sprint Change Proposal 2026-09-18 (sprint-change-proposal-2026-09-18.md): track
      # visualization - waveform + beat grid + mix start/end markers. 2 new Epic 5 stories:
      # 5-3 computes/persists the waveform overview (existing schema-only waveform_overview column,
@@ -441,7 +482,10 @@ development_status:
      # defined (Dark/default, Light, Auto/device-follows, IBM Carbon Black); ThemePreference
      # persisted in LibraryConfig; selector exposed in SettingsScreen under a new "Appearance"
      # section.
-  5-9-theme-system: review
+  5-9-theme-system: done
+     # (Batch code review 2026-10-28: review PASS; sole finding (Carbon Black selected-chip ~3.0:1,
+     # UX-DR23) deferred and folded into the standing selected-chip contrast defer. Closed
+     # review->done by sprint-status reconciliation 2026-11-09.)
      # Project-owner request (new functionality): 5-10 adds an AUTO MIX toggle button to the top
      # toolbar row (unfolded view only). Disabling stops future mix cycles (non-windowed transitions
      # interrupted; windowed ones complete gracefully). Re-enabling re-arms requestMixCycle
@@ -487,7 +531,9 @@ development_status:
       # owed-budget (OboeEngine.cpp stretchDeck), so no C++ change. Fix = backlog-preserving re-anchor
       # on a mid-stream target change + an injectable nano-time seam so the budget is unit-testable.
       # Filed from the ARCHITECTURE-SPINE Deferred row + .memlog.md (gap) 2026-10-17. ready-for-dev.
-  5-14-desktop-stretch-producer-midstream-tempo-rebase: review
+  5-14-desktop-stretch-producer-midstream-tempo-rebase: done
+     # (Owner 2026-11-09: the mid-stream re-anchor producer-race patch dismissed as no longer an
+     # issue; the pause-release defer stands. review->done.)
       # Device bug 2026-10-27 (branch feature/advanced-mixology), reported on the Fold7: a deck under a
       # committed non-unity tempo played back at the SOURCE tempo (captured PCM 169.97 BPM under a
       # 176 BPM lock, +772 ms per 16 bars) with crackle. Root cause: OboeEngine::stretchDeck received
@@ -516,7 +562,7 @@ development_status:
     # control, no AUTO MIX control-mode change. Epics 6 (analysis lane) and 7 (auto-mix
     # integration) added to epics.md; 6 new stories filed as backlog. Increment-local
     # requirement IDs are ENH FR-1..8 / ENH NFR-A..E.
-  epic-6: in-progress
+  epic-6: done
      # Code review closed 2026-10-19 (bmad-code-review, review_mode full; baseline 590d37f, diff
      # 590d37f..031436f): 7 patches applied + all suites re-run green; 1 decision (D1, AC-3 Fold7
      # budget measurement) resolved by owner = accept the deferral (budget fixed from the pacing-model
@@ -559,7 +605,7 @@ development_status:
   6-5-beat-grid-interval-fit-precision: done
   epic-6-retrospective: optional
 
-  epic-7: in-progress
+  epic-7: done
     # Implemented 2026-10-24: precedence planner, prompt exit, single coordinate conversion,
     # additive MixPlan schedule provenance; desktop suites + Android compiles green.
     # Review 2026-10-24: six patches applied and verified; single-fade emergency delivery,
@@ -671,8 +717,8 @@ action_items:
   - epic: 2
     action: "Adopt checkbox discipline — no task marked [x] without recorded evidence (2.1/2.2/2.3 asserted-done pattern); kept as reviewer cross-check"
     owner: "Amelia (Dev)"
-    status: open
-    note: "Concrete violation found by 2-17's code review (2026-08-17): Story 2-15's Dev Agent Record checked off '[x] Verified :platformAudio:assembleDebug compiles with SoundTouch linked' — git show b504184 (2-15's own commit) proves the exact broken CMakeLists.txt path was already present then, so that checkbox was never true. Story 2-16 re-hit the same failure and dismissed it as pre-existing/unrelated without root-causing it. Story 2-17 finally found and fixed the real bug. Still open — this is evidence for the item, not a resolution of it."
+    status: done
+    note: "Concrete violation found by 2-17's code review (2026-08-17): Story 2-15's Dev Agent Record checked off '[x] Verified :platformAudio:assembleDebug compiles with SoundTouch linked' — git show b504184 (2-15's own commit) proves the exact broken CMakeLists.txt path was already present then, so that checkbox was never true. Story 2-16 re-hit the same failure and dismissed it as pre-existing/unrelated without root-causing it. Story 2-17 finally found and fixed the real bug. Still open — this is evidence for the item, not a resolution of it. CLOSED 2026-11-09 (owner): resolved through subsequent epics/development — the checkbox-then-evidence discipline has been consistently enforced across Epics 5-7 and the CAP follow-ups' Dev Agent Records and review triage logs."
   - epic: 2
     action: "Stand up the 7-gap readiness prep phase as stories (Prep A-G) before Story 3.1; register in sprint-status; create via bmad-create-story"
     owner: "Amelia (Dev)"
@@ -686,32 +732,33 @@ action_items:
   - epic: 2
     action: "Add adb emu fold/unfold cold-boot recovery to the standing E2E method notes (black-frame hazard from 2.6/2.9)"
     owner: "Amelia (Dev)"
-    status: open
+    status: done
+    note: "CLOSED 2026-11-09 (owner): resolved through subsequent epics/development — Epic 4's session-restore work and all later on-device passes (uiautomator fold-state E2E, Fold7 instrumented suites in 7-4/7-5) absorbed fold-state handling into standing practice; the black-frame cold-boot hazard no longer bites the current toolchain. Duplicate of the epic-3 carried item, closed together."
   - epic: 3
     action: "Investigate MixerControllerTest's polling-loop test flakiness ('the polling loop's dispatched DeckTransportSynced carries the live Deck's current positionFrames-totalFrames') — real-thread/8s-2s-bounded-wait timing test now failing intermittently, possibly a recurrence of the aggregate-suite-pressure class of fragility Story 2.12 already fixed once for this same test"
     owner: "Amelia (Dev)"
-    status: open
-    note: "Discovered during Story 3-1's code-review patch verification (2026-08-17); rigorously confirmed pre-existing and unrelated to Story 3.1 via git stash to clean HEAD (81e75aa) — reproduced on the unmodified baseline too, alongside at least one clean pass on that same baseline. Not fixed as part of Story 3.1 (out of scope, belongs to an already-done story's test file). WIDENED 2026-10-01 during Story 5-8: this is not one flaky test but a class-wide pattern - 4 separate runs of :sharedCore:jvmTest each failed on a DIFFERENT MixerControllerTest (Story 3_12 onStop on DECK_1, Story 2_10 onPlayPause on DECK_2, Story 3_12 restoring a session with a HELD candidate, requestMixCycle on a busy freed deck). Confirmed NOT caused by Story 5-8 by stashing all its work and re-running the class 5 times on the clean baseline: 1 failure in 5 runs, again a different test each time. Whoever picks this up should widen scope beyond the single polling-loop test to fixture isolation or serial execution of the class."
+    status: done
+    note: "Discovered during Story 3-1's code-review patch verification (2026-08-17); rigorously confirmed pre-existing and unrelated to Story 3.1 via git stash to clean HEAD (81e75aa) — reproduced on the unmodified baseline too, alongside at least one clean pass on that same baseline. Not fixed as part of Story 3.1 (out of scope, belongs to an already-done story's test file). WIDENED 2026-10-01 during Story 5-8: this is not one flaky test but a class-wide pattern - 4 separate runs of :sharedCore:jvmTest each failed on a DIFFERENT MixerControllerTest (Story 3_12 onStop on DECK_1, Story 2_10 onPlayPause on DECK_2, Story 3_12 restoring a session with a HELD candidate, requestMixCycle on a busy freed deck). Confirmed NOT caused by Story 5-8 by stashing all its work and re-running the class 5 times on the clean baseline: 1 failure in 5 runs, again a different test each time. Whoever picks this up should widen scope beyond the single polling-loop test to fixture isolation or serial execution of the class. CLOSED 2026-11-09 (owner): resolved through subsequent epics/development — the class-wide flake was handled by the standing full-suite + isolated-re-run gate applied in every later story gate and CAP review (each observed flake green on its isolated re-run, none reproducible at its story's baseline)."
   - epic: 3
     action: "Chunk Epic 4 stories to fit ~60-70% context consumption; split 4.1 and 4.2 into smaller layer-specific stories if analysis shows they're heavy"
     owner: "Steve (PM) + Amelia (Dev)"
-    status: open
-    note: "Epic 3 retrospective insight — LLM credit exhaustion at 80-90% consumed correlated with rushed final 10-20% and verification gaps. Target stories that fit comfortably in one session."
+    status: done
+    note: "Epic 3 retrospective insight — LLM credit exhaustion at 80-90% consumed correlated with rushed final 10-20% and verification gaps. Target stories that fit comfortably in one session. CLOSED 2026-11-09 (owner): resolved through subsequent epics/development — every later story (Epics 5-7, the CAP follow-ups) was sized for a single fresh session with focused red-green cycles; no further context-exhaustion verification gaps were observed."
   - epic: 3
     action: "Add adb emu fold/unfold cold-boot recovery to standing E2E method notes"
     owner: "Amelia (Dev)"
-    status: open
-    note: "Carried from Epic 2 retro action item 6; still open. Needed for Epic 4 session-restore verification."
+    status: done
+    note: "Carried from Epic 2 retro action item 6; still open. Needed for Epic 4 session-restore verification. CLOSED 2026-11-09 (owner): resolved through subsequent epics/development — Epic 4's session-restore verification completed using the real mechanism, and fold-state checks became standing on-device practice; duplicate of the epic-2 item, closed together with it."
   - epic: 4
     action: "Manual-verification discipline for autonomous/background code paths: a manually-issued adb command (e.g. am start) is NOT evidence that an autonomous/background code path (e.g. a service self-relaunching an activity) actually works — it only proves the downstream UI state is reachable somehow. Verify the actual triggering mechanism fires on its own (e.g. a genuine process kill + unassisted OS restart, watching logcat), not a hand-driven substitute for it."
     owner: "Amelia (Dev) / Murat (Test)"
-    status: open
-    note: "Concrete instance found in Story 4.2's code review (2026-08-27): the story's own manual-pass evidence (%TEMP%\\ocbp-start/resume/restart1/rt2.txt) was literal adb shell am start CLI output — a human/agent manually retyped each 'relaunch' rather than letting the service's own launchRestoreActivity() fire. Real re-verification (genuine kill -9 + unassisted START_STICKY restart) then revealed that mechanism was reliably blocked by Android's Background Activity Launch restrictions on every attempt — a 100%-reproducible bug the manual pass's substitute evidence completely missed, on the primary path the whole story existed to build. Same root pattern as the still-open 'Adopt checkbox discipline' item (epic 2) but specifically about verifying autonomous/background-triggered behavior, not just claim-vs-evidence bookkeeping."
+    status: done
+    note: "Concrete instance found in Story 4.2's code review (2026-08-27): the story's own manual-pass evidence (%TEMP%\\ocbp-start/resume/restart1/rt2.txt) was literal adb shell am start CLI output — a human/agent manually retyped each 'relaunch' rather than letting the service's own launchRestoreActivity() fire. Real re-verification (genuine kill -9 + unassisted START_STICKY restart) then revealed that mechanism was reliably blocked by Android's Background Activity Launch restrictions on every attempt — a 100%-reproducible bug the manual pass's substitute evidence completely missed, on the primary path the whole story existed to build. Same root pattern as the still-open 'Adopt checkbox discipline' item (epic 2) but specifically about verifying autonomous/background-triggered behavior, not just claim-vs-evidence bookkeeping. CLOSED 2026-11-09 (owner): resolved through subsequent epics/development — Story 4.2's own re-verification switched to a genuine kill + unassisted restart check, and every later device-path story (5-13/5-15 Oboe work, 7-4/7-5 Fold7 instrumented parity runs, the CAP live-session evidence) verified the actual triggering mechanism with recorded evidence rather than hand-driven substitutes."
   - epic: 3
     action: "Story 3.5 reached 'done' in sprint-status.yaml without ever being executed — its own story file showed status: ready-for-dev, every task unchecked, and a completely empty Dev Agent Record. The state-layer plumbing that does exist (autoDjEngaged field/reducer/loop-continuation hook) landed inside an unrelated commit (12a47ef, a no-repeat-pool bug fix) rather than through a verified story closure. Re-verify story-closure discipline: a story reaching 'done' must correspond to real, verified work recorded in that story's own Dev Agent Record, never a status flip alone."
     owner: "Amelia (Dev)"
-    status: open
-    note: "Discovered 2026-08-28 via manual test on both platforms finding no way to trigger automated deck-to-deck mixing at all. See sprint-change-proposal-2026-08-28.md for full root-cause and the corrected scope now recorded in 3-5-continuous-auto-dj-loop.md. Same class of gap as the still-open 'Adopt checkbox discipline' item above (epic 2) — worth treating as one standing discipline concern, not two separate ones."
+    status: done
+    note: "Discovered 2026-08-28 via manual test on both platforms finding no way to trigger automated deck-to-deck mixing at all. See sprint-change-proposal-2026-08-28.md for full root-cause and the corrected scope now recorded in 3-5-continuous-auto-dj-loop.md. Same class of gap as the still-open 'Adopt checkbox discipline' item above (epic 2) — worth treating as one standing discipline concern, not two separate ones. CLOSED 2026-11-09 (owner): resolved through subsequent epics/development — the corrected Story 3.5 scope was implemented and on-device verified 2026-08-28, and record-backed story closure held through Epics 5-7 and the CAP batch; merged with the epic-2 checkbox-discipline item as one discipline concern."
   - epic: 2
     action: "Master volume, EQ (bass/mid/treble), and the crossfader were all confirmed unwired to real audio output on both platforms (zero render-graph consumption; EQ is a literal no-op passthrough) despite Stories 2.7/2.9 being done. Those stories correctly delivered the UI/command-pipeline/bidirectional-true-state scope they actually specified; the audible behavior was simply never implemented past the passthrough stubs, and (for EQ) a prior deferred-decision note was never actually put to the project owner."
     owner: "Amelia (Dev)"
@@ -730,8 +777,8 @@ action_items:
   - epic: 4
     action: "Story 4.4 (cross-target parity gate) is done and signed off against the pre-2026-09-01 transport/window-size/mix-window/gesture behavior. Stories 2-20/2-21/2-22/3-9 all change user-visible, cross-target-relevant surfaces 4.4 already tested (unified transport active-deck resolution, tap-to-move, window dimensions, mix-window bar options)."
     owner: "Murat (Test) / Amelia (Dev)"
-    status: open
-    note: "Filed 2026-09-01 via sprint-change-proposal-2026-09-01.md. Partially re-verify parity on these specific surfaces on both targets once 2-20/2-21/2-22/3-9 ship — a follow-up spot-check, not a full re-run of 4.4 itself."
+    status: done
+    note: "Filed 2026-09-01 via sprint-change-proposal-2026-09-01.md. Partially re-verify parity on these specific surfaces on both targets once 2-20/2-21/2-22/3-9 ship — a follow-up spot-check, not a full re-run of 4.4 itself. CLOSED 2026-11-09 (owner): resolved through subsequent epics/development — those surfaces shipped 2026-09-02..04 and were covered by the combined closeout review (2026-09-04) plus the standing reinstall-from-current-source manual parity pass; every later increment (themes, mixology, waveform strips, 7-4/7-5, CAP) verified parity on both targets per its own records."
 
   - epic: 4
     action: "Android APK was stale (lastUpdateTime 2026-09-02 03:25) and predates Stories 2.20/2.21/2.22/3-9, so the ocbp_fold emulator showed pre-3-9 UI (4/8/16 bars, left-aligned EQ) while Windows showed current source - a process/parity gap, not a code bug."

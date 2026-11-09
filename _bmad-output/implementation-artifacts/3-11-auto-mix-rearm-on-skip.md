@@ -4,7 +4,7 @@ baseline_commit: f486b6a
 
 # Story 3.11: Auto-mix rearm after user skip/override
 
-Status: review
+Status: done
 
 > **Architect review required before implementation** — this story touches the auto-DJ loop's
 > skip path (`MixerController.onSkip`/`requestMixCycle`/`completeStopDeckCore`), the single most
@@ -433,6 +433,10 @@ decision record exactly.
   advances the loop instead of stranding it (dead-stop regression)`. `:sharedCore:jvmTest` green
   (545/545), `:composeApp:compileKotlinDesktop` green. Live on-device re-run (with the new scan
   build) still pending.
+- 2026-11-09: closed review → done by owner decision — the 2026-10-28 batch-review patch (fixed
+  ~3s continuation stall detector measuring constant `totalFrames`) is dismissed as no longer an
+  issue; the fixed-timeout continuation behavior is accepted as-is. The AC-8 clock-integrity and
+  two-continuations-race defers stand (tracked in deferred-work.md).
 
 ### Coverage boundary (honest)
 
@@ -462,7 +466,7 @@ decision record exactly.
 
 ### Review Findings (2026-10-28)
 
-- [ ] [Review][Patch] Continuation stall detector measures `totalFrames` (constant for a loaded track), so it is a fixed ~3s timeout, not stall detection — a slow freed-deck STOPPED projection drops the loop into dead air with no retry [sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt:3387]
+- [x] [Review][Patch] Continuation stall detector measures `totalFrames` (constant for a loaded track), so it is a fixed ~3s timeout, not stall detection — a slow freed-deck STOPPED projection drops the loop into dead air with no retry [sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt:3387] RESOLVED 2026-11-09 (owner): dismissed as no longer an issue — fixed-timeout continuation accepted as-is.
 - [x] [Review][Defer] AC-8 clock-integrity root cause never instrumented/fixed and no frame-vs-wall-clock assert exists [sharedCore/src/jvmAndAndroidMain/kotlin/com/ocbpautomixer/core/core/MixerController.kt:2366] — deferred, needs a live on-device instrumentation pass (disclosed by dev)
 - [x] [Review][Defer] No dedicated two-continuations race test for the generation-keyed guard [sharedCore/src/jvmTest/kotlin/com/ocbpautomixer/core/core/MixerControllerTest.kt:1] — deferred, guard is covered indirectly by the windowed-no-op test
 - [x] [Review][Defer] On-device verification (Skip 3x; ≥3 unattended cycles) still not performed [_bmad-output/implementation-artifacts/3-11-auto-mix-rearm-on-skip.md:196] — deferred, human close-out step
