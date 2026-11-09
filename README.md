@@ -100,6 +100,8 @@ tools/auto-mix-diagnostics/  cross-target timing/capture diagnostics
 _bmad-output/                planning, stories, verification and run logs
 run-windows-client.bat       build/run the Windows client from source
 build-all.bat                desktop distribution + Android debug APK
+make-release.bat             release build: signed APK + Windows image zip + draft GitHub release
+tools/                       release helper scripts (stage-release.ps1, release-notes-template.md)
 ```
 
 ## Build and run
@@ -147,7 +149,18 @@ Use an update install to retain app data; uninstalling or clearing app data remo
 .\gradlew.bat :composeApp:createDistributable :composeApp:assembleDebug
 ```
 
-The desktop distribution is under `composeApp\build\compose\binaries\main\app\composeApp\`. Close a running packaged copy before rebuilding its distribution to avoid locked files.
+The desktop distribution is under `composeApp\build\compose\binaries\main\app\OCBPAutoMixer\` — a self-contained jpackage app image whose `OCBPAutoMixer.exe` bundles its own runtime (recipients need no Java installed). Close a running packaged copy before rebuilding its distribution to avoid locked files.
+
+### Releases on GitHub
+
+Release builds are made by `make-release.bat` (requires `gh` CLI authenticated). For release `X.Y.Z`:
+
+1. In `gradle.properties`, set `app.versionName` to `X.Y.Z` and bump `app.versionCode` (it must increase for every release, even a Windows-only one, or future Fold7 updates will not install over the installed app).
+2. Commit or stash your work — the script refuses a dirty tree so the release tag matches the code that was built.
+3. Run `.\make-release.bat X.Y.Z` (JDK 17 as above). It runs the desktop test suites, builds the signed Android APK and the Windows self-contained app image, stages both under the gitignored `dist\`, and creates a **draft** GitHub release `vX.Y.Z` pinned to the built commit. Optional `--skip-tests` skips the suites.
+4. Edit `dist\release-notes-vX.Y.Z.md` (copies the template from `tools\release-notes-template.md`), refresh the draft with `gh release edit vX.Y.Z --notes-file dist\release-notes-vX.Y.Z.md`, then publish it with `gh release publish vX.Y.Z`.
+
+Artifacts: `dist\OCBP-Auto-Mixer-X.Y.Z-windows-x64.zip` (just unzip and run) and `dist\OCBP-Auto-Mixer-X.Y.Z-android.apk`. The Android release key is a **gitignored self-signed keystore** (`keystore.properties` + `keystore\ocbp-release.jks`; credentials in the gitignored `keystore.properties`). Back both files up together — changing the signing key means APK updates stop installing over the existing app.
 
 ## Testing
 
@@ -197,7 +210,7 @@ See the [Story 6.5 review and final evidence](_bmad-output/test-artifacts/story-
 - **Not all grids can be promoted:** noisy/insufficient evidence, half/double-pulse locks and BPM disagreement can leave a completed weak result. Weak promotion keeps the existing committed grid, including a bad legacy grid; it does not promise to repair every track.
 - **Open review findings:** transport/HELD handling, synchronous/failed seeks, scan concurrency/cancellation/feedback, desktop stretch-producer races and some visual/accessibility behaviour remain recorded. Their presence on `master` does not mean those findings were fixed.
 - **Live audio still needs validation:** the recent approximately 12-minute Windows run exited normally but logged 20 underruns. Automated passes do not erase that observation or establish its cause.
-- **Still deferred:** YT Music companion/handoff, adaptive device latency, bundled-ffmpeg/full-format coverage, desktop FLAC, full folder re-scan/file watching, CI, production release signing and crash reporting. Phrase/outro **engine analysis is implemented**, not part of this deferred list.
+- **Still deferred:** YT Music companion/handoff, adaptive device latency, bundled-ffmpeg/full-format coverage, desktop FLAC, full folder re-scan/file watching, CI and crash reporting. Production release signing + GitHub release packaging now exist via `make-release.bat` (gitignored self-signed local keystore). Phrase/outro **engine analysis is implemented**, not part of this deferred list.
 
 The [deferred-work ledger](_bmad-output/implementation-artifacts/deferred-work.md) and per-story review records contain the detailed findings and accepted scope boundaries.
 

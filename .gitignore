@@ -50,3 +50,8 @@ _bmad-output/test-artifacts/**/test-results/
 __pycache__/
 *.pyc
 _bmad/render/
+
+# Release (make-release.bat): Android signing secrets and staged release artifacts.
+keystore.properties
+keystore/
+dist/

@@ -9,6 +9,7 @@ if errorlevel 1 (
     exit /b 1
 )
 echo.
-echo Windows app: composeApp\build\compose\binaries\main\app\composeApp\app
+echo Windows app: composeApp\build\compose\binaries\main\app\OCBPAutoMixer (OCBPAutoMixer.exe)
 echo Android APK: composeApp\build\outputs\apk\debug\composeApp-debug.apk
+echo Release builds: make-release.bat (dist\ artifacts + draft GitHub release)
 endlocal
