@@ -2540,6 +2540,20 @@ class MixerController(
         val program = activeBlendProgram
         val curve = program?.programFor(deckId)?.eq?.get(band)
         if (program == null || curve == null) {
+            if (program != null) {
+                // CAP-2 live-session fix (2026-11-09): an UNDRIVEN band inside a committed blend
+                // (e.g. an eased crossfade's bass/mid/treble - the eased programs commit no EQ
+                // curves) has NO committed curve to glide back onto - the user's value is simply
+                // authoritative for it. The honest hand-back is to RELEASE the ownership mask and
+                // NOT re-light the flag: re-engaging "band, automation engaged" with no committed
+                // curve lit the automation-glow on a control nothing drives (observed live: every
+                // easing-program takeover in the 40-minute session never handed back, because this
+                // branch skipped the release entirely). Outside a blend the pre-CAP-2 convention
+                // (the resume re-lights the flag) stays pinned by the 2-7/2-26-era tests - a
+                // state-lifecycle renegotiation is its own story.
+                releaseBlendControl(deckId, BlendControl.forBand(band))
+                return
+            }
             store.dispatch(Command.EqAutomationResumed(deckId, band))
             return
         }

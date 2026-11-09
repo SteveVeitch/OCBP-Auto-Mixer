@@ -99,6 +99,24 @@ context:
   ramps" discipline. This defect predates the story (the pre-2-26 interrupt test only asserted
   `cancelledProgramDecks`) but the readback's resurrectable mirror made user-visible; now fenced
   and pinned by the stop test.
+- Live session 2 (owner, Windows client ~40 min, 14 committed revisions, bass-swap + eased-crossfade,
+  real 175 BPM library; console archived at `_bmad-output/test-artifacts/cap2-live-session-win-2026-11-09.log`):
+  1. The readback lane worked end-to-end on real hardware (the owner's earlier confirmation).
+  2. EXPOSED live and then fixed: `resumeEqAutomation`'s no-curve hand-back branch never released the
+     ownership mask for a band the committed program does not drive — EVERY easing-program EQ
+     takeover in the session (`rev 4/10/11/13/14` mask-taken lines, all on eased crossfades) stayed
+     taken for the rest of the blend, and the branch re-lit the band flag (glow for nothing). The
+     narrowed fix releases the mask inside a committed blend but PRESERVES the out-of-blend
+     flag-re-light convention (pinned by the 2-7/2-26-era tests L961/975/997 — an out-of-blend
+     state-lifecycle renegotiation stays deferred with finding 9's class). New test pins the fixed
+     behavior (mask released + flag stays false + the user's value stands). RED evidence for this
+     one is the live log (masks never handed back), not a fixture — the pre-change code shipped with
+     the branch as-is.
+  3. Session-ending crash (owner Stop click, `NoClassDefFoundError ... $interruptArmedTransition$2$1`)
+     = OPERATIONAL, not a code defect: Gradle compiles ran DURING the live client and the
+     incremental class delete/rewrite left a lazily loaded lambda class momentarily missing under
+     the running JVM's classloader. Owner confirmed the app was closed by ear/hand ("I closed the
+     app"). Process rule going forward: no Gradle builds while a live client is testing.
 
 ## Review Triage Log
 

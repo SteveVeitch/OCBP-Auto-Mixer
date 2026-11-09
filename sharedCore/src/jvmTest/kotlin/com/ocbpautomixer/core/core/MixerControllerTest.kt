@@ -3438,6 +3438,51 @@ class MixerControllerTest {
         )
     }
 
+    /**
+     * CAP-2 live-session fix (2026-11-09): a band the committed program does NOT drive (an eased
+     * crossfade commits no EQ curves) must still HAND BACK its ownership mask after the AD-4 resume
+     * delay - and must NOT re-light the automation-engaged flag, because nothing drives it. Observed
+     * live: every easing-program take in the 40-minute session never released its mask (the old
+     * branch skipped the release and re-lit the flag for a band with no committed curve).
+     */
+    @Test
+    fun `Story 7_4 CAP-2 - a taken band with no committed curve hands its mask back without re-lighting the flag`() {
+        val fx = newMixCycleController(
+            transitionPollIntervalMs = 10L,
+            transitionMaxStalledPolls = 500,
+            automationResumeDelayMs = 20L,
+            transitionPatternSelector = { EasedCrossfadePattern },
+        )
+        fx.audioEnginePort.blendProgramsSupported = true
+        armOn(fx)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().isNotEmpty() }
+        val program = fx.audioEnginePort.activatedPrograms().last()
+        assertTrue(
+            program.programFor(DeckId.DECK_1)!!.eq.isEmpty(),
+            "the eased crossfade commits no EQ curves (the undriven-band precondition)",
+        )
+
+        fx.controller.onEqChanged(DeckId.DECK_1, EqBand.BASS, 0.9f)
+        waitUntil(timeoutMs = 8_000) {
+            fx.audioEnginePort.activatedPrograms().last().programFor(DeckId.DECK_1)!!.isOwned(BlendControl.EQ_BASS)
+        }
+        assertEquals(false, stateDeck(fx, DeckId.DECK_1).automationEngaged.getValue(ControlId.EQ_BASS))
+
+        // The hand-back releases the mask on the same revision and leaves the flag user-held:
+        // automation never drove this band, so the glow must not light for it.
+        waitUntil(timeoutMs = 8_000) {
+            val last = fx.audioEnginePort.activatedPrograms().last()
+            last.revision == program.revision &&
+                !last.programFor(DeckId.DECK_1)!!.isOwned(BlendControl.EQ_BASS)
+        }
+        assertEquals(
+            false,
+            stateDeck(fx, DeckId.DECK_1).automationEngaged.getValue(ControlId.EQ_BASS),
+            "an undriven band's hand-back must not light the automation glow for nothing",
+        )
+        assertEquals(0.9f, stateDeck(fx, DeckId.DECK_1).eq.bass, "the user's value stands; nothing rewrites it")
+    }
+
     private fun armOn(fx: MixCycleFixture) {
         val playingId = insertTrack(fx.database, "file:///p.wav")
         saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))

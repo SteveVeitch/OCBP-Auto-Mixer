@@ -1,0 +1,673 @@
+============================================
+ OCBP Auto Mixer - Windows desktop client
+============================================
+JAVA_HOME = C:\Users\steve\.gradle\jdks\eclipse_adoptium-17-amd64-windows.2
+
+Building and launching - this window stays open while the app runs.
+Closing the app window ends this script normally.
+
+Starting a Gradle Daemon, 13 busy and 1 stopped Daemons could not be reused, use --status for details
+> Task :composeApp:checkDesktopMainComposeLibrariesCompatibility
+> Task :sharedCore:kmpPartiallyResolvedDependenciesChecker
+> Task :sharedCore:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :sharedCore:generateCommonMainAppDatabaseInterface UP-TO-DATE
+> Task :sharedCore:compileKotlinJvm UP-TO-DATE
+> Task :sharedCore:compileJvmMainJava NO-SOURCE
+> Task :sharedCore:jvmProcessResources NO-SOURCE
+> Task :sharedCore:processJvmMainResources SKIPPED
+> Task :sharedCore:jvmMainClasses UP-TO-DATE
+> Task :sharedCore:jvmJar UP-TO-DATE
+> Task :platformAudio:kmpPartiallyResolvedDependenciesChecker
+> Task :platformAudio:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :platformAudio:compileKotlinDesktop UP-TO-DATE
+> Task :platformAudio:compileDesktopMainJava NO-SOURCE
+> Task :platformAudio:desktopProcessResources UP-TO-DATE
+> Task :platformAudio:processDesktopMainResources SKIPPED
+> Task :composeApp:kmpPartiallyResolvedDependenciesChecker
+> Task :platformAudio:desktopMainClasses UP-TO-DATE
+> Task :composeApp:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :platformAudio:desktopJar UP-TO-DATE
+> Task :composeApp:convertXmlValueResourcesForCommonMain NO-SOURCE
+> Task :composeApp:copyNonXmlValueResourcesForCommonMain NO-SOURCE
+> Task :composeApp:prepareComposeResourcesTaskForCommonMain NO-SOURCE
+> Task :composeApp:generateResourceAccessorsForCommonMain SKIPPED
+> Task :composeApp:convertXmlValueResourcesForDesktopMain NO-SOURCE
+> Task :composeApp:copyNonXmlValueResourcesForDesktopMain NO-SOURCE
+> Task :composeApp:prepareComposeResourcesTaskForDesktopMain NO-SOURCE
+> Task :composeApp:generateResourceAccessorsForDesktopMain SKIPPED
+> Task :composeApp:generateActualResourceCollectorsForDesktopMain SKIPPED
+> Task :composeApp:generateComposeResClass SKIPPED
+> Task :composeApp:generateExpectResourceCollectorsForCommonMain SKIPPED
+> Task :composeApp:compileKotlinDesktop UP-TO-DATE
+> Task :composeApp:compileDesktopMainJava NO-SOURCE
+> Task :composeApp:assembleDesktopMainResources UP-TO-DATE
+> Task :composeApp:desktopProcessResources UP-TO-DATE
+> Task :composeApp:processDesktopMainResources SKIPPED
+> Task :composeApp:desktopMainClasses UP-TO-DATE
+> Task :composeApp:desktopJar UP-TO-DATE
+> Task :composeApp:prepareAppResources NO-SOURCE
+
+> Task :composeApp:run
+[OCBP-MIX] OCBP Auto Mixer desktop starting (mix-patterns instrumentation build)
+Nov 09, 2026 5:38:58 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+INFO: MIX CYCLE: interruptArmedTransition (generation 1) — cancelled armed job=false, revoking envelopes
+Nov 09, 2026 5:39:50 AM com.ocbpautomixer.core.core.MixerControllerKt logObs[OCBP-MIX] MIX CYCLE: interruptArmedTransition (generation 2) — cancelled armed job=false, revoking envelopes
+
+INFO: MIX CYCLE: interruptArmedTransition (generation 2) — cancelled armed job=false, revoking envelopes
+Nov 09, 2026 5:40:21 AM com.ocbpautomixer.core.core.MixerControllerKt logObs[OCBP-MIX] MIX CYCLE: armed Pretender - Emily Makis & Pola & Bryson (BPM 175.08, deck tempo 1.00) -> Juicy Lips - Skrimor (BPM 175.29, locked to 1.00)
+  pattern=bass-swap (Bass Swap)  mixWindow=16 bars  preRoll(R)=780918 (16.3s)
+  transition start at 7623962 (158.8s) on playing deck, window through 8682522 (180.9s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=7623962 (158.8s)
+    playing gain: 1.00 -> 1.00 over 7623962 (158.8s) .. 8153242 (169.9s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 529280 (11.0s)
+    playing EQ: none
+    incoming EQ: bass 0.40 -> 0.40 over 0 (0.0s) .. 529280 (11.0s)
+
+INFO: MIX CYCLE: armed Pretender - Emily Makis & Pola & Bryson (BPM 175.08, deck tempo 1.00) -> Juicy Lips - Skrimor (BPM 175.29, locked to 1.00)
+  pattern=bass-swap (Bass Swap)  mixWindow=16 bars  preRoll(R)=780918 (16.3s)
+  transition start at 7623962 (158.8s) on playing deck, window through 8682522 (180.9s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=7623962 (158.8s)
+    playing gain: 1.00 -> 1.00 over 7623962 (158.8s) .. 8153242 (169.9s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 529280 (11.0s)
+    playing EQ: none
+    incoming EQ: bass 0.40 -> 0.40 over 0 (0.0s) .. 529280 (11.0s)
+  phase[1] start=8153242 (169.9s)  phase[1] start=8153242 (169.9s)
+    playing gain: 1.00 -> 0.00 over 8153242 (169.9s) .. 8682522 (180.9s)
+
+    playing gain: 1.00 -> 0.00 over 8153242 (169.9s) .. 8682522 (180.9s)
+    incoming gain: 0.80 -> 1.00 over 529280 (11.0s) .. 1058560 (22.1s)
+    incoming gain: 0.80 -> 1.00 over 529280 (11.0s) .. 1058560 (22.1s)
+    playing EQ: bass 0.50 -> 0.40 over 8153242 (169.9s) .. 8682522 (180.9s)
+    playing EQ: bass 0.50 -> 0.40 over 8153242 (169.9s) .. 8682522 (180.9s)
+    incoming EQ: bass 0.40 -> 0.50 over 529280 (11.0s) .. 1058560 (22.1s)    incoming EQ: bass 0.40 -> 0.50 over 529280 (11.0s) .. 1058560 (22.1s)
+Nov 09, 2026 5:40:21 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+
+INFO: MIX CYCLE: blend program revision 1 activated — release/every phase is render-committed
+[OCBP-MIX] MIX CYCLE: blend program revision 1 activated — release/every phase is render-committed
+Nov 09, 2026 5:42:29 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: program released deck DECK_2 at observed frame 7623962
+[OCBP-MIX] stretch setTempo(0.99882406) applied for DECK_2 (pacing consume=elapsed*48000*0.99882406)
+INFO: MIX CYCLE: program released deck DECK_2 at observed frame 7623962
+[OCBP-MIX] deck decode-ahead RECOVERY resync after ArrayIndexOutOfBoundsException (attempt 1, resync=8734663)
+[OCBP-MIX] deck decode-ahead CLEAN END OF STREAM via no-progress resync (attempt 2, resync=8734663)
+Nov 09, 2026 5:42:51 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: transition complete at 8682522 (180.9s) — stopping deck DECK_1, revoking envelopes
+[OCBP-MIX] MIX CYCLE: transition complete at 8682522 (180.9s) — stopping deck DECK_1, revoking envelopes
+[OCBP-MIX] MIX CYCLE: armed Juicy Lips - Skrimor (BPM 175.29, deck tempo 1.00) -> 7. TURNO - FINAL BOSS (BONUS LEVELS) - null (BPM 175.24, locked to 1.00)
+Nov 09, 2026 5:42:52 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: armed Juicy Lips - Skrimor (BPM 175.29, deck tempo 1.00) -> 7. TURNO - FINAL BOSS (BONUS LEVELS) - null (BPM 175.24, locked to 1.00)
+  pattern=bass-swap (Bass Swap)  mixWindow=16 bars  preRoll(R)=1054564 (22.0s)
+  transition start at 9528690 (198.5s) on playing deck, window through 10588402 (220.6s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=9528690 (198.5s)
+    playing gain: 1.00 -> 1.00 over 9528690 (198.5s) .. 10058546 (209.6s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 529856 (11.0s)
+    playing EQ: none
+    incoming EQ: bass 0.40 -> 0.40 over 0 (0.0s) .. 529856 (11.0s)
+  phase[1] start=10058546 (209.6s)
+    playing gain: 1.00 -> 0.00 over 10058546 (209.6s) .. 10588402 (220.6s)
+    incoming gain: 0.80 -> 1.00 over 529856 (11.0s) .. 1059712 (22.1s)
+    playing EQ: bass 0.50 -> 0.40 over 10058546 (209.6s) .. 10588402 (220.6s)  pattern=bass-swap (Bass Swap)  mixWindow=16 bars  preRoll(R)=1054564 (22.0s)
+  transition start at 9528690 (198.5s) on playing deck, window through 10588402 (220.6s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=9528690 (198.5s)
+    playing gain: 1.00 -> 1.00 over 9528690 (198.5s) .. 10058546 (209.6s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 529856 (11.0s)
+    playing EQ: none
+    incoming EQ: bass 0.40 -> 0.40 over 0 (0.0s) .. 529856 (11.0s)
+  phase[1] start=10058546 (209.6s)
+    playing gain: 1.00 -> 0.00 over 10058546 (209.6s) .. 10588402 (220.6s)
+
+    incoming EQ: bass 0.40 -> 0.50 over 529856 (11.0s) .. 1059712 (22.1s)
+Nov 09, 2026 5:42:52 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 2 activated — release/every phase is render-committed
+    incoming gain: 0.80 -> 1.00 over 529856 (11.0s) .. 1059712 (22.1s)
+    playing EQ: bass 0.50 -> 0.40 over 10058546 (209.6s) .. 10588402 (220.6s)
+    incoming EQ: bass 0.40 -> 0.50 over 529856 (11.0s) .. 1059712 (22.1s)
+[OCBP-MIX] MIX CYCLE: blend program revision 2 activated — release/every phase is render-committed
+[OCBP-MIX] MIX CYCLE: program released deck DECK_1 at observed frame 9528690Nov 09, 2026 5:45:48 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: program released deck DECK_1 at observed frame 9528690
+
+[OCBP-MIX] deck decode-ahead RECOVERY resync after ArrayIndexOutOfBoundsException (attempt 1, resync=10587850)
+[OCBP-MIX] deck decode-ahead CLEAN END OF STREAM via no-progress resync (attempt 2, resync=10587850)
+Nov 09, 2026 5:46:10 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: transition complete at 10588402 (220.6s) — stopping deck DECK_2, revoking envelopes
+INFO: MIX CYCLE: transition complete at 10588402 (220.6s) — stopping deck DECK_2, revoking envelopes
+Nov 09, 2026 5:46:10 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: armed 7. TURNO - FINAL BOSS (BONUS LEVELS) (BPM 175.24, deck tempo 1.00) -> Action - Primate & AC13 (BPM 174.89, locked to 1.00)
+INFO: MIX CYCLE: armed 7. TURNO - FINAL BOSS (BONUS LEVELS) (BPM 175.24, deck tempo 1.00) -> Action - Primate & AC13 (BPM 174.89, locked to 1.00)
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=299677 (6.2s)
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=299677 (6.2s)
+  transition start at 7536819 (157.0s) on playing deck, window through 8590323 (179.0s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  transition start at 7536819 (157.0s) on playing deck, window through 8590323 (179.0s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=7536819 (157.0s)
+  phase[0] start=7536819 (157.0s)
+    playing gain: 1.00 -> 1.00 over 7536819 (157.0s) .. 8063571 (168.0s)
+    playing gain: 1.00 -> 1.00 over 7536819 (157.0s) .. 8063571 (168.0s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 526752 (11.0s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 526752 (11.0s)
+    playing EQ: none
+    incoming EQ: none
+    playing EQ: none
+    incoming EQ: none
+  phase[1] start=8063571 (168.0s)
+    playing gain: 1.00 -> 0.00 over 8063571 (168.0s) .. 8590323 (179.0s)
+    incoming gain: 0.80 -> 1.00 over 526752 (11.0s) .. 1053504 (21.9s)
+    playing EQ: none
+  phase[1] start=8063571 (168.0s)
+    playing gain: 1.00 -> 0.00 over 8063571 (168.0s) .. 8590323 (179.0s)
+    incoming EQ: none
+[OCBP-MIX] MIX CYCLE: blend program revision 3 activated — release/every phase is render-committed
+    incoming gain: 0.80 -> 1.00 over 526752 (11.0s) .. 1053504 (21.9s)
+    playing EQ: none
+    incoming EQ: none
+Nov 09, 2026 5:46:10 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 3 activated — release/every phase is render-committed
+Nov 09, 2026 5:48:25 AM com.ocbpautomixer.core.core.MixerControllerKt logObs[OCBP-MIX] MIX CYCLE: program released deck DECK_2 at observed frame 7536819
+[OCBP-MIX] stretch setTempo(1.0010773) applied for DECK_2 (pacing consume=elapsed*48000*1.0010773)
+
+INFO: MIX CYCLE: program released deck DECK_2 at observed frame 7536819
+[OCBP-MIX] deck decode-ahead CLEAN END OF STREAM (no exception)
+Nov 09, 2026 5:48:47 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: transition complete at 8590323 (179.0s) — stopping deck DECK_1, revoking envelopes
+INFO: MIX CYCLE: transition complete at 8590323 (179.0s) — stopping deck DECK_1, revoking envelopes
+Nov 09, 2026 5:48:47 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: armed Action - Primate & AC13 (BPM 174.89, deck tempo 1.00) -> BADMAN - CHOPPAZ & Julien-B (BPM 174.89, locked to 1.00)
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=531255 (11.1s)
+  transition start at 6641158 (138.4s) on playing deck, window through 7698502 (160.4s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=6641158 (138.4s)
+    playing gain: 1.00 -> 1.00 over 6641158 (138.4s) .. 7169830 (149.4s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 528672 (11.0s)
+    playing EQ: none
+    incoming EQ: none
+  phase[1] start=7169830 (149.4s)
+    playing gain: 1.00 -> 0.00 over 7169830 (149.4s) .. 7698502 (160.4s)
+    incoming gain: 0.80 -> 1.00 over 528672 (11.0s) .. 1057344 (22.0s)
+    playing EQ: none
+    incoming EQ: none
+[OCBP-MIX] MIX CYCLE: blend program revision 4 activated — release/every phase is render-committed
+INFO: MIX CYCLE: armed Action - Primate & AC13 (BPM 174.89, deck tempo 1.00) -> BADMAN - CHOPPAZ & Julien-B (BPM 174.89, locked to 1.00)
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=531255 (11.1s)
+  transition start at 6641158 (138.4s) on playing deck, window through 7698502 (160.4s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=6641158 (138.4s)
+    playing gain: 1.00 -> 1.00 over 6641158 (138.4s) .. 7169830 (149.4s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 528672 (11.0s)
+    playing EQ: none
+    incoming EQ: none
+  phase[1] start=7169830 (149.4s)
+    playing gain: 1.00 -> 0.00 over 7169830 (149.4s) .. 7698502 (160.4s)
+    incoming gain: 0.80 -> 1.00 over 528672 (11.0s) .. 1057344 (22.0s)
+    playing EQ: none
+    incoming EQ: none
+Nov 09, 2026 5:48:47 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 4 activated — release/every phase is render-committed
+Nov 09, 2026 5:48:50 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: blend program revision 4 ownership mask taken for DECK_2 EQ_BASS
+INFO: MIX CYCLE: blend program revision 4 ownership mask taken for DECK_2 EQ_BASS
+Nov 09, 2026 5:50:43 AM com.ocbpautomixer.core.core.MixerControllerKt logObs[OCBP-MIX] MIX CYCLE: program released deck DECK_1 at observed frame 6641158
+[OCBP-MIX] stretch setTempo(1.0011019) applied for DECK_1 (pacing consume=elapsed*48000*1.0011019)
+
+INFO: MIX CYCLE: program released deck DECK_1 at observed frame 6641158
+Nov 09, 2026 5:51:05 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: transition complete at 7698502 (160.4s) — stopping deck DECK_2, revoking envelopes
+INFO: MIX CYCLE: transition complete at 7698502 (160.4s) — stopping deck DECK_2, revoking envelopes
+Nov 09, 2026 5:51:05 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: armed BADMAN - CHOPPAZ & Julien-B (BPM 174.89, deck tempo 1.00) -> Never Know (Love You So) - Friction (BPM 174.78, locked to 1.00)
+  pattern=bass-swap (Bass Swap)  mixWindow=16 bars  preRoll(R)=1058990 (22.1s)
+  transition start at 10046345 (209.3s) on playing deck, window through 11105335 (231.4s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=10046345 (209.3s)
+    playing gain: 1.00 -> 1.00 over 10046345 (209.3s) .. 10575840 (220.3s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 529495 (11.0s)
+    playing EQ: none
+    incoming EQ: bass 0.40 -> 0.40 over 0 (0.0s) .. 529495 (11.0s)
+  phase[1] start=10575840 (220.3s)
+    playing gain: 1.00 -> 0.00 over 10575840 (220.3s) .. 11105335 (231.4s)
+    incoming gain: 0.80 -> 1.00 over 529495 (11.0s) .. 1058990 (22.1s)
+    playing EQ: bass 0.50 -> 0.40 over 10575840 (220.3s) .. 11105335 (231.4s)
+    incoming EQ: bass 0.40 -> 0.50 over 529495 (11.0s) .. 1058990 (22.1s)
+[OCBP-MIX] MIX CYCLE: blend program revision 5 activated — release/every phase is render-committed
+INFO: MIX CYCLE: armed BADMAN - CHOPPAZ & Julien-B (BPM 174.89, deck tempo 1.00) -> Never Know (Love You So) - Friction (BPM 174.78, locked to 1.00)
+  pattern=bass-swap (Bass Swap)  mixWindow=16 bars  preRoll(R)=1058990 (22.1s)
+  transition start at 10046345 (209.3s) on playing deck, window through 11105335 (231.4s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=10046345 (209.3s)
+    playing gain: 1.00 -> 1.00 over 10046345 (209.3s) .. 10575840 (220.3s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 529495 (11.0s)
+    playing EQ: none
+    incoming EQ: bass 0.40 -> 0.40 over 0 (0.0s) .. 529495 (11.0s)
+  phase[1] start=10575840 (220.3s)
+    playing gain: 1.00 -> 0.00 over 10575840 (220.3s) .. 11105335 (231.4s)
+    incoming gain: 0.80 -> 1.00 over 529495 (11.0s) .. 1058990 (22.1s)
+    playing EQ: bass 0.50 -> 0.40 over 10575840 (220.3s) .. 11105335 (231.4s)
+    incoming EQ: bass 0.40 -> 0.50 over 529495 (11.0s) .. 1058990 (22.1s)
+Nov 09, 2026 5:51:05 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 5 activated — release/every phase is render-committed
+Nov 09, 2026 5:54:13 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: program released deck DECK_2 at observed frame 10046345
+[OCBP-MIX] stretch setTempo(1.001709) applied for DECK_2 (pacing consume=elapsed*48000*1.001709)
+INFO: MIX CYCLE: program released deck DECK_2 at observed frame 10046345
+Nov 09, 2026 5:54:35 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: transition complete at 11105335 (231.4s) — stopping deck DECK_1, revoking envelopes
+INFO: MIX CYCLE: transition complete at 11105335 (231.4s) — stopping deck DECK_1, revoking envelopes
+Nov 09, 2026 5:54:35 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: armed Never Know (Love You So) - Friction (BPM 174.78, deck tempo 1.00) -> Back & Forth [Free Download] - YEHOR (BPM 174.77, locked to 1.00)
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=567313 (11.8s)
+  transition start at 6568093 (136.8s) on playing deck, window through 7624861 (158.9s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=6568093 (136.8s)
+    playing gain: 1.00 -> 1.00 over 6568093 (136.8s) .. 7096477 (147.8s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 528384 (11.0s)
+    playing EQ: none
+    incoming EQ: none
+  phase[1] start=7096477 (147.8s)
+INFO: MIX CYCLE: armed Never Know (Love You So) - Friction (BPM 174.78, deck tempo 1.00) -> Back & Forth [Free Download] - YEHOR (BPM 174.77, locked to 1.00)
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=567313 (11.8s)
+    playing gain: 1.00 -> 0.00 over 7096477 (147.8s) .. 7624861 (158.9s)
+    incoming gain: 0.80 -> 1.00 over 528384 (11.0s) .. 1056768 (22.0s)
+    playing EQ: none
+    incoming EQ: none
+[OCBP-MIX] MIX CYCLE: blend program revision 6 activated — release/every phase is render-committed
+  transition start at 6568093 (136.8s) on playing deck, window through 7624861 (158.9s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=6568093 (136.8s)
+    playing gain: 1.00 -> 1.00 over 6568093 (136.8s) .. 7096477 (147.8s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 528384 (11.0s)
+    playing EQ: none
+    incoming EQ: none
+  phase[1] start=7096477 (147.8s)
+    playing gain: 1.00 -> 0.00 over 7096477 (147.8s) .. 7624861 (158.9s)
+    incoming gain: 0.80 -> 1.00 over 528384 (11.0s) .. 1056768 (22.0s)
+    playing EQ: none
+    incoming EQ: none
+Nov 09, 2026 5:54:35 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 6 activated — release/every phase is render-committed
+Nov 09, 2026 5:56:30 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: program released deck DECK_1 at observed frame 6568093
+[OCBP-MIX] MIX CYCLE: program released deck DECK_1 at observed frame 6568093
+[OCBP-MIX] stretch setTempo(1.0017742) applied for DECK_1 (pacing consume=elapsed*48000*1.0017742)
+Nov 09, 2026 5:56:52 AM com.ocbpautomixer.core.core.MixerControllerKt logObs[OCBP-MIX] MIX CYCLE: transition complete at 7624861 (158.9s) — stopping deck DECK_2, revoking envelopes
+
+INFO: MIX CYCLE: transition complete at 7624861 (158.9s) — stopping deck DECK_2, revoking envelopes
+Nov 09, 2026 5:56:52 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: armed Back & Forth [Free Download] - YEHOR (BPM 174.77, deck tempo 1.00) -> TIK TOK TIK TOK (Buzz Remix) - Zombie Cats & Buzz (BPM 175.13, locked to 1.00)
+  pattern=bass-swap (Bass Swap)  mixWindow=16 bars  preRoll(R)=1590699 (33.1s)
+  transition start at 11128710 (231.8s) on playing deck, window through 12719409 (265.0s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=11128710 (231.8s)
+    playing gain: 1.00 -> 1.00 over 11128710 (231.8s) .. 11924059 (248.4s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 795349 (16.6s)
+    playing EQ: none
+    incoming EQ: bass 0.40 -> 0.40 over 0 (0.0s) .. 795349 (16.6s)
+  phase[1] start=11924059 (248.4s)
+    playing gain: 1.00 -> 0.00 over 11924059 (248.4s) .. 12719409 (265.0s)
+    incoming gain: 0.80 -> 1.00 over 795349 (16.6s) .. 1590699 (33.1s)
+    playing EQ: bass 0.50 -> 0.40 over 11924059 (248.4s) .. 12719409 (265.0s)
+    incoming EQ: bass 0.40 -> 0.50 over 795349 (16.6s) .. 1590699 (33.1s)
+[OCBP-MIX] MIX CYCLE: blend program revision 7 activated — release/every phase is render-committed
+INFO: MIX CYCLE: armed Back & Forth [Free Download] - YEHOR (BPM 174.77, deck tempo 1.00) -> TIK TOK TIK TOK (Buzz Remix) - Zombie Cats & Buzz (BPM 175.13, locked to 1.00)
+  pattern=bass-swap (Bass Swap)  mixWindow=16 bars  preRoll(R)=1590699 (33.1s)
+  transition start at 11128710 (231.8s) on playing deck, window through 12719409 (265.0s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=11128710 (231.8s)
+    playing gain: 1.00 -> 1.00 over 11128710 (231.8s) .. 11924059 (248.4s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 795349 (16.6s)
+    playing EQ: none
+    incoming EQ: bass 0.40 -> 0.40 over 0 (0.0s) .. 795349 (16.6s)
+  phase[1] start=11924059 (248.4s)
+    playing gain: 1.00 -> 0.00 over 11924059 (248.4s) .. 12719409 (265.0s)
+    incoming gain: 0.80 -> 1.00 over 795349 (16.6s) .. 1590699 (33.1s)
+    playing EQ: bass 0.50 -> 0.40 over 11924059 (248.4s) .. 12719409 (265.0s)
+    incoming EQ: bass 0.40 -> 0.50 over 795349 (16.6s) .. 1590699 (33.1s)
+Nov 09, 2026 5:56:52 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 7 activated — release/every phase is render-committed
+Nov 09, 2026 6:00:22 AM com.ocbpautomixer.core.core.MixerControllerKt logObs[OCBP-MIX] MIX CYCLE: program released deck DECK_2 at observed frame 11128710
+
+INFO: MIX CYCLE: program released deck DECK_2 at observed frame 11128710
+Nov 09, 2026 6:00:55 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: transition complete at 12719409 (265.0s) — stopping deck DECK_1, revoking envelopes
+INFO: MIX CYCLE: transition complete at 12719409 (265.0s) — stopping deck DECK_1, revoking envelopes
+Nov 09, 2026 6:00:55 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: armed TIK TOK TIK TOK (Buzz Remix) - Zombie Cats & Buzz (BPM 175.13, deck tempo 1.00) -> Touchdown - Kanine, Sota & Mila Falls (BPM 175.25, locked to 1.00)[OCBP-MIX] MIX CYCLE: armed TIK TOK TIK TOK (Buzz Remix) - Zombie Cats & Buzz (BPM 175.13, deck tempo 1.00) -> Touchdown - Kanine, Sota & Mila Falls (BPM 175.25, locked to 1.00)
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=1980964 (41.3s)
+  transition start at 7749875 (161.5s) on playing deck, window through 9730839 (202.7s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=7749875 (161.5s)
+    playing gain: 1.00 -> 1.00 over 7749875 (161.5s) .. 8740357 (182.1s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 990482 (20.6s)
+    playing EQ: none
+    incoming EQ: none
+  phase[1] start=8740357 (182.1s)
+    playing gain: 1.00 -> 0.00 over 8740357 (182.1s) .. 9730839 (202.7s)
+    incoming gain: 0.80 -> 1.00 over 990482 (20.6s) .. 1980964 (41.3s)
+    playing EQ: none
+    incoming EQ: none
+[OCBP-MIX] MIX CYCLE: blend program revision 8 activated — release/every phase is render-committed
+
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=1980964 (41.3s)
+  transition start at 7749875 (161.5s) on playing deck, window through 9730839 (202.7s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=7749875 (161.5s)
+    playing gain: 1.00 -> 1.00 over 7749875 (161.5s) .. 8740357 (182.1s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 990482 (20.6s)
+    playing EQ: none
+    incoming EQ: none
+  phase[1] start=8740357 (182.1s)
+    playing gain: 1.00 -> 0.00 over 8740357 (182.1s) .. 9730839 (202.7s)
+    incoming gain: 0.80 -> 1.00 over 990482 (20.6s) .. 1980964 (41.3s)
+    playing EQ: none
+    incoming EQ: none
+Nov 09, 2026 6:00:55 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 8 activated — release/every phase is render-committed
+Nov 09, 2026 6:03:03 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: program released deck DECK_1 at observed frame 7749875
+INFO: MIX CYCLE: program released deck DECK_1 at observed frame 7749875
+[OCBP-MIX] deck decode-ahead RECOVERY resync after ArrayIndexOutOfBoundsException (attempt 1, resync=9728292)
+[OCBP-MIX] deck decode-ahead CLEAN END OF STREAM via no-progress resync (attempt 2, resync=9728292)
+[DesktopAudioEngine] underrun count is now 21 (+21) [d1Ur=0 d2Ur=21]
+[DesktopAudioEngine] underrun count is now 36 (+15) [d1Ur=0 d2Ur=36]
+Nov 09, 2026 6:03:48 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: transition complete at 9730839 (202.7s) — stopping deck DECK_2, revoking envelopes
+[OCBP-MIX] MIX CYCLE: transition complete at 9730839 (202.7s) — stopping deck DECK_2, revoking envelopes
+Nov 09, 2026 6:03:48 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: armed Touchdown - Kanine, Sota & Mila Falls (BPM 175.25, deck tempo 1.00) -> 5. TURNO - WOODLOUSE (BONUS LEVELS) - null (BPM 174.74, locked to 1.00)
+  pattern=bass-swap (Bass Swap)  mixWindow=16 bars  preRoll(R)=2114169 (44.0s)
+  transition start at 5164395 (107.6s) on playing deck, window through 7278564 (151.6s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=5164395 (107.6s)
+    playing gain: 1.00 -> 1.00 over 5164395 (107.6s) .. 6221479 (129.6s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 1057084 (22.0s)
+    playing EQ: none
+    incoming EQ: bass 0.40 -> 0.40 over 0 (0.0s) .. 1057084 (22.0s)
+  phase[1] start=6221479 (129.6s)
+    playing gain: 1.00 -> 0.00 over 6221479 (129.6s) .. 7278564 (151.6s)
+    incoming gain: 0.80 -> 1.00 over 1057084 (22.0s) .. 2114169 (44.0s)
+    playing EQ: bass 0.50 -> 0.40 over 6221479 (129.6s) .. 7278564 (151.6s)
+    incoming EQ: bass 0.40 -> 0.50 over 1057084 (22.0s) .. 2114169 (44.0s)
+[OCBP-MIX] MIX CYCLE: blend program revision 9 activated — release/every phase is render-committed
+INFO: MIX CYCLE: armed Touchdown - Kanine, Sota & Mila Falls (BPM 175.25, deck tempo 1.00) -> 5. TURNO - WOODLOUSE (BONUS LEVELS) - null (BPM 174.74, locked to 1.00)
+  pattern=bass-swap (Bass Swap)  mixWindow=16 bars  preRoll(R)=2114169 (44.0s)
+  transition start at 5164395 (107.6s) on playing deck, window through 7278564 (151.6s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=5164395 (107.6s)
+    playing gain: 1.00 -> 1.00 over 5164395 (107.6s) .. 6221479 (129.6s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 1057084 (22.0s)
+    playing EQ: none
+    incoming EQ: bass 0.40 -> 0.40 over 0 (0.0s) .. 1057084 (22.0s)
+  phase[1] start=6221479 (129.6s)
+    playing gain: 1.00 -> 0.00 over 6221479 (129.6s) .. 7278564 (151.6s)
+    incoming gain: 0.80 -> 1.00 over 1057084 (22.0s) .. 2114169 (44.0s)
+    playing EQ: bass 0.50 -> 0.40 over 6221479 (129.6s) .. 7278564 (151.6s)
+    incoming EQ: bass 0.40 -> 0.50 over 1057084 (22.0s) .. 2114169 (44.0s)
+Nov 09, 2026 6:03:48 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 9 activated — release/every phase is render-committed
+Nov 09, 2026 6:04:51 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: program released deck DECK_2 at observed frame 5164395
+INFO: MIX CYCLE: program released deck DECK_2 at observed frame 5164395
+[OCBP-MIX] stretch setTempo(1.0019257) applied for DECK_2 (pacing consume=elapsed*48000*1.0019257)
+Nov 09, 2026 6:05:35 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: transition complete at 7278564 (151.6s) — stopping deck DECK_1, revoking envelopes
+[OCBP-MIX] MIX CYCLE: transition complete at 7278564 (151.6s) — stopping deck DECK_1, revoking envelopes
+Nov 09, 2026 6:05:35 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: armed 5. TURNO - WOODLOUSE (BONUS LEVELS) (BPM 174.74, deck tempo 1.00) -> Reload - Born On Road & A Little Sound (BPM 175.22, locked to 1.00)
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=2055032 (42.8s)
+  transition start at 7652817 (159.4s) on playing deck, window through 9707849 (202.2s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=7652817 (159.4s)
+    playing gain: 1.00 -> 1.00 over 7652817 (159.4s) .. 8680333 (180.8s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 1027516 (21.4s)
+    playing EQ: none
+    incoming EQ: none
+  phase[1] start=8680333 (180.8s)
+    playing gain: 1.00 -> 0.00 over 8680333 (180.8s) .. 9707849 (202.2s)
+    incoming gain: 0.80 -> 1.00 over 1027516 (21.4s) .. 2055032 (42.8s)
+    playing EQ: none
+    incoming EQ: none
+[OCBP-MIX] MIX CYCLE: blend program revision 10 activated — release/every phase is render-committed
+INFO: MIX CYCLE: armed 5. TURNO - WOODLOUSE (BONUS LEVELS) (BPM 174.74, deck tempo 1.00) -> Reload - Born On Road & A Little Sound (BPM 175.22, locked to 1.00)
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=2055032 (42.8s)
+  transition start at 7652817 (159.4s) on playing deck, window through 9707849 (202.2s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=7652817 (159.4s)
+    playing gain: 1.00 -> 1.00 over 7652817 (159.4s) .. 8680333 (180.8s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 1027516 (21.4s)
+    playing EQ: none
+    incoming EQ: none
+  phase[1] start=8680333 (180.8s)
+    playing gain: 1.00 -> 0.00 over 8680333 (180.8s) .. 9707849 (202.2s)
+    incoming gain: 0.80 -> 1.00 over 1027516 (21.4s) .. 2055032 (42.8s)
+    playing EQ: none
+    incoming EQ: none
+Nov 09, 2026 6:05:35 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 10 activated — release/every phase is render-committed
+Nov 09, 2026 6:07:30 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: program released deck DECK_1 at observed frame 7652817
+INFO: MIX CYCLE: program released deck DECK_1 at observed frame 7652817
+Nov 09, 2026 6:07:41 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 10 ownership mask taken for DECK_2 EQ_TREBLE[OCBP-MIX] MIX CYCLE: blend program revision 10 ownership mask taken for DECK_2 EQ_TREBLE
+
+Nov 09, 2026 6:07:58 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: blend program revision 10 ownership mask taken for DECK_2 EQ_MID
+INFO: MIX CYCLE: blend program revision 10 ownership mask taken for DECK_2 EQ_MID
+[OCBP-MIX] deck decode-ahead CLEAN END OF STREAM (no exception)
+Nov 09, 2026 6:08:12 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: blend program revision 10 ownership mask taken for DECK_1 EQ_BASS
+INFO: MIX CYCLE: blend program revision 10 ownership mask taken for DECK_1 EQ_BASS
+[DesktopAudioEngine] underrun count is now 40 (+4) [d1Ur=0 d2Ur=40]
+[DesktopAudioEngine] underrun count is now 59 (+19) [d1Ur=0 d2Ur=59]
+Nov 09, 2026 6:08:16 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: transition complete at 9707849 (202.2s) — stopping deck DECK_2, revoking envelopesINFO: MIX CYCLE: transition complete at 9707849 (202.2s) — stopping deck DECK_2, revoking envelopes
+
+Nov 09, 2026 6:08:17 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: armed Reload - Born On Road & A Little Sound (BPM 175.22, deck tempo 1.00) -> Smoke - it is Jev (BPM 174.76, locked to 1.00)
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=547169 (11.4s)
+  transition start at 9255135 (192.8s) on playing deck, window through 10314591 (214.9s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=9255135 (192.8s)
+    playing gain: 1.00 -> 1.00 over 9255135 (192.8s) .. 9784863 (203.9s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 529728 (11.0s)
+    playing EQ: none
+    incoming EQ: none
+  phase[1] start=9784863 (203.9s)
+    playing gain: 1.00 -> 0.00 over 9784863 (203.9s) .. 10314591 (214.9s)
+    incoming gain: 0.80 -> 1.00 over 529728 (11.0s) .. 1059456 (22.1s)
+    playing EQ: none
+    incoming EQ: none
+[OCBP-MIX] MIX CYCLE: blend program revision 11 activated — release/every phase is render-committed
+INFO: MIX CYCLE: armed Reload - Born On Road & A Little Sound (BPM 175.22, deck tempo 1.00) -> Smoke - it is Jev (BPM 174.76, locked to 1.00)
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=547169 (11.4s)
+  transition start at 9255135 (192.8s) on playing deck, window through 10314591 (214.9s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=9255135 (192.8s)
+    playing gain: 1.00 -> 1.00 over 9255135 (192.8s) .. 9784863 (203.9s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 529728 (11.0s)
+    playing EQ: none
+    incoming EQ: none
+  phase[1] start=9784863 (203.9s)
+    playing gain: 1.00 -> 0.00 over 9784863 (203.9s) .. 10314591 (214.9s)
+    incoming gain: 0.80 -> 1.00 over 529728 (11.0s) .. 1059456 (22.1s)
+    playing EQ: none
+    incoming EQ: none
+Nov 09, 2026 6:08:17 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 11 activated — release/every phase is render-committed
+Nov 09, 2026 6:08:19 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 11 ownership mask taken for DECK_2 EQ_MID
+[OCBP-MIX] MIX CYCLE: blend program revision 11 ownership mask taken for DECK_2 EQ_MID
+Nov 09, 2026 6:08:21 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 11 ownership mask taken for DECK_2 EQ_TREBLE
+[OCBP-MIX] MIX CYCLE: blend program revision 11 ownership mask taken for DECK_2 EQ_TREBLE
+Nov 09, 2026 6:10:43 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: program released deck DECK_2 at observed frame 9255135
+[OCBP-MIX] stretch setTempo(1.0018117) applied for DECK_2 (pacing consume=elapsed*48000*1.0018117)
+INFO: MIX CYCLE: program released deck DECK_2 at observed frame 9255135
+[OCBP-MIX] deck decode-ahead RECOVERY resync after ArrayIndexOutOfBoundsException (attempt 1, resync=10323467)
+[OCBP-MIX] deck decode-ahead CLEAN END OF STREAM via no-progress resync (attempt 2, resync=10323467)
+Nov 09, 2026 6:11:05 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: transition complete at 10314591 (214.9s) — stopping deck DECK_1, revoking envelopes
+[OCBP-MIX] MIX CYCLE: transition complete at 10314591 (214.9s) — stopping deck DECK_1, revoking envelopes
+Nov 09, 2026 6:11:05 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: armed Smoke - it is Jev (BPM 174.76, deck tempo 1.00) -> Rewind - Phaze (BPM 174.74, locked to 1.00)
+  pattern=bass-swap (Bass Swap)  mixWindow=16 bars  preRoll(R)=794779 (16.6s)
+  transition start at 7148870 (148.9s) on playing deck, window through 8205510 (170.9s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=7148870 (148.9s)
+    playing gain: 1.00 -> 1.00 over 7148870 (148.9s) .. 7677190 (159.9s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 528320 (11.0s)
+    playing EQ: none
+    incoming EQ: bass 0.40 -> 0.40 over 0 (0.0s) .. 528320 (11.0s)
+  phase[1] start=7677190 (159.9s)
+    playing gain: 1.00 -> 0.00 over 7677190 (159.9s) .. 8205510 (170.9s)
+    incoming gain: 0.80 -> 1.00 over 528320 (11.0s) .. 1056640 (22.0s)
+    playing EQ: bass 0.50 -> 0.40 over 7677190 (159.9s) .. 8205510 (170.9s)
+    incoming EQ: bass 0.40 -> 0.50 over 528320 (11.0s) .. 1056640 (22.0s)
+[OCBP-MIX] MIX CYCLE: blend program revision 12 activated — release/every phase is render-committed
+INFO: MIX CYCLE: armed Smoke - it is Jev (BPM 174.76, deck tempo 1.00) -> Rewind - Phaze (BPM 174.74, locked to 1.00)
+  pattern=bass-swap (Bass Swap)  mixWindow=16 bars  preRoll(R)=794779 (16.6s)
+  transition start at 7148870 (148.9s) on playing deck, window through 8205510 (170.9s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=7148870 (148.9s)
+    playing gain: 1.00 -> 1.00 over 7148870 (148.9s) .. 7677190 (159.9s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 528320 (11.0s)
+    playing EQ: none
+    incoming EQ: bass 0.40 -> 0.40 over 0 (0.0s) .. 528320 (11.0s)
+  phase[1] start=7677190 (159.9s)
+    playing gain: 1.00 -> 0.00 over 7677190 (159.9s) .. 8205510 (170.9s)
+    incoming gain: 0.80 -> 1.00 over 528320 (11.0s) .. 1056640 (22.0s)
+    playing EQ: bass 0.50 -> 0.40 over 7677190 (159.9s) .. 8205510 (170.9s)
+    incoming EQ: bass 0.40 -> 0.50 over 528320 (11.0s) .. 1056640 (22.0s)
+Nov 09, 2026 6:11:05 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 12 activated — release/every phase is render-committed
+Nov 09, 2026 6:13:12 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: program released deck DECK_1 at observed frame 7148870
+[OCBP-MIX] MIX CYCLE: program released deck DECK_1 at observed frame 7148870
+Nov 09, 2026 6:13:34 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: transition complete at 8205510 (170.9s) — stopping deck DECK_2, revoking envelopes
+[OCBP-MIX] stretch setTempo(1.0019393) applied for DECK_1 (pacing consume=elapsed*48000*1.0019393)
+INFO: MIX CYCLE: transition complete at 8205510 (170.9s) — stopping deck DECK_2, revoking envelopes
+Nov 09, 2026 6:13:34 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: armed Rewind - Phaze (BPM 174.74, deck tempo 1.00) -> Facehugger - VoodooVibe (BPM 175.22, locked to 1.00)
+[OCBP-MIX] MIX CYCLE: armed Rewind - Phaze (BPM 174.74, deck tempo 1.00) -> Facehugger - VoodooVibe (BPM 175.22, locked to 1.00)
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=1802927 (37.6s)
+  transition start at 6652028 (138.6s) on playing deck, window through 8454955 (176.1s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=6652028 (138.6s)
+    playing gain: 1.00 -> 1.00 over 6652028 (138.6s) .. 7553491 (157.4s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 901463 (18.8s)
+    playing EQ: none
+    incoming EQ: none
+  phase[1] start=7553491 (157.4s)
+    playing gain: 1.00 -> 0.00 over 7553491 (157.4s) .. 8454955 (176.1s)
+    incoming gain: 0.80 -> 1.00 over 901463 (18.8s) .. 1802927 (37.6s)
+    playing EQ: none
+    incoming EQ: none
+[OCBP-MIX] MIX CYCLE: blend program revision 13 activated — release/every phase is render-committed
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=1802927 (37.6s)
+  transition start at 6652028 (138.6s) on playing deck, window through 8454955 (176.1s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=6652028 (138.6s)
+    playing gain: 1.00 -> 1.00 over 6652028 (138.6s) .. 7553491 (157.4s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 901463 (18.8s)
+    playing EQ: none
+    incoming EQ: none
+  phase[1] start=7553491 (157.4s)
+    playing gain: 1.00 -> 0.00 over 7553491 (157.4s) .. 8454955 (176.1s)
+    incoming gain: 0.80 -> 1.00 over 901463 (18.8s) .. 1802927 (37.6s)
+    playing EQ: none
+    incoming EQ: none
+Nov 09, 2026 6:13:34 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 13 activated — release/every phase is render-committed
+Nov 09, 2026 6:13:40 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: blend program revision 13 ownership mask taken for DECK_1 EQ_BASS
+INFO: MIX CYCLE: blend program revision 13 ownership mask taken for DECK_1 EQ_BASS
+Nov 09, 2026 6:15:53 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: program released deck DECK_2 at observed frame 6652028
+INFO: MIX CYCLE: program released deck DECK_2 at observed frame 6652028
+Nov 09, 2026 6:16:31 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: transition complete at 8454955 (176.1s) — stopping deck DECK_1, revoking envelopes
+INFO: MIX CYCLE: transition complete at 8454955 (176.1s) — stopping deck DECK_1, revoking envelopes
+Nov 09, 2026 6:16:31 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: armed Facehugger - VoodooVibe (BPM 175.22, deck tempo 1.00) -> Loco - Hologram (BPM 175.06, locked to 1.00)
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=1061188 (22.1s)
+  transition start at 9813879 (204.5s) on playing deck, window through 10875067 (226.6s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=9813879 (204.5s)
+    playing gain: 1.00 -> 1.00 over 9813879 (204.5s) .. 10344473 (215.5s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 530594 (11.1s)
+    playing EQ: none
+    incoming EQ: none
+  phase[1] start=10344473 (215.5s)
+    playing gain: 1.00 -> 0.00 over 10344473 (215.5s) .. 10875067 (226.6s)
+    incoming gain: 0.80 -> 1.00 over 530594 (11.1s) .. 1061188 (22.1s)
+    playing EQ: none
+    incoming EQ: none
+[OCBP-MIX] MIX CYCLE: blend program revision 14 activated — release/every phase is render-committed
+INFO: MIX CYCLE: armed Facehugger - VoodooVibe (BPM 175.22, deck tempo 1.00) -> Loco - Hologram (BPM 175.06, locked to 1.00)
+  pattern=eased-crossfade (Ramp Hold Swap)  mixWindow=16 bars  preRoll(R)=1061188 (22.1s)
+  transition start at 9813879 (204.5s) on playing deck, window through 10875067 (226.6s) [Story 7.5: start = Audible Blend Start S; Alignment Point A at start + run-up]
+  phase[0] start=9813879 (204.5s)
+    playing gain: 1.00 -> 1.00 over 9813879 (204.5s) .. 10344473 (215.5s)
+    incoming gain: 0.00 -> 0.80 over 0 (0.0s) .. 530594 (11.1s)
+    playing EQ: none
+    incoming EQ: none
+  phase[1] start=10344473 (215.5s)
+    playing gain: 1.00 -> 0.00 over 10344473 (215.5s) .. 10875067 (226.6s)
+    incoming gain: 0.80 -> 1.00 over 530594 (11.1s) .. 1061188 (22.1s)
+    playing EQ: none
+    incoming EQ: none
+Nov 09, 2026 6:16:31 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+INFO: MIX CYCLE: blend program revision 14 activated — release/every phase is render-committed
+Nov 09, 2026 6:16:32 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: blend program revision 14 ownership mask taken for DECK_2 EQ_BASS
+INFO: MIX CYCLE: blend program revision 14 ownership mask taken for DECK_2 EQ_BASS
+Nov 09, 2026 6:19:04 AM com.ocbpautomixer.core.core.MixerControllerKt logObs
+[OCBP-MIX] MIX CYCLE: interruptArmedTransition (generation 3) — cancelled armed job=true, revoking envelopes
+INFO: MIX CYCLE: interruptArmedTransition (generation 3) — cancelled armed job=true, revoking envelopes
+Exception in thread "AWT-EventQueue-0" java.lang.NoClassDefFoundError: com/ocbpautomixer/core/core/MixerController$interruptArmedTransition$2$1
+	at com.ocbpautomixer.core.core.MixerController.interruptArmedTransition(MixerController.kt:4170)
+	at com.ocbpautomixer.core.core.MixerController.onStop(MixerController.kt:1494)
+	at com.ocbpautomixer.app.AppKt.App$lambda$91$0$1$28$0(App.kt:555)
+	at com.ocbpautomixer.app.MixerScreenKt$TransportButton$2$1.invoke$lambda$0(MixerScreen.kt:844)
+	at androidx.compose.foundation.gestures.TapGestureDetectorKt.processTapGesture(TapGestureDetector.kt:173)
+	at androidx.compose.foundation.gestures.TapGestureDetectorKt$processTapGesture$1.invokeSuspend(TapGestureDetector.kt)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTaskKt.resume(DispatchedTask.kt:165)
+	at kotlinx.coroutines.DispatchedTaskKt.dispatch(DispatchedTask.kt:154)
+	at kotlinx.coroutines.CancellableContinuationImpl.dispatchResume(CancellableContinuationImpl.kt:470)
+	at kotlinx.coroutines.CancellableContinuationImpl.resumeImpl$kotlinx_coroutines_core(CancellableContinuationImpl.kt:504)
+	at kotlinx.coroutines.CancellableContinuationImpl.resumeImpl$kotlinx_coroutines_core$default(CancellableContinuationImpl.kt:493)
+	at kotlinx.coroutines.CancellableContinuationImpl.resumeWith(CancellableContinuationImpl.kt:359)
+	at androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNodeImpl$PointerEventHandlerCoroutine.offerPointerEvent(SuspendingPointerInputFilter.kt:829)
+	at androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNodeImpl.dispatchPointerEvent(SuspendingPointerInputFilter.kt:699)
+	at androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNodeImpl.onPointerEvent-H0pRuoY(SuspendingPointerInputFilter.kt:725)
+	at androidx.compose.ui.input.pointer.Node.dispatchMainEventPass(HitPathTracker.kt:454)
+	at androidx.compose.ui.input.pointer.NodeParent.dispatchMainEventPass(HitPathTracker.kt:286)
+	at androidx.compose.ui.input.pointer.HitPathTracker.dispatchChanges(HitPathTracker.kt:182)
+	at androidx.compose.ui.input.pointer.PointerInputEventProcessor.process-BIzXfog(PointerInputEventProcessor.kt:118)
+	at androidx.compose.ui.node.RootNodeOwner.onPointerInput-l-3BpVI(RootNodeOwner.skiko.kt:312)
+	at androidx.compose.ui.scene.CanvasLayersComposeSceneImpl.processRelease-l-3BpVI(CanvasLayersComposeScene.skiko.kt:353)
+	at androidx.compose.ui.scene.CanvasLayersComposeSceneImpl.processPointerInputEvent-l-3BpVI(CanvasLayersComposeScene.skiko.kt:239)
+	at androidx.compose.ui.scene.BaseComposeScene.onPointerInputEvent-l-3BpVI(BaseComposeScene.skiko.kt:304)
+	at androidx.compose.ui.scene.BaseComposeScene.access$onPointerInputEvent-l-3BpVI(BaseComposeScene.skiko.kt:55)
+	at androidx.compose.ui.scene.BaseComposeScene$inputHandler$2.invoke-l-3BpVI(BaseComposeScene.skiko.kt:64)
+	at androidx.compose.ui.scene.BaseComposeScene$inputHandler$2.invoke(BaseComposeScene.skiko.kt:64)
+	at androidx.compose.ui.input.pointer.SyntheticEventSender.sendInternal-l-3BpVI(SyntheticEventSender.skiko.kt:291)
+	at androidx.compose.ui.input.pointer.SyntheticEventSender.send-l-3BpVI(SyntheticEventSender.skiko.kt:95)
+	at androidx.compose.ui.scene.ComposeSceneInputHandler.onPointerEvent-UGFwazM(ComposeSceneInputHandler.skiko.kt:138)
+	at androidx.compose.ui.scene.ComposeSceneInputHandler.onPointerEvent-r7NapbU(ComposeSceneInputHandler.skiko.kt:93)
+	at androidx.compose.ui.scene.BaseComposeScene.sendPointerEvent-r7NapbU(BaseComposeScene.skiko.kt:216)
+	at androidx.compose.ui.scene.ComposeScene.sendPointerEvent-r7NapbU$default(ComposeScene.skiko.kt:210)
+	at androidx.compose.ui.scene.ComposeSceneMediator_desktopKt.onMouseEvent-d-4ec7I(ComposeSceneMediator.desktop.kt:891)
+	at androidx.compose.ui.scene.ComposeSceneMediator_desktopKt.access$onMouseEvent-d-4ec7I(ComposeSceneMediator.desktop.kt:1)
+	at androidx.compose.ui.scene.ComposeSceneMediator.onMouseEvent(ComposeSceneMediator.desktop.kt:491)
+	at androidx.compose.ui.scene.ComposeSceneMediator.access$onMouseEvent(ComposeSceneMediator.desktop.kt:118)
+	at androidx.compose.ui.scene.ComposeSceneMediator$mouseListener$1.mouseReleased(ComposeSceneMediator.desktop.kt:292)
+	at java.desktop/java.awt.Component.processMouseEvent(Component.java:6626)
+	at java.desktop/java.awt.Component.processEvent(Component.java:6391)
+	at java.desktop/java.awt.Component.dispatchEventImpl(Component.java:5001)
+	at java.desktop/java.awt.Component.dispatchEvent(Component.java:4833)
+	at java.desktop/java.awt.EventQueue.dispatchEventImpl(EventQueue.java:775)
+	at java.desktop/java.awt.EventQueue$4.run(EventQueue.java:720)
+	at java.desktop/java.awt.EventQueue$4.run(EventQueue.java:714)
+	at java.base/java.security.AccessController.doPrivileged(AccessController.java:399)
+	at java.base/java.security.ProtectionDomain$JavaSecurityAccessImpl.doIntersectionPrivilege(ProtectionDomain.java:86)
+	at java.base/java.security.ProtectionDomain$JavaSecurityAccessImpl.doIntersectionPrivilege(ProtectionDomain.java:97)
+	at java.desktop/java.awt.EventQueue$5.run(EventQueue.java:747)
+	at java.desktop/java.awt.EventQueue$5.run(EventQueue.java:745)
+	at java.base/java.security.AccessController.doPrivileged(AccessController.java:399)
+	at java.base/java.security.ProtectionDomain$JavaSecurityAccessImpl.doIntersectionPrivilege(ProtectionDomain.java:86)
+	at java.desktop/java.awt.EventQueue.dispatchEvent(EventQueue.java:744)
+	at java.desktop/java.awt.EventDispatchThread.pumpOneEventForFilters(EventDispatchThread.java:203)
+	at java.desktop/java.awt.EventDispatchThread.pumpEventsForFilter(EventDispatchThread.java:124)
+	at java.desktop/java.awt.EventDispatchThread.pumpEventsForHierarchy(EventDispatchThread.java:113)
+	at java.desktop/java.awt.EventDispatchThread.pumpEvents(EventDispatchThread.java:109)
+	at java.desktop/java.awt.EventDispatchThread.pumpEvents(EventDispatchThread.java:101)
+	at java.desktop/java.awt.EventDispatchThread.run(EventDispatchThread.java:90)
+	Suppressed: kotlinx.coroutines.internal.DiagnosticCoroutineContextException: [kotlinx.coroutines.UndispatchedMarker@67e4854c, androidx.compose.ui.scene.ComposeContainer$DesktopCoroutineExceptionHandler@4c527519, androidx.compose.runtime.BroadcastFrameClock@1f4375fe, StandaloneCoroutine{Cancelling}@351dab61, FlushCoroutineDispatcher@7610966b]
+Caused by: java.lang.ClassNotFoundException: com.ocbpautomixer.core.core.MixerController$interruptArmedTransition$2$1
+	at java.base/jdk.internal.loader.BuiltinClassLoader.loadClass(BuiltinClassLoader.java:641)
+	at java.base/jdk.internal.loader.ClassLoaders$AppClassLoader.loadClass(ClassLoaders.java:188)
+	at java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:525)
+	... 59 more
+
+BUILD SUCCESSFUL in 40m 32s
+15 actionable tasks: 5 executed, 10 up-to-date
