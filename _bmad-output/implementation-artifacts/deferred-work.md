@@ -641,8 +641,7 @@ Review of the Task 7.1 tempo-reset patch (`DeckTrackLoaded` writes `tempo = 1.0f
   class is `compressed-bar`. The recorded class is honest about what delivered the envelope;
   there is no audible difference; only the label differs from a hypothetical formula reading.
 
-## Deferred from: bmad-build review loop 1 — spec-epic7-live-session-followups story 1 (2026-11-09)
-
+## Deferred from: bmad-build review loop 1 - spec-epic7-live-session-followups story 1 (2026-11-09)
 - source_spec: `_bmad-output/specs/spec-epic7-live-session-followups/stories/1-harden-downbeat-anchor-selection-library-re-derivation.md`
   summary: Snap-fall-forward — a qualifying groove bar without an observed on-fit beat keeps scanning, so the anchor can land one bar past the establishment (the CAP-1 symptom class) on sparse-onset intros.
   evidence: Verified in the shipped scan (`grooveEstablishedAnchor` continues on snap failure); occurrence on real captures unknown (977/100 pins passed). Settle with a sweep diagnostic counter of snap-fallbacks and/or a sparse-onset fixture; if real, medium-high.
@@ -658,5 +657,13 @@ Review of the Task 7.1 tempo-reset patch (`DeckTrackLoaded` writes `tempo = 1.0f
 - source_spec: `_bmad-output/specs/spec-epic7-live-session-followups/stories/1-harden-downbeat-anchor-selection-library-re-derivation.md`
   summary: Fold7/ART device run of the shared pad-intro parity case is owed — compile-verified only (`:platformAudio:compileDebugAndroidTestKotlin` green, no device run this session); the desktop suite runs the identical shared case, and ENH NFR-B's physical cross-target evidence stays with Story 7.3's standing device suite.
   evidence: Verified from the run log + both suite registrations; settle by running `:platformAudio:connectedDebugAndroidTest` on a device-attached owner session and recording the parity-case result beside the audit artifacts.
+
+## Deferred from: bmad-build review + live session - spec-epic7-live-session-followups story 2 (2026-11-09)
+- source_spec: `_bmad-output/specs/spec-epic7-live-session-followups/stories/2-restore-per-frame-blend-automation-readback-under-programs.md`
+  summary: EQ band automation-engaged flags linger after a blend ends/stop (GAIN flag clears, band flags do not) — a stopped deck shows a lit automation-glow with nothing driving it until the next load; the state-lifecycle clear (stop/EOS/load clearing band flags like the 2-26 GAIN precedent) is a policy decision for its own small story.
+  evidence: Verified in the reducer: `DeckStopped`/EOS branches clear only `ControlId.GAIN` (`MixerReducer.kt:227` and its EOS twin) and the load branch clears only TEMPO+GAIN (`:193`) — the same shape as the accepted TEMPO post-stop residue defer ("DeckStopped and natural EOS still leave a stale tempo on a trackless deck", deferred 2026-09). The story-2 readback makes the class user-visible on every program blend (glow was dead under programs before), so the next story decides whether stop/EOS/load clear all band flags ("nothing may claim X, automation engaged on a deck automation is not driving", the 2-26 precedent).
+- source_spec: `_bmad-output/specs/spec-epic7-live-session-followups/stories/2-restore-per-frame-blend-automation-readback-under-programs.md`
+  summary: The per-band readback path (dispatch + per-band ownership mask) is band-generic but only ever exercised with BASS curves — the shipped pattern set (Classic/Eased/BassSwap) carries no MID/TREBLE curves, and a synthetic mid/treble program needs a test seam the controller does not currently expose.
+  evidence: Review finding; `BlendProgramCompiler` compiles curves for exactly the bands a pattern drives (`TransitionPatterns`: only `BassSwapPattern.bass`). When a mid/treble-driving pattern lands, add its readback case (and consider a committed-program test seam) rather than widening this story's blast radius.
 
 

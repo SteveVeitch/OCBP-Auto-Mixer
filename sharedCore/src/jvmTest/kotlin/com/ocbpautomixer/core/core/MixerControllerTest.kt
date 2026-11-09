@@ -3091,6 +3091,353 @@ class MixerControllerTest {
         assertEquals(baselineTagWrites, fx.tagWriter.writes.size, "a blend must never write an MP3 tag")
     }
 
+    // -----------------------------------------------------------------------
+    // Story 7_4 CAP-2 (widened 2026-11-09; spec: spec-epic7-live-session-followups
+    // story 2, "restore per-frame blend automation readback"): during a committed
+    // program the UI's GAIN readback AND every driven EQ band must follow the
+    // committed curves per observation tick (published through the existing mirror
+    // paths), ownership-masked per control AND per band. The arm-time mirror only
+    // carries phases.first() per deck — which animated the incoming run-up and froze
+    // the outgoing fader at 1.00 (owner stills 19:19:47-19:34:37) — and the program
+    // lane publishes NOTHING for EQ (owner 2026-11-09: "bass EQ ... not in sync"),
+    // so the readback must be evaluated continuously while the program is live.
+    // -----------------------------------------------------------------------
+
+    /** The mirror's flat-hold marker: start == end (a per-tick published evaluation). */
+    private fun stateDeck(fx: MixCycleFixture, deckId: DeckId) =
+        fx.controller.state.value.decks.getValue(deckId)
+
+    private fun readbackFollows(fx: MixCycleFixture, deckId: DeckId, curveValue: Float): Boolean {
+        val deck = stateDeck(fx, deckId)
+        val mirror = deck.gainEnvelope ?: return false
+        return mirror.startGain == mirror.endGain &&
+            // Pin the readback's actual shape, not merely "any value-flat ramp": a user static
+            // hold is also a value-flat GainRamp (a long hold span) and must never satisfy this
+            // probe — only the per-tick readback's (0..1)-frame flat hold may.
+            mirror.startFrame == 0L && mirror.endFrame == 1L &&
+            kotlin.math.abs(mirror.startGain - curveValue) < 0.001f
+    }
+
+    @Test
+    fun `Story 7_4 CAP-2 - program readback follows the committed gain and driven EQ curves on both decks`() {
+        val fx = newMixCycleController(
+            transitionPollIntervalMs = 10L,
+            transitionMaxStalledPolls = 500,
+            transitionPatternSelector = { BassSwapPattern },
+        )
+        fx.audioEnginePort.blendProgramsSupported = true
+        armOn(fx)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().isNotEmpty() }
+        val program = fx.audioEnginePort.activatedPrograms().last()
+        val outgoing = program.programFor(DeckId.DECK_1)!!
+        val incoming = program.programFor(DeckId.DECK_2)!!
+
+        // Phase 0: the incoming deck's readback sits at its committed evaluation (silent hold at
+        // the ramp's low end while the held deck waits for the gate) — a per-tick flat mirror,
+        // not the non-flat arm-time run-up ramp. (The outgoing deck's phase-0 hold is flat at 1.0
+        // BOTH ways — arm-time mirror and per-tick — so it carries no distinguishing evidence and
+        // is asserted only in the phase-1 stages below.)
+        waitUntil(timeoutMs = 8_000) {
+            readbackFollows(fx, DeckId.DECK_2, incoming.gain.gainAt(0L))
+        }
+
+        // Phase 0 -> phase 1: park both decks deep into the fade — where the arm-time-only
+        // mirror could never reach. The outgoing fader must leave 1.00 and track the committed
+        // fall; the incoming must keep rising.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_500_000L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_2, 300_000L)
+        waitUntil(timeoutMs = 8_000) {
+            readbackFollows(fx, DeckId.DECK_1, outgoing.gain.gainAt(4_500_000L)) &&
+                readbackFollows(fx, DeckId.DECK_2, incoming.gain.gainAt(300_000L))
+        }
+
+        // The driven EQ band follows the same way — a program curve evaluated per tick, not the
+        // stale arm value. BassSwap drives each deck's BASS curve only.
+        val outgoingBass = outgoing.eq.getValue(EqBand.BASS)
+        val incomingBass = incoming.eq.getValue(EqBand.BASS)
+        waitUntil(timeoutMs = 8_000) {
+            val d1 = stateDeck(fx, DeckId.DECK_1)
+            val d2 = stateDeck(fx, DeckId.DECK_2)
+            kotlin.math.abs(d1.eq.bass - outgoingBass.valueAt(4_500_000L)) < 0.001f &&
+                kotlin.math.abs(d2.eq.bass - incomingBass.valueAt(300_000L)) < 0.001f
+        }
+
+        // The program-driven controls wear the automation-glow state again (UX-DR17/DR23 — glow
+        // and automation-engaged TalkBack are projections of these flags in the UI).
+        val d1 = stateDeck(fx, DeckId.DECK_1)
+        val d2 = stateDeck(fx, DeckId.DECK_2)
+        assertEquals(true, d1.automationEngaged.getValue(ControlId.GAIN))
+        assertEquals(true, d2.automationEngaged.getValue(ControlId.GAIN))
+        assertEquals(true, d1.automationEngaged.getValue(ControlId.EQ_BASS))
+        assertEquals(true, d2.automationEngaged.getValue(ControlId.EQ_BASS))
+
+        // Per-frame: a later parking spot moves every readback again.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_740_000L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_2, 1_300_000L)
+        waitUntil(timeoutMs = 8_000) {
+            readbackFollows(fx, DeckId.DECK_1, outgoing.gain.gainAt(4_740_000L)) &&
+                readbackFollows(fx, DeckId.DECK_2, incoming.gain.gainAt(1_300_000L)) &&
+                kotlin.math.abs(stateDeck(fx, DeckId.DECK_1).eq.bass - outgoingBass.valueAt(4_740_000L)) < 0.001f &&
+                kotlin.math.abs(stateDeck(fx, DeckId.DECK_2).eq.bass - incomingBass.valueAt(1_300_000L)) < 0.001f
+        }
+    }
+
+    /**
+     * Story 7_4 CAP-2 (AD-34): a user takeover wins PER CONTROL and PER BAND — the per-tick
+     * readback pauses for exactly that control/band while the blend keeps publishing every other
+     * one, and resumes once the AD-4 hand-back rejoins the committed curve and releases the mask.
+     */
+    @Test
+    fun `Story 7_4 CAP-2 - a user-taken control or band wins, per-tick readback pauses for it and resumes on hand-back`() {
+        val fx = newMixCycleController(
+            transitionPollIntervalMs = 10L,
+            transitionMaxStalledPolls = 500,
+            // 1 s: comfortably longer than the takeover-window assertions below (which stay
+            // race-free), so the AD-4 resume cannot glide over them; the hand-back itself is
+            // exercised after the FakeClock starts.
+            automationResumeDelayMs = 1_000L,
+            transitionPatternSelector = { BassSwapPattern },
+        )
+        fx.audioEnginePort.blendProgramsSupported = true
+        armOn(fx)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().isNotEmpty() }
+        val program = fx.audioEnginePort.activatedPrograms().last()
+        val outgoing = program.programFor(DeckId.DECK_1)!!
+        val incoming = program.programFor(DeckId.DECK_2)!!
+        val committedGain = outgoing.gain
+        val committedBass = outgoing.eq.getValue(EqBand.BASS)
+
+        // Get the per-tick readback live at a parked phase-1 position first.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_500_000L)
+        waitUntil(timeoutMs = 8_000) { readbackFollows(fx, DeckId.DECK_1, committedGain.gainAt(4_500_000L)) }
+        // Park deck 2 NOW (before the takeover): its arm-time mirror is already non-null, so only
+        // a curve-evaluated flat readback at a non-trivial position proves the loop keeps ticking
+        // while deck 1's control is user-owned below (the old `!= null` wait was vacuous).
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_2, 300_000L)
+        waitUntil(timeoutMs = 8_000) { readbackFollows(fx, DeckId.DECK_2, incoming.gain.gainAt(300_000L)) }
+
+        // The user takes deck 1's GAIN — the user value wins, the flag drops with the hold, and
+        // the mask republishes on the same revision. Wait on the mask STATE, not a raw program
+        // count: a same-size bump could otherwise be satisfied by an unrelated republish.
+        fx.controller.onGainChanged(DeckId.DECK_1, 0.25f)
+        waitUntil(timeoutMs = 8_000) {
+            fx.audioEnginePort.activatedPrograms().last().programFor(DeckId.DECK_1)!!.isOwned(BlendControl.GAIN)
+        }
+        assertEquals(program.revision, fx.audioEnginePort.activatedPrograms().last().revision)
+        assertEquals(false, stateDeck(fx, DeckId.DECK_1).automationEngaged.getValue(ControlId.GAIN))
+        assertEquals(0.25f, stateDeck(fx, DeckId.DECK_1).gain)
+
+        // Moving the observed position must NOT re-publish the taken control's readback: the
+        // user hold cleared the mirror and nothing automation-side may resurrect it. Deck 2's
+        // per-tick readback keeps tracking meanwhile (loop-liveness contrast).
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_740_000L)
+        waitUntil(timeoutMs = 8_000) { readbackFollows(fx, DeckId.DECK_2, incoming.gain.gainAt(300_000L)) }
+        Thread.sleep(80)
+        assertNull(
+            stateDeck(fx, DeckId.DECK_1).gainEnvelope,
+            "a user-taken gain must stay user-owned: no per-tick mirror resurrection",
+        )
+        assertEquals(0.25f, stateDeck(fx, DeckId.DECK_1).gain)
+
+        // Per-control/per-band independence: the OTHER deck's unmasked readback keeps tracking
+        // through a position move of its own.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_2, 1_300_000L)
+        waitUntil(timeoutMs = 8_000) { readbackFollows(fx, DeckId.DECK_2, incoming.gain.gainAt(1_300_000L)) }
+
+        // The user takes deck 1's BASS band — per-band masking, same discipline; wait on the
+        // mask STATE (explicit per-band bit + same revision), never a bare program count.
+        fx.controller.onEqChanged(DeckId.DECK_1, EqBand.BASS, 0.9f)
+        waitUntil(timeoutMs = 8_000) {
+            val last = fx.audioEnginePort.activatedPrograms().last()
+            last.revision == program.revision &&
+                last.programFor(DeckId.DECK_1)!!.isOwned(BlendControl.EQ_BASS)
+        }
+        assertEquals(false, stateDeck(fx, DeckId.DECK_1).automationEngaged.getValue(ControlId.EQ_BASS))
+        Thread.sleep(80)
+        assertEquals(0.9f, stateDeck(fx, DeckId.DECK_1).eq.bass, "a taken band keeps the user's value")
+
+        // AD-4 hand-back: after the resume delay the taken controls glid back onto the committed
+        // curves, the masks are released (BOTH bits off the last program), and per-tick readback
+        // publishing resumes. Park deck 1 near the arm position FIRST: the clocks-marched resume
+        // needs ~48k frames of runway to cross its landing frame, and parking close to the program
+        // end would let the FakeClock finish the whole blend before the hand-backs release.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 45_000L)
+        FakeClock(fx.audioEnginePort, DeckId.DECK_1).use {
+            waitUntil(timeoutMs = 8_000) {
+                val last = fx.audioEnginePort.activatedPrograms().last()
+                val deckProgram = last.programFor(DeckId.DECK_1)!!
+                last.revision == program.revision &&
+                    !deckProgram.isOwned(BlendControl.GAIN) && !deckProgram.isOwned(BlendControl.EQ_BASS)
+            }
+        }
+        // Story 7_4 CAP-2 (review): the mask releases with the flag re-engaged AND the landing
+        // mirror already in place — never engaged-with-null-mirror (the engaged UI reads the
+        // MIRROR and would fail closed to identity for up to one tick).
+        waitUntil(timeoutMs = 8_000) {
+            val d1 = stateDeck(fx, DeckId.DECK_1)
+            d1.automationEngaged.getValue(ControlId.GAIN) && d1.gainEnvelope != null
+        }
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_740_000L)
+        waitUntil(timeoutMs = 8_000) {
+            readbackFollows(fx, DeckId.DECK_1, committedGain.gainAt(4_740_000L)) &&
+                kotlin.math.abs(stateDeck(fx, DeckId.DECK_1).eq.bass - committedBass.valueAt(4_740_000L)) < 0.001f
+        }
+        assertEquals(true, stateDeck(fx, DeckId.DECK_1).automationEngaged.getValue(ControlId.GAIN))
+        assertEquals(true, stateDeck(fx, DeckId.DECK_1).automationEngaged.getValue(ControlId.EQ_BASS))
+    }
+
+    /**
+     * Story 7_4 CAP-2: readback is fail-closed — missing position evidence publishes nothing (no
+     * invented values), the observer keeps running, and a recovered position resumes publishing.
+     */
+    @Test
+    fun `Story 7_4 CAP-2 - readback is fail-closed on missing position evidence and resumes after recovery`() {
+        val fx = newMixCycleController(
+            transitionPollIntervalMs = 10L,
+            transitionMaxStalledPolls = 500,
+            transitionPatternSelector = { BassSwapPattern },
+        )
+        fx.audioEnginePort.blendProgramsSupported = true
+        armOn(fx)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().isNotEmpty() }
+        val program = fx.audioEnginePort.activatedPrograms().last()
+        val committedGain = program.programFor(DeckId.DECK_1)!!.gain
+        val committedBass = program.programFor(DeckId.DECK_1)!!.eq.getValue(EqBand.BASS)
+
+        // Converge at a phase-1 position so the mirrors carry knowable values.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_500_000L)
+        waitUntil(timeoutMs = 8_000) { readbackFollows(fx, DeckId.DECK_1, committedGain.gainAt(4_500_000L)) }
+
+        // Pull the position evidence away (-1 = no render position): no new publications...
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, -1L)
+        Thread.sleep(80)
+        val frozenMirror = stateDeck(fx, DeckId.DECK_1).gainEnvelope
+        assertNotNull(frozenMirror)
+        assertEquals(
+            committedGain.gainAt(4_500_000L),
+            frozenMirror.startGain,
+            "no position evidence - no invented readback value (the last evaluated truth is held)",
+        )
+        assertFloatEquals(
+            committedBass.valueAt(4_500_000L),
+            stateDeck(fx, DeckId.DECK_1).eq.bass,
+        )
+
+        // ...and the observer itself is intact: a recovered position resumes publishing per tick.
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_740_000L)
+        waitUntil(timeoutMs = 8_000) { readbackFollows(fx, DeckId.DECK_1, committedGain.gainAt(4_740_000L)) }
+    }
+
+    /** Story 7_4 CAP-2: undriven bands are never touched by the readback (no spurious writes). */
+    @Test
+    fun `Story 7_4 CAP-2 - a program that drives no EQ publishes no EQ readback so untouched bands stay put`() {
+        val fx = newMixCycleController(
+            transitionPollIntervalMs = 10L,
+            transitionMaxStalledPolls = 500,
+        )
+        fx.audioEnginePort.blendProgramsSupported = true
+        armOn(fx)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().isNotEmpty() }
+        val program = fx.audioEnginePort.activatedPrograms().last()
+        val outgoingGain = program.programFor(DeckId.DECK_1)!!.gain
+        assertTrue(program.programFor(DeckId.DECK_1)!!.eq.isEmpty(), "the classic crossfade commits no EQ bands")
+        val before = stateDeck(fx, DeckId.DECK_1).eq
+
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_500_000L)
+        waitUntil(timeoutMs = 8_000) { readbackFollows(fx, DeckId.DECK_1, outgoingGain.gainAt(4_500_000L)) }
+        Thread.sleep(40)
+
+        val after = stateDeck(fx, DeckId.DECK_1).eq
+        assertEquals(before, after, "fewer driven bands than the program carries - none may be published")
+        // Every band's engagement flag must stay OFF — a stray per-tick write on an undriven band
+        // would show as a lit glow even if its value round-tripped identically.
+        assertEquals(false, stateDeck(fx, DeckId.DECK_1).automationEngaged.getValue(ControlId.EQ_BASS))
+        assertEquals(false, stateDeck(fx, DeckId.DECK_1).automationEngaged.getValue(ControlId.EQ_MID))
+        assertEquals(false, stateDeck(fx, DeckId.DECK_1).automationEngaged.getValue(ControlId.EQ_TREBLE))
+    }
+
+    /**
+     * Story 7_4 CAP-2 (review): a user STOP mid-blend revokes the program — the readback mirror
+     * and the per-tick publishing must end with it, and no stray tick may resurrect a mirror for a
+     * withdrawn program (the whole fetch/evaluate/publish runs under the same lock the revocation
+     * holds, so either the revoke's clears land last or the readback sees no program at all).
+     */
+    @Test
+    fun `Story 7_4 CAP-2 - a user stop mid-blend ends the readback and no stray tick resurrects the mirror`() {
+        val fx = newMixCycleController(
+            transitionPollIntervalMs = 10L,
+            transitionMaxStalledPolls = 500,
+        )
+        fx.audioEnginePort.blendProgramsSupported = true
+        armOn(fx)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().isNotEmpty() }
+
+        fx.controller.onStop(DeckId.DECK_1)
+
+        waitUntil(timeoutMs = 8_000) { stateDeck(fx, DeckId.DECK_1).gainEnvelope == null }
+        // Any tick that survived the cancellation must find the program withdrawn...
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_740_000L)
+        Thread.sleep(120)
+        assertNull(
+            stateDeck(fx, DeckId.DECK_1).gainEnvelope,
+            "a withdrawn program's mirror stays cleared — never resurrected by a late readback tick",
+        )
+        assertEquals(
+            false,
+            stateDeck(fx, DeckId.DECK_1).automationEngaged.getValue(ControlId.GAIN),
+            "a stopped deck claims no automation engaged",
+        )
+    }
+
+    /**
+     * Story 7_4 CAP-2 (review): a deck the ENGINE dropped (its feedback observed a latched
+     * CANCELLED — a seek's generation fence or a stop) is no longer animated by the readback:
+     * the render no longer executes that deck's committed curve, so publishing it would be a lie.
+     * The OTHER deck's entry stays adopted and keeps tracking (the 7.5 deferred seek-teardown
+     * policy — this story's display lane only follows what each deck's program entry still runs).
+     */
+    @Test
+    fun `Story 7_4 CAP-2 - an engine-dropped deck (CANCELLED) stops being read back while the other keeps tracking`() {
+        val fx = newMixCycleController(
+            transitionPollIntervalMs = 10L,
+            transitionMaxStalledPolls = 500,
+        )
+        fx.audioEnginePort.blendProgramsSupported = true
+        armOn(fx)
+        waitUntil(timeoutMs = 8_000) { fx.audioEnginePort.activatedPrograms().isNotEmpty() }
+        val program = fx.audioEnginePort.activatedPrograms().last()
+        val outgoingCurve = program.programFor(DeckId.DECK_1)!!.gain
+        val incomingCurve = program.programFor(DeckId.DECK_2)!!.gain
+
+        // The engine generation-fences deck 1's program entry (e.g. a seek) and latches CANCELLED
+        // into its next feedback record (the same contract the desktop/Android engines publish).
+        fx.audioEnginePort.setBlendFeedback(
+            DeckId.DECK_1,
+            DeckProgramFeedback(
+                revision = program.revision,
+                sourceGeneration = 0L,
+                sourceOriginFrames = 0L,
+                audibleOriginFrames = 0L,
+                audiblePositionFrames = 0L,
+                sourcePositionFrames = null,
+                rateEpoch = 1f,
+                releaseFrame = null,
+                outcome = BlendOutcome.CANCELLED,
+            ),
+        )
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 4_500_000L)
+        fx.audioEnginePort.setAudiblePosition(DeckId.DECK_2, 1_300_000L)
+
+        // Deck 2 (adopted) keeps its per-tick readback; after it converges, deck 1's mirror must
+        // NOT have become the per-tick flat readback shape at its parked position.
+        waitUntil(timeoutMs = 8_000) { readbackFollows(fx, DeckId.DECK_2, incomingCurve.gainAt(1_300_000L)) }
+        Thread.sleep(120)
+        assertFalse(
+            readbackFollows(fx, DeckId.DECK_1, outgoingCurve.gainAt(4_500_000L)),
+            "a dropped deck is no longer animated by the readback lane",
+        )
+    }
+
     private fun armOn(fx: MixCycleFixture) {
         val playingId = insertTrack(fx.database, "file:///p.wav")
         saveAnalysisRow(fx, playingId, bpm = 128f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))

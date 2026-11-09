@@ -1728,13 +1728,17 @@ class MixerController(
      * on resume, which requires Epic 3's MixPlan).
      */
     fun onEqChanged(deckId: DeckId, band: EqBand, value: Float) {
-        store.dispatch(Command.DeckEqChanged(deckId, band, value, isUserInitiated = true))
-        // Story 2.19: publish this deck's recomputed 3-band coefficients to the audio engine —
-        // previously this only ever reached the reducer/UI, never the render side.
-        publishEqCoefficients(deckId)
-        // Story 7.4 (AD-34): the taken band is masked in the committed blend's ownership mask, so
-        // the render side evaluates these authoritative coefficients instead of the program's curve.
-        ownBlendControl(deckId, BlendControl.forBand(band))
+        // Story 7_4 CAP-2: the same atomic takeover step as [onGainChanged] — per-BAND: the user's
+        // fresh band value and its mask flip cannot be split by a racing per-tick readback dispatch.
+        synchronized(publishLock) {
+            store.dispatch(Command.DeckEqChanged(deckId, band, value, isUserInitiated = true))
+            // Story 2.19: publish this deck's recomputed 3-band coefficients to the audio engine —
+            // previously this only ever reached the reducer/UI, never the render side.
+            publishEqCoefficients(deckId)
+            // Story 7.4 (AD-34): the taken band is masked in the committed blend's ownership mask, so
+            // the render side evaluates these authoritative coefficients instead of the program's curve.
+            ownBlendControl(deckId, BlendControl.forBand(band))
+        }
         val key = deckId to band
         eqResumeJobs[key]?.cancel()
         eqResumeJobs[key] = scope.launch {
@@ -2334,12 +2338,19 @@ class MixerController(
      * pipeline alone, so the surface stays a pure projection of [MixerState] (AD-3).
      */
     fun onGainChanged(deckId: DeckId, value: Float) {
-        store.dispatch(Command.DeckGainChanged(deckId, value, isUserInitiated = true))
-        publishHoldEnvelope(deckId, value)
-        // Story 7.4 (AD-34): a user drag during a committed blend is represented as an ownership
-        // mask flip on the SAME revision — the render side then evaluates this hold instead of the
-        // program's curve, and never a product of the two.
-        ownBlendControl(deckId, BlendControl.GAIN)
+        // Story 7_4 CAP-2: the user's fresh value and its mask flip are ONE atomic step under the
+        // per-tick readback's lock — otherwise a readback dispatch racing between this dispatch
+        // and [ownBlendControl] would overwrite the fresh value with an evaluated curve value and
+        // re-light the flag (a stray per-band write, exactly what AD-34's per-control/per-band
+        // takeover wins must never allow).
+        synchronized(publishLock) {
+            store.dispatch(Command.DeckGainChanged(deckId, value, isUserInitiated = true))
+            publishHoldEnvelope(deckId, value)
+            // Story 7.4 (AD-34): a user drag during a committed blend is represented as an ownership
+            // mask flip on the SAME revision — the render side then evaluates this hold instead of the
+            // program's curve, and never a product of the two.
+            ownBlendControl(deckId, BlendControl.GAIN)
+        }
         gainResumeJobs[deckId]?.cancel()
         gainResumeJobs[deckId] = scope.launch {
             delay(automationResumeDelayMs)
@@ -2508,6 +2519,12 @@ class MixerController(
             }
             if (!blendProgramActiveAt(deckId, revision)) return
         }
+        // Story 7_4 CAP-2 (review 2026-11-09): releasing the mask re-engages the flag while the
+        // mirror is still null (the user's hold cleared it) — the engaged UI reads the MIRROR and
+        // would fail closed to identity (1.00) for up to one observation tick in the middle of a
+        // fade, then pop. Land the committed curve's value into the readback mirror right here, so
+        // the engaged surface never shows an envelope the render is not running.
+        store.dispatch(Command.DeckGainEnvelopeChanged(deckId, GainRamp(0L, 1L, landingGain, landingGain)))
         releaseBlendControl(deckId, BlendControl.GAIN)
         store.dispatch(Command.GainAutomationResumed(deckId))
     }
@@ -2969,6 +2986,14 @@ class MixerController(
             val armAttemptRevision = blendRevision.get() + 1L // consumed by the arm call below (P14, review 2026-11-07)
             val programRevision = armBlendProgram(transitionPlan, preRollFrames, playingDeckId, freedDeckId)
             if (programRevision >= 0L) {
+                // CAP-2 review fix (2026-11-09): cooperative checkpoint IMMEDIATELY after activation.
+                // An interrupt that raced the activation would otherwise have the arm's remaining
+                // non-suspending tail re-publish the arm-time envelopes AFTER the revoke's clears
+                // (the observe loop would then die on its own first-tick ensureActive), resurrecting
+                // mirrors that no later tick can clear. The checkpoint makes an interrupted arm skip
+                // the whole mirroring/marker block — the revoke stands as the final writer, exactly
+                // the L2964 discipline ("an interrupted arm never half-commits ramps").
+                coroutineContext.ensureActive()
                 // Story 7.4 (AD-29/AD-34): these publishes + records are the UI's true-state mirror
                 // and the AD-4 hand-back endpoint only. The engine treats RenderSnapshot.envelopes as
                 // inert for a program deck, so they cannot steer the blend - the committed program
@@ -2984,6 +3009,14 @@ class MixerController(
                 store.dispatch(Command.DeckGainEnvelopeChanged(freedDeckId, phases.first().incoming))
                 store.dispatch(Command.GainAutomationResumed(playingDeckId))
                 store.dispatch(Command.GainAutomationResumed(freedDeckId))
+                // CAP-2 review fix (2026-11-09): second checkpoint — the mirror/flag/marker block
+                // itself carries no suspension point, so an interrupt can land between this
+                // dispatch run and the observe loop's first ensureActive and have its REVOKE
+                // clears superseded by the resuming arm tail (mirror resurrect + GAIN flag relit
+                // with no later tick to clear them). Checkpointing here lets an interrupt land
+                // before observe cleanly: either the interrupt's clears are the last writes, or
+                // the arm throws before writing anything more.
+                coroutineContext.ensureActive()
                 // Story 7.5 (AD-35): the committed decision is now projected for the UI markers -
                 // same plan, converted once, keyed by the program revision just activated.
                 publishBlendTimingMarkers(
@@ -3368,7 +3401,9 @@ class MixerController(
      * completion cleanup the controller still owns (stop the outgoing deck, hand automations back).
      *
      * Nothing here makes a musical deadline happen: the release and every phase boundary were
-     * committed in the program. The loop only reads feedback, mirrors the release into state
+     * committed in the program. The loop reads feedback, re-publishes the committed curves'
+     * evaluated readback per tick (`publishBlendProgramReadback` — display only; it can never
+     * affect delivery), mirrors the release into state
      * (`armedTransitionBoundaryCrossed` + `DeckPlaying`, which the phone/car UI and the loop
      * continuation depend on), and breaks on a terminal outcome or on the plan's own last frame.
      */
@@ -3386,6 +3421,8 @@ class MixerController(
             coroutineContext.ensureActive()
             val incoming = audioEnginePort.readBlendFeedback(freedDeckId)
             val outgoing = audioEnginePort.readBlendFeedback(playingDeckId)
+            publishBlendProgramReadback(playingDeckId, outgoing)
+            publishBlendProgramReadback(freedDeckId, incoming)
             if (!armedTransitionBoundaryCrossed && incoming?.releaseFrame != null) {
                 armedTransitionBoundaryCrossed = true
                 logObs("MIX CYCLE: program released deck $freedDeckId at observed frame ${incoming.releaseFrame}")
@@ -3398,6 +3435,77 @@ class MixerController(
             lastPosition = position
             if (stalledPolls >= transitionMaxStalledPolls) return
             delay(transitionPollIntervalMs)
+        }
+    }
+
+    /**
+     * Story 7_4 CAP-2 (widened 2026-11-09; spec: spec-epic7-live-session-followups story 2) — the
+     * per-tick controller readback of the committed blend program: evaluate the program's committed
+     * gain polyline and every driven band curve at the deck's TRUE render-side audible position and
+     * re-publish through the existing mirror paths, so the UI's gain fader and every driven EQ band
+     * follow automation while the blend is live. The arm-time mirror only carries `phases.first()`
+     * per deck — which animated the incoming deck's whole audible rise while the outgoing gain
+     * fader froze at its phase-0 hold (1.00) and the EQ bands never published — the freeze the
+     * owner recorded on the 2026-11-08 live session (+ the 2026-11-09 bass-EQ observation).
+     *
+     * Cadence truth-up: "per-frame" here means per observation-loop TICK (the production default
+     * is 250 ms), not per audio frame — the tick is the channel's granularity, and against
+     * multi-second blend envelopes the readback rides the committed curve well within a beat. The
+     * span between the arm-time mirror and this loop's first tick is bounded by exactly one poll
+     * interval, and the arm-time mirror already shows the same committed curve's first-phase shape
+     * (display-lagged, never frozen after the first tick).
+     *
+     * Controller-side evaluation ONLY — no engine/native change, no state-structure change: the
+     * program keeps its render-side coefficient/value delivery (AD-31), the legacy publish/record
+     * channels are untouched (the [automationEnvelopes] record stays the AD-4 hand-back endpoint),
+     * and the render side's own program evaluation stays authoritative. The gain mirror is a flat
+     * hold ([GainRamp] with `startFrame 0 / endFrame 1`, `startGain == endGain` at the evaluated
+     * value) so the UI's `positionFrames` evaluation — a different basis, the decode-ahead proxy —
+     * reads exactly the value the render observed.
+     *
+     * The ownership mask is honored PER CONTROL and PER BAND (AD-34): a user-taken control/band is
+     * skipped — the user's own value is what reads true — and per-tick publishing resumes only
+     * after the AD-4 hand-back glides the taken value back onto the committed curve and releases
+     * the mask. A deck whose engine feedback has withdrawn its program entry ([BlendOutcome]
+     * CANCELLED — a seek's generation fence or a stop) is skipped too: the render no longer
+     * executes that deck's curve, so animating it would be a lie while the other deck keeps
+     * tracking. Fail-closed: no position evidence (< 0), no program/deck entry, or a non-finite
+     * evaluation publishes nothing — the observer keeps running and no value is invented.
+     *
+     * The whole fetch/evaluate/publish runs under [publishLock] — the same lock [ownBlendControl]'s
+     * mask flips and [revokeAllEnvelopes]'s teardown hold — so (a) a takeover's fresh user value
+     * and its mask flip can never be split apart by a stray per-tick dispatch that would overwrite
+     * the value and re-light the flag, and (b) a revoked program can never have its cleared mirror
+     * resurrected by a dispatch from a tick that raced the teardown: within the lock either the
+     * revoke wins entirely (the program is `null` here and nothing publishes) or this tick's
+     * writes land first and the revoke's own clears land last.
+     */
+    private fun publishBlendProgramReadback(deckId: DeckId, feedback: DeckProgramFeedback?) {
+        if (feedback?.outcome == BlendOutcome.CANCELLED) return
+        synchronized(publishLock) {
+            val deckProgram = activeBlendProgram?.programFor(deckId) ?: return
+            val position = audioEnginePort.audiblePositionFrames(deckId)
+            if (position < 0L) return
+            if (!deckProgram.isOwned(BlendControl.GAIN)) {
+                val gain = deckProgram.gain.gainAt(position)
+                if (gain.isFinite()) {
+                    store.dispatch(Command.DeckGainEnvelopeChanged(deckId, GainRamp(0L, 1L, gain, gain)))
+                }
+            }
+            for ((band, curve) in deckProgram.eq) {
+                if (deckProgram.isOwned(BlendControl.forBand(band))) continue
+                val value = curve.valueAt(position)
+                if (value.isFinite()) {
+                    // The automation write lands the evaluated value AND re-engages the band's
+                    // flag — the automation-glow and automation-engaged TalkBack state come back
+                    // with the readback (UX-DR17/DR23). Binding note (same tolerance the AD-4
+                    // hand-back carries): [EqBandCurve.valueAt] is linear BETWEEN provenance
+                    // knots while the render executes piecewise-CONSTANT coefficients — the
+                    // displayed band value may sit up to half a knot interval (~235 ms at a
+                    // 64-bar window) from the audible coefficient state.
+                    store.dispatch(Command.DeckEqChanged(deckId, band, value, isUserInitiated = false))
+                }
+            }
         }
     }
 
