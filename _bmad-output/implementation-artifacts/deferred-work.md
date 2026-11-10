@@ -73,6 +73,29 @@
   move A5's outgoing phase (unchanged by the verdicts); (e) 114/149 fresh fits (2,189,280 @
   0.92 / 2,742,240 @ 0.76) remain un-adopted (fallback-retained) — re-promotion + re-judge
   still pending the anchor-rule decision.
+- **Spot-check re-run verdicts + routing (2026-11-10 evening, corrected protocol):** after a
+  protocol correction (round-1 positions were not pinned to the groove's first downbeat —
+  retracted; see the listen sheet's superseded section), the owner free-listened the six
+  biggest movers and reported the groove's first "1" (kick-verified): **166 → 0:21.50 = the
+  committed anchor (the rule's NEW) — rule confirmed correct, protocol and engine semantics
+  agree**; 231 → 0:44.00 = committed bar +13 (0.073 s); 176 → 1:07.00 = retained-lattice
+  bar +13 (0.047 s); 13 → 0:45.00 = committed bar-27 line − 1 beat (0.038 s); 126 → 0:43.60 =
+  committed bar-14 line − 1 beat (0.037 s); 68 → 0:44.00 = NOT on-lattice (bar-phase 3.485
+  beats; nearest committed bar line +0.177 s — ambiguous, finer pass requested). **Tally
+  0 OLD-true / 1 committed-true / 5 neither → routing (b) MIXED: no unwind, keep the rule,
+  file the per-track classes** (route (a) unreachable: 0 of 6 favor the pre-rule anchors).
+  Classes filed: **meter/fit-phase now 3 members (65, 13, 126)** — identical "musical
+  1 = committed bar line − 1 beat" signature, and 13's phase is stable across two rounds ~20
+  bars apart (constant 1-beat fit-phase displacement, not drift); **which-bar members
+  (231, 176)** — right lattice, wrong bar, both anchored ~13 bars before the audible groove
+  start; **68 ambiguous** pending the finer two-timestamp pass. Signed per-track scatter
+  confirmed in both directions (engine anchor before the groove start on 5/6 spot-checks by
+  ~8–32 bars; late on the involved tracks). **176 operational note:** neither the retained
+  OLD (0:48.92) nor the audit fresh NEW (0:22.43) lands the owner's groove start (1:07.05) —
+  re-promotion alone will NOT fix 176 (the fresh fit is 32 bars early); 126/176 remain
+  BPM_FALLBACK-retained stranded rows. No planner/UI lane touched; no fix story scoped — the
+  establishment bar-selection and fit-phase lanes remain open owner-decision items. Evidence:
+  `cap1-spotcheck-listen-sheet-2026-11-10.md` (both rounds + protocol journey).
 
 ## Deferred from: batch code review of 2-28..2-30, 3-11, 3-12, 5-1, 5-2, 5-9, 5-14 (2026-10-28)
 
