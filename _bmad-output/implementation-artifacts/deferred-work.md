@@ -4,7 +4,75 @@
 
 - **Established-groove anchor still mis-lands on the audible downbeat for several tracks — signed, per-track error** (`sharedCore` `BeatGridDerivation.grooveEstablishedAnchor`, shipped as CAP-1 `188f169`). The owner's live replay of the 2026-11-08 evidence transitions (v1.0.0 build `c53afbd`, Windows) heard A1 977 ~4 beats late, A5 100 ~12 beats late, A6 65 ~2 beats EARLY, A3 114 ~8 beats suspect (inconclusive, needs re-run); A2/A4 heard no complaint. Scheduler-side ruled clean by read-only DB audit: every flagged plan's `incomingPreRollFrames` matches the track's current re-derived anchor within ≤300 frames (977 −69, 100 −115, 149 −299, 65 +711), and A1's alignment A (10,852,800) is a genuine phrase boundary of outgoing 17's re-based phrase map. The 2026-11-08 mis-anchor diagnosis ("label one bar before true groove") does NOT hold as a single uniform error: the remaining defect is anchor-truth (rule lands ≠ audible groove, direction varies per track) or S/audible-start delivery vs the displayed marker (Pass D mismatch reported on A1/A5, early-vs-line on A6). Evidence: `_bmad-output/test-artifacts/listening-pass-results-v1.0.0.md`, screenshots in `listening-pass-v1.0.0-screenshots/`, audit sweep `_bmad-output/test-artifacts/cap1-downbeat-audit-all-2026-11-09.txt`.
 - **Per-track correlation of the audit's anchor moves vs the owner's ear is unresolved** (from `cap1-downbeat-audit-all-2026-11-09.txt`): 977 +1.01 bars / heard ~1 bar late; 100 +1.00 / heard ~3 bars late; 114 +1.05 / heard ~2 bars (suspect); 65 **−1.74 (backward)** / heard ~0.5 bar early; 178 +0.00 (same-bar) / outgoing of the worst-heard transition. The only backward mover (65) is also the only early report — the rule's per-track landing error appears signed and possibly multi-bar, not a uniform ±1-bar bias.
-- **Open leads to verify next session** (read-only first): (1) confirm whether `PhraseAnalysis` derives boundaries from `gridStartFrame` (17's doc shows boundaries starting exactly at its new anchor 531,840 — re-based) or from interval-only math, per track; (2) ear-verify 65's true groove against the two labeled candidates (old 1,077,600 vs new 962,400) — a deterministic A/B check; (3) 178 (same-bar move) + MVP-mode bar-phase alignment for the 12-beat A5 anomaly; (4) the A1/A5 displayed-marker vs audible-start mismatch (7-5 marker projection vs program start) once anchor truth is settled. *Reason: needs owner listening evidence + a sharedCore derivation fix in the CAP-1 lane; not a scheduler or grid-freshness bug.*
+- **Open leads resolved/scoped 2026-11-10** (read-only first — investigation artifact
+  `cap1-lead-investigation-2026-11-10.md` + focused probe rerun 2026-11-10, see below): (1)
+  **Phrase-map re-basing CONFIRMED CLEAN** — every MEASURED row's phrase doc is derived from and
+  validated against the committed grid anchor per track (`PhraseDerivation.kt` + DB docs
+  17/65/100/977 all re-based; stale maps cannot survive a grid change via
+  `PhraseMapDoc.validSpans`/`isCompatibleWith`); (2) **65's old-vs-new anchor A/B mapped for owner
+  listening** — candidates 22.45 s (old) vs 20.05 s (new) vs 20.74 s (+2 beats from new), each
+  verdict mapping to a distinct rule defect (rule undershoot / half-bar grid phase / rule
+  correct); (3) **178/A5 decomposed — MVP-mode confirmed** (178 BPM_FALLBACK + empty phrase map →
+  mode "mvp" bar-lane on a **pre-CAP-1 anchor phase**) AND a **stranding finding** (114/149/178
+  committed BPM_FALLBACK conf 0.0 on their PRE-CAP-1 anchors while the 2026-11-09 audit probe's
+  same-code fresh capture produced MEASURED fits: 114 → 2,189,280 @ 0.92, 149 → 2,742,240 @ 0.76,
+  178 → 151,680 @ 0.77); (4) **marker-vs-audible-start RECLASSIFIED** — marker projection verified
+  plan-faithful end-to-end (`publishBlendTimingMarkers` + `DeckColumn` committed override), so the
+  A1/A5/A6 mismatch is the anchor-truth class showing through honest markers, not a UI defect.
+- **Stranding nuance (2026-11-10 probe rerun):** the rerun showed the export dir is now **post-
+  sweep** state (65/100 exports carry the CURRENT committed docs → "not promotion-eligible" =
+  post-CAP-1 fingerprints; 114/149/178 exports carry the BPM_FALLBACK relabels). So the LIVE
+  promotion/relabelling lane **did visit all six rows** — and the pre-sweep coordinates survive
+  ONLY in `cap1-downbeat-audit-all-2026-11-09.txt`. Crucially, `isPromotionEligible`
+  (`TrackAnalysisResolver.kt:608`) admits BPM_FALLBACK rows unconditionally, and the
+  `BeatGridDoc` KDoc documents the fallback relabel as "retained legacy MVP grid — legacy anchors
+  preserved" (Story 7.2 marker repair): the three rows are designed to be re-promoted on the next
+  warm-up encounter, but had not re-captured by the time of the listening pass ('0-stuck' was the
+  audit PROBE's row count, not a live-queue completion record). Remediation = owner runs Scan
+  Library (or a live session long enough to churn the warm-up queue) then re-judge A5; code-level
+  follow-up = a warm-up completion invariant so "the sweep completed" is not inferable from a
+  probe artifact alone. *The 2026-11-09 checklist's "264-row sweep already completed" phrasing
+  therefore overstated the live lane — corrected 2026-11-10.*
+- **Anchor-truth instrument built 2026-11-10 (approval recorded):** `BeatGridDerivation.derive`
+  gained an opt-in `onScanTrace` ([GrooveScanTrace] — per-candidate-bar masses/gates emitted
+  inline, nothing re-derived; unset ⇒ byte-identical behavior; **collect-then-select so the trace
+  shows the whole bounded window while the selected anchor stays "earliest qualifying bar with a
+  successful snap"**), the resolver gained a diagnostics-only `captureStructureSignals` delegator,
+  and the audit probe prints the trace for focused rows behind `OCBP_DOWNBEAT_GROOVE_TRACE=1`
+  plus retained-grid notes on fallback rows. Full-window run (all six ids, ~4 min):
+  `_bmad-output/test-artifacts/cap1-downbeat-audit-focused-65-100-114-149-178-977-groovetrace-
+  2026-11-10.txt`. All rule fixtures re-ran green
+  (`BeatGridDerivationTest`, `TrackAnalysisResolverTest`, `StructureDegradationResolverTest`).
+- **Owner groove-landing verdicts received 2026-11-10 evening — the CAP-1 rule is 3-for-3
+  WRONG on the involved tracks.** Dedicated file listens (not in-mix): 65 → 0:22.45 (OLD anchor
+  1,077,600; ≈7 beats after the rule's k=1 pick = k=2's bar line minus 1 beat on today's fit —
+  NOT a current-lattice bar line; the old coordinate belongs to a pre-6.5-era grid), 100 →
+  ≈0:11.0 (the **steadyStart bar-0 line** 531,840 — a position the scan structurally never
+  re-picks; the k=4 undershoot hypothesis recorded above is DEAD), 977 → 0:11.93 (the
+  **steadyStart bar-0 line** 572,640 = old anchor; the rule's k=1 639,360 rejected).
+  Consequences: (a) the 2026-11-08 "+1 bar wanted" premise behind the CAP-1 pins is overturned
+  by dedicated listens; the prime suspect for the original mis-hearing is CAP-2's gain-stuck
+  readback polluting the 11-08 A-pass impressions (current understanding: CAP-1 chased a read
+  created by the gain defect — full global mirror never landed, the incoming stayed silent
+  through the run-up). (b) The library-wide 154-mover re-derivation is suspect until
+  spot-checks: the owner should listen to 5–6 of the biggest movers from
+  `cap1-downbeat-audit-all-2026-11-09.txt` old-vs-new. (c) 65's verdict cannot be expressed by
+  ANY same-lattice anchor-coordinates rule — finding candidates: include bar 0 as a
+  mass-gated establishment candidate (100/977 class), and a meter/fit-phase (which-beat-is-1)
+  or per-track owner-calibration lane (65 class). No rule change implemented — routing moved
+  to a verdict-driven spot-check session (prompt in the run-log addendum).
+- **Machine-trace verdicts (2026-11-10, superseded where contradicted by the owner verdicts):**
+  (a) **100's k=1→k=4 undershoot matched the in-mix hearing** — but the owner's dedicated file
+  listen picked ≈0:11.0 = steadyStart bar 0, so the "prefer a materially-larger later qualifier"
+  amendment is DEAD as a fix for 100; (b) **65's mass data cannot produce a beat-level offset
+  from bar selection** (k=1 rising +25.9 % snaps 962,400; k=2 +64.4 % has NO snappable fitted
+  beat) — consistent with the owner's 65 verdict pointing to the fit/meter-phase class;
+  (c) 977's k=2 candidate is unanchorable under any current gate — moot: the owner rejected
+  k=1 and k=2 both, anchoring bar 0; (d) **178's fresh MEASURED fit anchors at the same 151,680
+  phase as its fallback commit** — re-promotion upgrades provenance + phrase lane but will NOT
+  move A5's outgoing phase (unchanged by the verdicts); (e) 114/149 fresh fits (2,189,280 @
+  0.92 / 2,742,240 @ 0.76) remain un-adopted (fallback-retained) — re-promotion + re-judge
+  still pending the anchor-rule decision.
 
 ## Deferred from: batch code review of 2-28..2-30, 3-11, 3-12, 5-1, 5-2, 5-9, 5-14 (2026-10-28)
 

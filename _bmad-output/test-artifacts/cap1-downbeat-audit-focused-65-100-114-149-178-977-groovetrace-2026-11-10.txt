@@ -1,0 +1,73 @@
+CAP-1 downbeat audit (desktop JVM, fresh capture from the real files, hardened derivation, guarded promotion; delta bars measured on each old row's own stored grid)
+track id | title | old anchor | new anchor | delta bars | confidence (re-derived) | source
+65 | Rocket Sex | groove-scan | resolvedBar=1 steadyStart=895680 fittedInterval=16540 fittedAnchor=563829.67 tolerance=4135.05 peak=298.9133 noiseFloor=5.9783 resolved=962400 by=groove-bar
+65 | Rocket Sex | groove-scan | k=1 barLine=961840.8002 entering=154.3514 within=180.2363 massOK=true change=25.8849 changeOK=true snap=962400
+65 | Rocket Sex | groove-scan | k=2 barLine=1028001.6003 entering=180.2363 within=244.6230 massOK=true change=64.3867 changeOK=true snap=null
+65 | Rocket Sex | groove-scan | k=3 barLine=1094162.4005 entering=244.6230 within=254.5319 massOK=true change=9.9090 changeOK=false snap=null
+65 | Rocket Sex | groove-scan | k=4 barLine=1160323.2007 entering=254.5319 within=264.0889 massOK=true change=9.5569 changeOK=false snap=null
+65 | Rocket Sex | groove-scan | k=5 barLine=1226484.0008 entering=264.0889 within=249.0154 massOK=true change=15.0735 changeOK=false snap=null
+65 | Rocket Sex | groove-scan | k=6 barLine=1292644.8010 entering=249.0154 within=263.7711 massOK=true change=14.7557 changeOK=false snap=null
+65 | Rocket Sex | groove-scan | k=7 barLine=1358805.6012 entering=263.7711 within=294.6555 massOK=true change=30.8844 changeOK=true snap=null
+65 | Rocket Sex | groove-scan | k=8 barLine=1424966.4014 entering=294.6555 within=298.9133 massOK=true change=4.2578 changeOK=false snap=null
+65 | Rocket Sex | groove-scan | fresh derive anchor=962400 interval=16540 source=MEASURED conf=0.6751592 | committed anchor=962400/16540
+65 | Rocket Sex | old anchor 962400 | no new anchor (not promotion-eligible) — kept; noted
+100 | WTFAMB | groove-scan | resolvedBar=1 steadyStart=531840 fittedInterval=16540 fittedAnchor=18642.22 tolerance=4134.90 peak=382.7302 noiseFloor=7.6546 resolved=598080 by=groove-bar
+100 | WTFAMB | groove-scan | k=1 barLine=597998.4089 entering=179.7995 within=153.8078 massOK=true change=25.9917 changeOK=true snap=598080
+100 | WTFAMB | groove-scan | k=2 barLine=664156.8179 entering=153.8078 within=180.7283 massOK=true change=26.9205 changeOK=true snap=664320
+100 | WTFAMB | groove-scan | k=3 barLine=730315.2268 entering=180.7283 within=152.9972 massOK=true change=27.7311 changeOK=true snap=730560
+100 | WTFAMB | groove-scan | k=4 barLine=796473.6357 entering=152.9972 within=207.5811 massOK=true change=54.5839 changeOK=true snap=796800
+100 | WTFAMB | groove-scan | k=5 barLine=862632.0447 entering=207.5811 within=292.9396 massOK=true change=85.3585 changeOK=true snap=863040
+100 | WTFAMB | groove-scan | k=6 barLine=928790.4536 entering=292.9396 within=382.7302 massOK=true change=89.7906 changeOK=true snap=928800
+100 | WTFAMB | groove-scan | k=7 barLine=994948.8625 entering=382.7302 within=343.8086 massOK=true change=38.9215 changeOK=true snap=996000
+100 | WTFAMB | groove-scan | k=8 barLine=1061107.2715 entering=343.8086 within=30.1070 massOK=false change=null changeOK=false snap=null
+100 | WTFAMB | groove-scan | fresh derive anchor=598080 interval=16540 source=MEASURED conf=0.7960894 | committed anchor=598080/16540
+100 | WTFAMB | old anchor 598080 | no new anchor (not promotion-eligible) — kept; noted
+114 | Rodan | groove-scan | resolvedBar=1 steadyStart=2119680 fittedInterval=16538 fittedAnchor=532912.68 tolerance=4134.54 peak=236.6378 noiseFloor=4.7328 resolved=2189280 by=groove-bar
+114 | Rodan | groove-scan | k=1 barLine=2185832.6598 entering=210.6044 within=167.5836 massOK=true change=43.0208 changeOK=true snap=2189280
+114 | Rodan | groove-scan | k=2 barLine=2251985.3196 entering=167.5836 within=136.8918 massOK=true change=30.6917 changeOK=true snap=2255520
+114 | Rodan | groove-scan | k=3 barLine=2318137.9793 entering=136.8918 within=104.8308 massOK=true change=32.0610 changeOK=true snap=2321760
+114 | Rodan | groove-scan | k=4 barLine=2384290.6391 entering=104.8308 within=184.5371 massOK=true change=79.7063 changeOK=true snap=2384160
+114 | Rodan | groove-scan | k=5 barLine=2450443.2989 entering=184.5371 within=156.4180 massOK=true change=28.1191 changeOK=true snap=2453760
+114 | Rodan | groove-scan | k=6 barLine=2516595.9587 entering=156.4180 within=96.5829 massOK=true change=59.8351 changeOK=true snap=null
+114 | Rodan | groove-scan | k=7 barLine=2582748.6185 entering=96.5829 within=221.0817 massOK=true change=124.4987 changeOK=true snap=null
+114 | Rodan | groove-scan | k=8 barLine=2648901.2783 entering=221.0817 within=236.6378 massOK=true change=15.5562 changeOK=false snap=null
+114 | Rodan | groove-scan | fresh derive anchor=2189280 interval=16538 source=MEASURED conf=0.91566265 | committed anchor=2119680/16538
+114 | Rodan | not a MEASURED row (BPM_FALLBACK) — outside the audit scope (retained measured 2119680/16538)
+149 | The One I Need (Live Mix) | groove-scan | resolvedBar=2 steadyStart=2610240 fittedInterval=16537 fittedAnchor=1055417.29 tolerance=4134.20 peak=203.3656 noiseFloor=4.0673 resolved=2742240 by=groove-bar
+149 | The One I Need (Live Mix) | groove-scan | k=1 barLine=2676387.2468 entering=89.6657 within=83.8729 massOK=true change=5.7928 changeOK=false snap=null
+149 | The One I Need (Live Mix) | groove-scan | k=2 barLine=2742534.4935 entering=83.8729 within=93.0193 massOK=true change=9.1464 changeOK=true snap=2742240
+149 | The One I Need (Live Mix) | groove-scan | k=3 barLine=2808681.7403 entering=93.0193 within=111.8362 massOK=true change=18.8169 changeOK=true snap=2808480
+149 | The One I Need (Live Mix) | groove-scan | k=4 barLine=2874828.9870 entering=111.8362 within=114.1038 massOK=true change=2.2677 changeOK=false snap=null
+149 | The One I Need (Live Mix) | groove-scan | k=5 barLine=2940976.2338 entering=114.1038 within=123.4192 massOK=true change=9.3153 changeOK=true snap=2940960
+149 | The One I Need (Live Mix) | groove-scan | k=6 barLine=3007123.4805 entering=123.4192 within=128.4700 massOK=true change=5.0508 changeOK=false snap=null
+149 | The One I Need (Live Mix) | groove-scan | k=7 barLine=3073270.7273 entering=128.4700 within=139.0992 massOK=true change=10.6292 changeOK=true snap=3072960
+149 | The One I Need (Live Mix) | groove-scan | k=8 barLine=3139417.9740 entering=139.0992 within=203.3656 massOK=true change=64.2664 changeOK=true snap=null
+149 | The One I Need (Live Mix) | groove-scan | fresh derive anchor=2742240 interval=16537 source=MEASURED conf=0.75816995 | committed anchor=2642880/16537
+149 | The One I Need (Live Mix) | not a MEASURED row (BPM_FALLBACK) — outside the audit scope (retained measured 2642880/16537)
+178 | Still The Same (Special Request Remix) (feat. CASISDEAD) | groove-scan | resolvedBar=1 steadyStart=85440 fittedInterval=16540 fittedAnchor=35391.73 tolerance=4135.01 peak=66.1984 noiseFloor=1.3240 resolved=151680 by=groove-bar
+178 | Still The Same (Special Request Remix) (feat. CASISDEAD) | groove-scan | k=1 barLine=151600.2047 entering=30.4140 within=64.5623 massOK=true change=34.1483 changeOK=true snap=151680
+178 | Still The Same (Special Request Remix) (feat. CASISDEAD) | groove-scan | k=2 barLine=217760.4094 entering=64.5623 within=27.4611 massOK=true change=37.1011 changeOK=true snap=217440
+178 | Still The Same (Special Request Remix) (feat. CASISDEAD) | groove-scan | k=3 barLine=283920.6140 entering=27.4611 within=66.1984 massOK=true change=38.7372 changeOK=true snap=283680
+178 | Still The Same (Special Request Remix) (feat. CASISDEAD) | groove-scan | k=4 barLine=350080.8187 entering=66.1984 within=32.2427 massOK=true change=33.9557 changeOK=true snap=349920
+178 | Still The Same (Special Request Remix) (feat. CASISDEAD) | groove-scan | k=5 barLine=416241.0234 entering=32.2427 within=29.4101 massOK=true change=2.8325 changeOK=true snap=416160
+178 | Still The Same (Special Request Remix) (feat. CASISDEAD) | groove-scan | k=6 barLine=482401.2281 entering=29.4101 within=26.0626 massOK=true change=3.3475 changeOK=true snap=482400
+178 | Still The Same (Special Request Remix) (feat. CASISDEAD) | groove-scan | k=7 barLine=548561.4327 entering=26.0626 within=66.0451 massOK=true change=39.9825 changeOK=true snap=548640
+178 | Still The Same (Special Request Remix) (feat. CASISDEAD) | groove-scan | k=8 barLine=614721.6374 entering=66.0451 within=32.1329 massOK=true change=33.9123 changeOK=true snap=614400
+178 | Still The Same (Special Request Remix) (feat. CASISDEAD) | groove-scan | fresh derive anchor=151680 interval=16540 source=MEASURED conf=0.76541555 | committed anchor=151680/16540
+178 | Still The Same (Special Request Remix) (feat. CASISDEAD) | not a MEASURED row (BPM_FALLBACK) — outside the audit scope (retained measured 151680/16540)
+977 | When We Murder Sound | groove-scan | resolvedBar=1 steadyStart=572640 fittedInterval=16540 fittedAnchor=489914.29 tolerance=4135.00 peak=153.8271 noiseFloor=3.0765 resolved=639360 by=groove-bar
+977 | When We Murder Sound | groove-scan | k=1 barLine=638799.9866 entering=102.7920 within=84.5703 massOK=true change=18.2217 changeOK=true snap=639360
+977 | When We Murder Sound | groove-scan | k=2 barLine=704959.9733 entering=84.5703 within=79.3054 massOK=true change=5.2649 changeOK=false snap=null
+977 | When We Murder Sound | groove-scan | k=3 barLine=771119.9599 entering=79.3054 within=69.5705 massOK=true change=9.7349 changeOK=true snap=771360
+977 | When We Murder Sound | groove-scan | k=4 barLine=837279.9465 entering=69.5705 within=81.2488 massOK=true change=11.6783 changeOK=true snap=837600
+977 | When We Murder Sound | groove-scan | k=5 barLine=903439.9332 entering=81.2488 within=82.6565 massOK=true change=1.4077 changeOK=false snap=null
+977 | When We Murder Sound | groove-scan | k=6 barLine=969599.9198 entering=82.6565 within=85.1714 massOK=true change=2.5149 changeOK=false snap=null
+977 | When We Murder Sound | groove-scan | k=7 barLine=1035759.9065 entering=85.1714 within=153.8271 massOK=true change=68.6556 changeOK=true snap=null
+977 | When We Murder Sound | groove-scan | k=8 barLine=1101919.8931 entering=153.8271 within=87.2160 massOK=true change=66.6111 changeOK=true snap=null
+977 | When We Murder Sound | groove-scan | fresh derive anchor=639360 interval=16540 source=MEASURED conf=0.66853935 | committed anchor=572640/16540
+977 | When We Murder Sound | not a MEASURED row (BPM_FALLBACK) — outside the audit scope (retained measured 572640/16540)
+swept 0 MEASURED rows (per-row in-memory sidecars only; live library untouched); 6 rows skipped-noted, 0 rows stuck-noted above
+movers: 0 at >=1 bar, 0 at 0.5-1 bar, 0 same-bar (backward movers among them: 0)
+track 977 | NOT re-derived this run (absent export/file, focused sweep only)
+track 100 | NOT re-derived this run (absent export/file, focused sweep only)
+involved tracks pin NOT exercised this run (see the NOT re-derived / failed lines above)

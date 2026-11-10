@@ -5,7 +5,11 @@ import com.ocbpautomixer.audio.detect.KotlinDetectionPort
 import com.ocbpautomixer.audio.diagnostics.RealAnalysisInput
 import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.Analyzer
+import com.ocbpautomixer.core.analysis.BeatGridDerivation
 import com.ocbpautomixer.core.analysis.BeatGridDoc
+import com.ocbpautomixer.core.analysis.GrooveCandidateBarDiag
+import com.ocbpautomixer.core.analysis.GrooveScanTrace
+import com.ocbpautomixer.core.analysis.StructureSignals
 import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
 import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
@@ -69,6 +73,11 @@ import org.junit.Assume.assumeTrue
  *   the live DB (its rows are the exports only).
  * - `OCBP_DOWNBEAT_AUDIT_EVIDENCE` — explicit evidence filename (inside `_bmad-output/
  *   test-artifacts/`) for a run that must keep a prior run's file beside it.
+ * - `OCBP_DOWNBEAT_GROOVE_TRACE` — set to `1` for FOCUSED sweeps (an id filter) to also print,
+ *   per row, the 2026-11-10 groove-scan evidence ([GrooveScanTrace]): every scanned candidate
+ *   bar's entering/within masses and gates plus the scan's resolution, from a fresh deterministic
+ *   capture via the diagnostics-only [TrackAnalysisResolver.captureStructureSignals]. The trace
+ *   capture costs a second whole-file decode per row, so the full sweep does not trace (noted).
  * Capture the printed table under `_bmad-output/test-artifacts/` beside the session log (the
  * Design Notes requirement) — incremental writes handle that automatically, and a failed capture
  * is reported in the table itself.
@@ -106,6 +115,17 @@ class RealLibraryDownbeatAuditProbeTest {
     private var evidenceWriteFailures = 0
 
     private val docJson = Json { ignoreUnknownKeys = true }
+
+    /** Opt-in (focused runs only, see the KDoc): print the CAP-1 groove-scan evidence per row. */
+    private val grooveTraceEnabled = System.getenv("OCBP_DOWNBEAT_GROOVE_TRACE") == "1"
+
+    /** [rederive] and [grooveScanTraceLines] share one tag rule: the audit never reads/writes tags. */
+    private val auditNoTags = object : TagExtractor, TagWriter {
+        override fun extract(source: AudioSource) = error("audit must not read tags")
+        override fun writeAnalysisTags(source: AudioSource, bpm: Float, musicalKey: String?) =
+            error("audit must not write tags")
+        override fun clearBpmTag(source: AudioSource) = error("audit must not clear tags")
+    }
 
     /**
      * CAP-1 harness insurance (not a derivation rule): the healthy per-row rate measured on the
@@ -189,10 +209,39 @@ class RealLibraryDownbeatAuditProbeTest {
                 writeEvidence(report, evidence)
                 continue
             }
+            // CAP-1 (2026-11-10): the opt-in groove-scan evidence — printed for every focused row
+            // INCLUDING fallback rows (the stranding class), before the MEASURED-only gate. The
+            // trace path builds its own in-memory DB + resolver purely for read-only capture
+            // delegation; the LIVE DB can never be touched and tags are never opened.
+            if (grooveTraceEnabled) {
+                if (idFilter == null) {
+                    report.appendLine("$id | ${old.titleOrBlank()} | groove-scan skipped (focused runs only)")
+                    writeEvidence(report, evidence)
+                } else {
+                    val traceAudio = File(old.audit.uri)
+                    if (!traceAudio.isFile) {
+                        report.appendLine("$id | ${old.titleOrBlank()} | groove-scan skipped (file absent)")
+                        writeEvidence(report, evidence)
+                    } else {
+                        for (line in grooveScanTraceLines(id, old.titleOrBlank(), old.audit.row, traceAudio)) {
+                            report.appendLine(line)
+                        }
+                        writeEvidence(report, evidence)
+                    }
+                }
+            }
             val oldAnchor: Long? = old.doc?.takeIf { it.source == BeatGridDoc.GridSource.MEASURED }?.startFrame
             val oldInterval: Long? = old.doc?.takeIf { it.source == BeatGridDoc.GridSource.MEASURED }?.intervalFrames
             if (oldAnchor == null || oldInterval == null || oldInterval <= 0L) {
-                report.appendLine("$id | ${old.titleOrBlank()} | not a MEASURED row (${old.doc?.source}) — outside the audit scope")
+                // CAP-1 (2026-11-10): the fallback relabel keeps the legacy measured coordinates in
+                // [BeatGridDoc.retainedMeasuredGrid] — print them so a stranding (fallback label on
+                // an old anchor that a fresh capture demonstrably beats) is visible IN the artifact.
+                val retainedNote = old.doc?.retainedMeasuredGrid
+                    ?.let { " (retained measured ${it.startFrame}/${it.intervalFrames})" } ?: ""
+                report.appendLine(
+                    "$id | ${old.titleOrBlank()} | not a MEASURED row (${old.doc?.source}) — " +
+                        "outside the audit scope$retainedNote",
+                )
                 skipped++
                 writeEvidence(report, evidence)
                 continue
@@ -361,11 +410,7 @@ class RealLibraryDownbeatAuditProbeTest {
             val trackId = database.tracksQueries.trackIdByUri(audio.absolutePath).executeAsOne()
             val repository = AnalysisRepository(database)
             repository.saveAnalysis(trackId, preserved)
-            val noTags = object : TagExtractor, TagWriter {
-                override fun extract(source: AudioSource) = error("audit must not read tags")
-                override fun writeAnalysisTags(source: AudioSource, bpm: Float, musicalKey: String?) = error("audit must not write tags")
-                override fun clearBpmTag(source: AudioSource) = error("audit must not clear tags")
-            }
+            val noTags = auditNoTags
             val resolver = TrackAnalysisResolver(
                 decodePort = DesktopDecodePort(),
                 analyzer = Analyzer(KotlinDetectionPort()),
@@ -415,5 +460,95 @@ class RealLibraryDownbeatAuditProbeTest {
         } finally {
             driver.close()
         }
+    }
+
+    /**
+     * CAP-1 (2026-11-10): one row's groove-scan evidence — a fresh deterministic full capture
+     * (the same [TrackAnalysisResolver.captureStructureSignals] the production lanes use, no rule
+     * duplication anywhere), one traced derive whose ONLY purpose is the printed evidence, and the
+     * fresh doc's anchor for direct comparison with the row's committed coordinates. Read-only:
+     * the in-memory DB is never loaded with the row and nothing here writes anything.
+     */
+    private fun grooveScanTraceLines(
+        id: Long,
+        title: String,
+        preserved: AnalysisResult,
+        audio: File,
+    ): List<String> {
+        val lines = mutableListOf<String>()
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            AppDatabase.Schema.create(driver)
+            val database = AppDatabase(driver)
+            val resolver = TrackAnalysisResolver(
+                decodePort = DesktopDecodePort(),
+                analyzer = Analyzer(KotlinDetectionPort()),
+                analysisRepository = AnalysisRepository(database),
+                tagExtractor = auditNoTags,
+                tagWriter = auditNoTags,
+                // No pacing: a batch probe, nothing else is decoding (mirrors rederive).
+                chunkPacingMs = 0L,
+            )
+            runCatching {
+                runBlocking {
+                    withTimeout(ROW_TIMEOUT_MS) {
+                        withContext(Dispatchers.Default) {
+                            val signals = resolver.captureStructureSignals(
+                                AudioSource.FilePath(audio.absolutePath, audio.absolutePath),
+                                pacingMs = 0L,
+                            )
+                            if (signals == null || signals == StructureSignals.EMPTY) {
+                                lines.add("$id | $title | groove-scan | capture unavailable (undecodable/empty) — noted")
+                                return@withContext
+                            }
+                            val traces = mutableListOf<GrooveScanTrace>()
+                            val doc = BeatGridDerivation.derive(signals, preserved.bpm) { traces.add(it) }
+                            traces.forEach { trace ->
+                                lines.addAll(grooveTraceRowLines(id, title, trace))
+                            }
+                            val committed = preserved.beatGrid
+                            lines.add(
+                                "$id | $title | groove-scan | fresh derive anchor=${doc.startFrame} " +
+                                    "interval=${doc.intervalFrames} source=${doc.source} conf=${doc.confidence} | " +
+                                    "committed anchor=${committed?.startFrame}/${committed?.intervalFrames}",
+                            )
+                        }
+                    }
+                }
+            }.onFailure { t ->
+                lines.add("$id | $title | groove-scan failed (${t::class.simpleName}) — noted")
+            }
+        } finally {
+            driver.close()
+        }
+        return lines
+    }
+
+    /** The human-parseable rows for one [GrooveScanTrace] (header + one line per scanned bar).
+     * k prints the rule's own candidate bar number (the [GrooveCandidateBarDiag.candidateIndex]
+     * convention) — the first cut added 1 twice, mislabeling every bar by one (caught on the
+     * 2026-11-10 evidence run). */
+    private fun grooveTraceRowLines(id: Long, title: String, trace: GrooveScanTrace): List<String> {
+        fun Double?.f(): String = if (this == null || !isFinite()) "null" else "%.4f".format(this)
+        val lines = mutableListOf(
+            "$id | $title | groove-scan | resolvedBar=${trace.resolvedCandidateBar ?: "null"} " +
+                "steadyStart=${trace.steadyStartFrame} " +
+                "fittedInterval=${trace.fittedIntervalFrames} fittedAnchor=${
+                    if (trace.fittedAnchorFrame.isFinite()) "%.2f".format(trace.fittedAnchorFrame) else "nan"
+                } tolerance=${
+                    if (trace.toleranceFrames.isFinite()) "%.2f".format(trace.toleranceFrames) else "nan"
+                } peak=${trace.scanPeakMass.f()} noiseFloor=${trace.noiseFloorMass.f()} " +
+                "resolved=${trace.resolvedAnchor ?: "null"} by=${trace.resolvedBy}",
+        )
+        trace.bars.forEach { bar: GrooveCandidateBarDiag ->
+            lines.add(
+                "$id | $title | groove-scan | k=${bar.candidateIndex} " +
+                    "barLine=${bar.barLineFrame.f()} entering=${bar.enteringMass.f()} " +
+                    "within=${bar.withinMass.f()} massOK=${bar.massQualified} " +
+                    "change=${bar.change.f()} changeOK=${bar.changeQualified} " +
+                    "snap=${bar.snappedBeat ?: "null"}",
+            )
+        }
+        return lines
     }
 }

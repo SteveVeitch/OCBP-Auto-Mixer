@@ -674,6 +674,17 @@ class TrackAnalysisResolver(
         }
     }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it else PromotionOutcome.Failed }
 
+    /**
+     * CAP-1 (2026-11-10, diagnostics-only): the SAME whole-stream structure capture the promotion
+     * and refresh lanes run ([captureOptionalStructure]), exposed read-only so the opt-in audit
+     * probes can re-derive against captured signals and print instrumentation (the groove-scan
+     * trace) WITHOUT duplicating the capture implementation elsewhere. Never writes any store;
+     * `null` when the source cannot be decoded (fail-closed, mirroring [verifyDecodedLength]).
+     * Not part of the production contract — its callers live in the audit probes only.
+     */
+    suspend fun captureStructureSignals(source: AudioSource, pacingMs: Long = chunkPacingMs): StructureSignals? =
+        captureOptionalStructure(source, pacingMs)
+
     /** Yield the serial analysis worker between optional chunks; required analysis can run
      * without a second concurrent decoder/DSP lane. Cancellation closes the paused capture.
      * [pacingMs] is the caller's pace — the live-safe default, or the scan-only constant from

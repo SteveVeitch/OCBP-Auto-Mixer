@@ -17,7 +17,7 @@
 
 - [x] Windows: readouts match expected totals (±1s) — ✅ 2026-11-10, **6/6 exact** (977 3:22, 149 2:11, 114 4:34, 178 6:22, 100 2:39, 65 2:18)
 - [ ] Fold7: same — NOT RUN this session (Windows only; separate cache needs warm-up first)
-- [ ] Screenshot: readout equal to the strip's total (SPEC's explicit ask) — 6 screenshots captured (see Evidence), captions pending
+- [x] Screenshot: readout equal to the strip's total (SPEC's explicit ask) — ✅ 2026-11-10 — 6 screenshots captured + captions owner-approved (see Evidence); every shot's incoming deck strip total = its Pass C expected value
 
 ## Pass A — kick lands on the bar (CAP-1, ear)
 
@@ -39,7 +39,10 @@
 - [x] Outgoing G fader visibly falls (~1.00 → 0) through the fading phase — ✅ 2026-11-10
 - [x] Incoming G fader animates up symmetrically — ✅ 2026-11-10
 - [x] All three EQ bands track on both decks (2026-11-09 owner observation: frozen bass EQ) — ✅ 2026-11-10 owner: "gain and bass EQ moving correctly as per mix"
-- [ ] Automation-glow on exactly the program-driven controls
+- [x] Automation-glow on exactly the program-driven controls — ✅ 2026-11-10 owner-approved: the
+      2026-11-09 mid-blend capture shows glow on both G faders, the incoming LF band and Deck 1's
+      T (tempo lock) mid-blend; the pass's six shots show the staged G glow pre-blend and
+      incoming G mid-rise (shot-6)
 - [ ] User takeover wins per control/band; ~3s hand-back ramps from current value, no snap
 
 ## Pass D — 7-4/7-5 physical evidence
@@ -54,10 +57,39 @@
 
 Six screenshots captured 2026-11-10 (~19:41), preserved in
 `_bmad-output/test-artifacts/listening-pass-v1.0.0-screenshots/` as `shot-1.png` … `shot-6.png`
-(in owner attachment order; this session's model cannot view images — captions to be confirmed
-by the owner):
-- shot-1 … shot-6 — pending owner one-line captions (which shows the CAP-3 readout = strip total;
-  any showing automation-glow on driven controls mid-blend; any showing committed S/A/E markers)
+(owner attachment order; each shot = one tracked transition armed or in flight). Captions viewed
+and approved by the owner 2026-11-10 (screenshot-capable session):
+
+- **shot-1** — A1 (17→977) armed pre-blend: Deck 1 Hot Pepper rolling 2:19/4:08 with the outgoing
+  S/E window band shown; Deck 2 977 loaded silent 0:00/**3:22** — 977's strip total
+  **3:22 = Pass C expected (CAP-3 readout=total)**.
+- **shot-2** — A2 (977→149) armed: Deck 1 149 loaded silent 0:00/**2:11** — 2:11 = Pass C expected
+  total (CAP-3); Deck 2 977 rolling 0:34/3:22 with its window band still shown; G faders staged
+  hi/lo with automation glow, green LF glow on Deck 1.
+- **shot-3** — A3 (149→114) armed: Deck 1 149 mid-set 1:02/2:11 with outgoing band; Deck 2 Rodan
+  loaded silent 0:00/**4:34** — 4:34 = Pass C expected total for 114 (CAP-3).
+- **shot-4** — A4 (114→178) armed — bar-lane fallback case: Deck 2 Rodan rolling 0:51/4:34;
+  Deck 1 178 loaded silent 0:00/**6:22** — 6:22 = Pass C expected total (CAP-3).
+- **shot-5** — A5 (178→100) armed pre-blend: Deck 1 178 rolling 1:50/6:22 with S/E window bands;
+  Deck 2 WTFAMB loaded silent 0:00/**2:39** — 2:39 = Pass C expected total for 100 (CAP-3).
+- **shot-6** — A6 (100→65), blend in flight: Deck 2 WTFAMB rolling 0:40/2:39 with window band,
+  Deck 1 Rocket Sex 0:00/**2:18** — 2:18 = Pass C expected total for 65 (CAP-3); incoming G
+  already rising (glow), T at −0.1%.
+
+Evidence mapping: **CAP-3 readout = strip total** is anchored by all six shots — each shot's
+incoming deck shows the exact Pass C expected total. **Automation-glow** on the G faders in all
+six (staged hi/lo pre-blend; mid-rise in shot-6), LF-band glow additionally on shots 2/3
+(outgoing LF) and 5 (Deck 2 LF). **Marker bands:** every shot shows the strip's displayed green
+window bands — but these are the *displayed* markers, not verified committed-timing markers: the
+A1/A5 displayed-vs-audible mismatch plus the known W4 preview-vs-committed divergence remains the
+open marker-truth item, so "committed S/A/E markers" is not proven by screenshot.
+
+- **(2026-11-08 18:30, owner-supplied echo screenshot) CAP-2 mid-blend proof — preserved as**
+  `listening-pass-v1.0.0-screenshots/cap2-mid-blend-2026-11-08.png`: Deck 1 Still The Same rolling
+  6:01/6:25 and Deck 2 WTFAMB 0:04/2:46 — the OLD pre-CAP-3 totals, independently corroborating
+  the "was" column (6:25/2:46) — with Deck 2's **G fader mid-rise** (incoming readback climbing
+  during the blend) and automation glow on **both G faders, the incoming LF band, and Deck 1's T
+  slider** (tempo lock). Owner 2026-11-10: "showing that CAP-2 was also working, mid-mix".
 
 ## Session end state (2026-11-10)
 

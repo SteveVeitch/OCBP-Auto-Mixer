@@ -194,8 +194,18 @@ object BeatGridDerivation {
      * [expectedBpm] beyond [BPM_AGREEMENT_TOLERANCE_RATIO] — returns the marked low-confidence result
      * (`startFrame = 0`, `intervalFrames = 0`, `confidence = 0f`). A fitted grid that only fails the
      * tighter [ADOPTION_BPM_TOLERANCE_RATIO] keeps its fitted values, marked `LOW_CONFIDENCE`.
+     *
+     * CAP-1 (2026-11-10, opt-in diagnostics): [onScanTrace], when non-null, receives a
+     * [GrooveScanTrace] recording every scanned candidate bar's masses/gates and the scan's
+     * resolution — the anchor-landing evidence the audit probe prints. Evidence only: the trace is
+     * computed from the values the scan already computes (no second derivation exists), an unset
+     * trace changes nothing, and the trace is never consumed for the anchor decision.
      */
-    fun derive(signals: StructureSignals, expectedBpm: Float? = null): BeatGridDoc {
+    fun derive(
+        signals: StructureSignals,
+        expectedBpm: Float? = null,
+        onScanTrace: ((GrooveScanTrace) -> Unit)? = null,
+    ): BeatGridDoc {
         val sampleRate = signals.sampleRate
         val beats = signals.beatPositions.filter { it >= 0L }.sorted()
         if (sampleRate <= 0 || beats.size < MIN_BEATS) return lowConfidence(0L, 0L)
@@ -221,7 +231,9 @@ object BeatGridDerivation {
         // entered it (see grooveEstablishedAnchor). No qualifying bar keeps today's selection
         // exactly: the Downbeat-candidate snap, else the steady region's start — uniform-input
         // anchors are unchanged.
-        val startFrame = grooveEstablishedAnchor(signals, beats, steadyStart, fit, tolerance)
+        val scan = grooveEstablishedAnchorDetailed(signals, beats, steadyStart, fit, tolerance)
+        onScanTrace?.invoke(scan.trace)
+        val startFrame = scan.anchor
             ?: firstDownbeatOnGrid(signals.downbeatCandidates, steadyStart, fit, tolerance)
             ?: steadyStart
         // Confidence describes the STORED grid, not a fractional slope that disappears at the
@@ -585,26 +597,41 @@ object BeatGridDerivation {
      * snap, else the steady region's start) whenever nothing qualifies or the envelope is
      * unusable — uniform-energy inputs derive byte-identical anchors as before. Never throws;
      * positions stay source-file frames at the anchor rate (AD-28).
+     *
+     * 2026-11-10: returns a [GrooveScan] — the anchor the public contract expects, PLUS the
+     * per-candidate-bar evidence trace (audit diagnostics, [GrooveScanTrace]) the anchor-landing
+     * investigation prints. The trace changes no arithmetic: every value below is one the scan
+     * already computed, and the gate order is untouched, so the anchors are byte-identical with
+     * the pre-trace behavior.
      */
-    private fun grooveEstablishedAnchor(
+    private fun grooveEstablishedAnchorDetailed(
         signals: StructureSignals,
         beats: List<Long>,
         steadyStart: Long,
         fit: GridFit,
         tolerance: Double,
-    ): Long? {
+    ): GrooveScan {
         val envelope = signals.energyEnvelope
-        if (signals.envelopeRateHz <= 0 || signals.sampleRate <= 0 || envelope.isEmpty()) return null
+        if (signals.envelopeRateHz <= 0 || signals.sampleRate <= 0 || envelope.isEmpty()) {
+            return GrooveScan(null, GrooveScanTrace.earlyExit(
+                steadyStart, round(fit.intervalFrames).toLong(), fit.anchor, "unusable-envelope"))
+        }
         // Fail closed on a poisoned envelope: the real producer emits non-negative finite
         // spectral-flux cells (StructureDetector.processFrame); a NaN/negative cell is outside
         // the port contract (synthetic corruption in tests at most) and would silently mis-read
         // every mean below.
         for (value in envelope) {
-            if (!value.isFinite() || value < 0f) return null
+            if (!value.isFinite() || value < 0f) {
+                return GrooveScan(null, GrooveScanTrace.earlyExit(
+                    steadyStart, round(fit.intervalFrames).toLong(), fit.anchor, "poisoned-envelope"))
+            }
         }
         val perFrame = signals.envelopeRateHz.toDouble() / signals.sampleRate
         val barFrames = 4.0 * fit.intervalFrames
-        if (!perFrame.isFinite() || perFrame <= 0.0 || !barFrames.isFinite() || barFrames <= 0.0) return null
+        if (!perFrame.isFinite() || perFrame <= 0.0 || !barFrames.isFinite() || barFrames <= 0.0) {
+            return GrooveScan(null, GrooveScanTrace.earlyExit(
+                steadyStart, round(fit.intervalFrames).toLong(), fit.anchor, "degenerate-parameters"))
+        }
         // Candidate bar k's mass windows are read on the quantised onset lattice — the detector's
         // own cell grid: bar k's cells are `[cell(line_k), cell(line_{k+1}))` where `cell(line)`
         // floors the fitted bar line onto a cell. Tiling at the lines' own cells — not at raw
@@ -635,25 +662,82 @@ object BeatGridDerivation {
         for (mass in bars) {
             mass.within?.let { if (it > peak) peak = it }
         }
-        if (peak <= 0.0) return null
+        if (peak <= 0.0) {
+            return GrooveScan(
+                null,
+                GrooveScanTrace(
+                    steadyStartFrame = steadyStart,
+                    fittedIntervalFrames = round(fit.intervalFrames).toLong(),
+                    fittedAnchorFrame = fit.anchor,
+                    toleranceFrames = tolerance,
+                    scanPeakMass = 0.0,
+                    noiseFloorMass = 0.0,
+                    bars = emptyList(),
+                    resolvedAnchor = null,
+                    resolvedBy = "no-mass",
+                ),
+            )
+        }
         val noiseFloor = peak * GROOVE_NOISE_FRACTION
+        val diags = ArrayList<GrooveCandidateBarDiag>(bars.size)
         // index is 0-based here by construction: candidate BAR k = index + 1, so bar k's downbeat
         // line is `steadyStart + (index + 1) * barFrames` — never re-derive k from a rebound
         // loop variable (the 0-based/1-bound trap the first cut died on).
+        // 2026-11-10: each gate records its evidence row inline — NOTHING is recomputed for the
+        // trace and the comparison order is the rule's own, so the trace cannot drift from it.
+        // COLLECT-THEN-SELECT: the whole bounded window is recorded before the anchor is picked,
+        // so the audit trace can show whether a bar AFTER the earliest qualifier carried the
+        // groove's own entrance (the owner's per-track undershoot evidence) while the SELECTED
+        // anchor stays exactly "earliest qualifying bar with a successful snap" — the same bar the
+        // first-hit loop would have returned.
+        var selectedAnchor: Long? = null
+        var resolvedAnchorIndex = -1
         for (index in bars.indices) {
             val within = bars[index].within ?: break // past the usable envelope; nothing qualifies from here
-            if (within < peak * GROOVE_MASS_FRACTION) continue
-            val entering = bars[index].entering ?: continue
+            val barIndex = index + 1
+            val barLineDiag = steadyStart.toDouble() + barIndex * barFrames
+            if (within < peak * GROOVE_MASS_FRACTION) {
+                diags.add(GrooveCandidateBarDiag(barIndex, barLineDiag, bars[index].entering, within,
+                    false, null, false, null))
+                continue
+            }
+            val entering = bars[index].entering
+            if (entering == null) {
+                diags.add(GrooveCandidateBarDiag(barIndex, barLineDiag, null, within,
+                    true, null, false, null))
+                continue
+            }
             val change = abs(within - entering)
-            if (change < entering * GROOVE_CHANGE_FRACTION || change < noiseFloor) continue
+            if (change < entering * GROOVE_CHANGE_FRACTION || change < noiseFloor) {
+                diags.add(GrooveCandidateBarDiag(barIndex, barLineDiag, entering, within,
+                    true, change, false, null))
+                continue
+            }
             // Snap to the observed fitted beat at the qualifying bar's own downbeat line (the
             // groove's strong beat, within [tolerance] of the line so the anchor never drifts a
             // whole beat off the committed grid); no observed beat there keeps scanning for
             // determinism.
             val anchor = fittedBeatNear(beats, fit, steadyStart.toDouble() + (index + 1) * barFrames, tolerance)
-            if (anchor != null && anchor >= steadyStart) return anchor
+            val accepted = anchor != null && anchor >= steadyStart
+            diags.add(GrooveCandidateBarDiag(barIndex, barLineDiag, entering, within,
+                true, change, true, anchor?.takeIf { accepted }))
+            if (accepted && selectedAnchor == null) {
+                selectedAnchor = anchor
+                resolvedAnchorIndex = barIndex
+            }
         }
-        return null
+        return GrooveScan(selectedAnchor, GrooveScanTrace(
+            steadyStartFrame = steadyStart,
+            fittedIntervalFrames = round(fit.intervalFrames).toLong(),
+            fittedAnchorFrame = fit.anchor,
+            toleranceFrames = tolerance,
+            scanPeakMass = peak,
+            noiseFloorMass = noiseFloor,
+            bars = diags,
+            resolvedAnchor = selectedAnchor,
+            resolvedBy = if (selectedAnchor != null) "groove-bar" else "no-qualifying-bar",
+            resolvedCandidateBar = if (resolvedAnchorIndex > 0) resolvedAnchorIndex else null,
+        ))
     }
 
     /**
@@ -713,4 +797,85 @@ object BeatGridDerivation {
 
     /** Deterministic comparison slack for the support/distance tie-breaks (never a tuned threshold). */
     private const val SUPPORT_EPSILON = 1e-9
+}
+
+/** The groove scan's internal outcome + its evidence trace in one value (see [GrooveScanTrace]). */
+private data class GrooveScan(val anchor: Long?, val trace: GrooveScanTrace)
+
+/**
+ * CAP-1 (2026-11-10, audit-only diagnostics): one scanned candidate bar's evidence row for the
+ * groove-establishment anchor — the masses and gate outcomes [BeatGridDerivation] computed for it,
+ * recorded inline (nothing re-derived for the trace). Never written to any store; opt-in
+ * consumers (the CAP-1 audit probe) print it. Field meanings mirror the rule's own constants and
+ * gate order — read together with `BeatGridDerivation`'s KDoc.
+ */
+data class GrooveCandidateBarDiag(
+    /** The rule's candidate bar number k (1-based, `1 ≤ k ≤ GROOVE_SCAN_BARS`) — the same k the
+     * KDoc's `steadyStart + k·4·interval` line uses. */
+    val candidateIndex: Int,
+    /** The candidate bar's downbeat line (`steadyStart + k·4·interval`), source-file frames. */
+    val barLineFrame: Double,
+    /** Mean envelope mass entering the bar (bar k−1's cells); `null` when unscannable (envelope end). */
+    val enteringMass: Double?,
+    /** Mean envelope mass within the bar (bar k's cells); non-`null` ⇒ scanned. */
+    val withinMass: Double?,
+    /** The within-mass gate: `within >= peak · GROOVE_MASS_FRACTION`. */
+    val massQualified: Boolean,
+    /** `|within − entering|` when both masses existed; `null` when the entering bar was unscannable. */
+    val change: Double?,
+    /** The level-change gate (both margins: entering-relative + noise floor). */
+    val changeQualified: Boolean,
+    /** The qualifying bar's snapped beat (`fittedBeatNear` at the bar line), when reached. */
+    val snappedBeat: Long?,
+)
+
+/**
+ * CAP-1 (2026-11-10, audit-only diagnostics): the full groove-established-anchor scan's evidence —
+ * every candidate bar's masses/gates ([bars]), the scan's parameters, its peak/noise-floor basis
+ * and its resolution. Produced only for the anchor-landing investigation via
+ * [BeatGridDerivation.derive]'s opt-in [onScanTrace] callback; the derivation never reads it.
+ * No store is aware of this type — evidence lands in the audit artifacts, not the sidecar.
+ */
+data class GrooveScanTrace(
+    /** Where the steady region starts (the bar-0 basis), source-file frames. */
+    val steadyStartFrame: Long,
+    /** The fitted interval rounded to the stored grid's Long period. */
+    val fittedIntervalFrames: Long,
+    /** The fit's own (fractional) anchor the lattice was fitted against. */
+    val fittedAnchorFrame: Double,
+    /** The on-tolerance the scan snaps/verifies with (`INTERVAL_TOLERANCE_RATIO`·interval). */
+    val toleranceFrames: Double,
+    /** The mass gate's peak — scanned bars' within-side masses only (B13 basis). */
+    val scanPeakMass: Double,
+    /** The noise floor (`peak · GROOVE_NOISE_FRACTION`) the change margin must clear. */
+    val noiseFloorMass: Double,
+    /** One row per SCANNED candidate bar (in scan order; a short list = envelope ended). */
+    val bars: List<GrooveCandidateBarDiag>,
+    /** Non-`null` only when a qualifying bar snapped to [resolvedAnchor] (the rule's anchor). */
+    val resolvedAnchor: Long?,
+    /** The rule's candidate bar number k that anchored ([candidateIndex] convention), or `null`. */
+    val resolvedCandidateBar: Int? = null,
+    /** `groove-bar` when resolved by the scan; `no-qualifying-bar`/`unusable-envelope`/`poisoned-envelope`/`degenerate-parameters`/`no-mass` explain a `null` [resolvedAnchor] (the caller then applies the downbeat-snap/steady-start fallback). */
+    val resolvedBy: String,
+) {
+    internal companion object {
+        /** Early-exit traces carry no bar rows — the scan never ran. */
+        fun earlyExit(
+            steadyStart: Long,
+            fittedIntervalFrames: Long,
+            fittedAnchorFrame: Double,
+            reason: String,
+        ): GrooveScanTrace = GrooveScanTrace(
+            steadyStartFrame = steadyStart,
+            fittedIntervalFrames = fittedIntervalFrames,
+            fittedAnchorFrame = fittedAnchorFrame,
+            toleranceFrames = 0.0,
+            scanPeakMass = 0.0,
+            noiseFloorMass = 0.0,
+            bars = emptyList(),
+            resolvedAnchor = null,
+            resolvedCandidateBar = null,
+            resolvedBy = reason,
+        )
+    }
 }
