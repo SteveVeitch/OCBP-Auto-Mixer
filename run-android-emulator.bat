@@ -31,7 +31,7 @@ rem Optional: local test-music folder mirrored onto the emulator's shared storag
 rem on every run, so it survives an AVD wipe/recreate. Safe to delete this block
 rem (or edit MUSIC_SRC) if this folder doesn't apply to you - it's skipped
 rem cleanly if not found.
-set "MUSIC_SRC=C:\Users\steve\Music\Turno - BONUS LEVELS FINALS\MP3\OCBP Auto Mixer Files"
+set "MUSIC_SRC=%USERPROFILE%\Music\"
 set "MUSIC_DEST=/sdcard/Music/OCBP Auto Mixer Files/"
 
 echo ============================================
