@@ -93,6 +93,13 @@ required and not run, consistent with the read-only session constraint).
   withdrawn, 68 stays unresolved. This exposed the degeneracy caveat (5/6 committed lattices
   ≈0-start-aligned → 231/176's round-2 bar-line fits provisional), now filed in the ledger
   along with the staged candidate A/B round (the hardened instrument). Routing (b) unaffected.
+- **Owner proposal captured — per-track grid/cue visual editor** (session extension): tap the
+  wave → see grid alignment + adjust grid & transition cue point, persisted in the DB. Design
+  seeds and storage shape filed as a new deferred-work section ("Deferred from: owner
+  proposal — per-track grid/cue visual editor"); full story work deferred to a NEW session per
+  the owner (suggested entry: `bmad-product-brief` or `bmad-prd` addendum → Epic 8). The
+  candidate A/B round stays parked: the editor supersedes it as the calibration instrument,
+  and it retains diagnostic value only for the rule-amendment question.
 - **Fix-lane decision items (owner decisions, no stories scoped):** the establishment
   bar-selection question (which-bar: 231, 176 — engine anchored ~13 bars before the audible
   groove start, both directions of the known signed scatter now confirmed) and the

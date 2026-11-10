@@ -120,6 +120,47 @@
   `OCBP_DOWNBEAT_GROOVE_TRACE` probe, ~4 min, provisioned JDK 17, owner approval needed) can
   show the rule's establishment-window masses around 0:33-0:44.
 
+## Deferred from: owner proposal — per-track grid/cue visual editor (2026-11-10)
+
+- **Owner proposal:** a visual grid/cue editor in the app — tap/click the wave for a track to
+  see grid alignment over the waveform and adjust BOTH the grid and the transition cue point,
+  persisted to the database. Motivation: the verbal listening protocol (bar-1 / beat-5 /
+  phrase-count) failed three rounds in the CAP-1 spot-check session; a visual instrument makes
+  the owner's ear the direct ground truth. This IS the "per-track owner-calibration lane"
+  already floated for the 65 meter/fit-phase class (see the 2026-11-10 verdicts bullets).
+  **Full story work deferred to a NEW SESSION per the owner.**
+- **Design seeds (proposed, for the story to refine):** entry = waveform area on a deck
+  column / library row detail → editor overlay showing the `waveform_overview` sidecar field
+  + committed grid overlay (beat ticks / bar lines / 16-bar phrase blocks / anchor marker /
+  outro-mix-out if present). Adjustment primitives map 1:1 to the diagnosed failure classes:
+  (a) **bar-index nudge** (set which bar is "1" — which-bar class: 977/100/231/176),
+  (b) **beat-phase rotate** (±1 beat / ±½ beat — meter/fit-phase class: 65/13/126),
+  (c) **interval micro-stretch** (rare tempo-drift case). A "suggest" affordance can surface
+  the groove-scan trace's mass-gated candidates (the instrument exists). A per-track **cue
+  point** (preferred transition start phrase/bar) is stored alongside; how it feeds AD-28's
+  precedence order (below the Mix-Out ceiling?) is the story's central design decision.
+- **Storage shape:** additive, presence-gated sidecar docs on the versioned `analysis` row
+  (`owner_grid_calibration_doc` / `owner_cue_doc`) — **no `CURRENT_VERSION` bump** (AD-26 /
+  ENH NFR-D precedent); control-thread-only writes (AD-9/AD-14/AD-26); docs carry an explicit
+  **owner-authored marker** and a hard rule: **re-derivation / warm-up promotion NEVER
+  overwrites an owner-calibrated row** (extends the 7.3 discard-on-active rule — editing a
+  loaded/committed track needs the same re-arm discipline).
+- **Invariants the story must state:** edits flow as commands through the AD-3 pipeline (UI
+  pure projection); the cue/grid affect transition TIMING only — picker/no-repeat/AD-8 commit
+  gate unchanged (ENH FR-8 precedent); every cue-influenced decision is recorded in the
+  MixPlan (AD-6); parity both targets (NFR-1), UX tokens throughout (UX-DR1-5), folded view
+  likely does not host the editor (UX-DR19/20 — desktop-first like library picking); waveform
+  drag composes with UX-DR22's banned-gesture list explicitly (editing context, not live
+  control); Android Auto projection untouched. Audition path: load on a deck and play from
+  the candidate position (MVP) — a silent preview path is post-MVP.
+- **Relation to the parked candidate A/B round:** the editor supersedes the A/B round as the
+  CALIBRATION instrument (owner sets truth directly, no verbal protocol); the A/B round keeps
+  diagnostic value for classifying the rule's failures library-wide (which decides whether a
+  rule amendment is ALSO needed beyond per-track calibration) — run it later only if wanted.
+- **Suggested next-session entry:** `bmad-product-brief` (raw idea → brief) or straight to
+  `bmad-prd` as an addendum to the 2026-10-18 PRD, then the canonical path (epics → spec →
+  stories). Suggested epic slot: Epic 8 (`8-1-owner-grid-cue-editor`).
+
 ## Deferred from: batch code review of 2-28..2-30, 3-11, 3-12, 5-1, 5-2, 5-9, 5-14 (2026-10-28)
 
 - **3-12** No Android test for HELD-deck `hasResumableSession`/`onPlay`/`onStop` in `MediaPlaybackService.kt:479` (pre-existing Android-only-service test gap).
