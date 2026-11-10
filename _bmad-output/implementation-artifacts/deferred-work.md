@@ -96,6 +96,29 @@
   BPM_FALLBACK-retained stranded rows. No planner/UI lane touched; no fix story scoped — the
   establishment bar-selection and fit-phase lanes remain open owner-decision items. Evidence:
   `cap1-spotcheck-listen-sheet-2026-11-10.md` (both rounds + protocol journey).
+- **68 two-timestamp follow-up + degeneracy discovery (2026-11-10, post-routing):** the owner's
+  finer pass reported 0:44.00 → next "1" ≈1:06.00 — a 22.00 s gap = **16 bars at 1.375 s/bar
+  (≈174.5 BPM)**, confirming the committed fit's tempo within ~0.27% and killing the
+  fit-interval-error hypothesis. The owner then self-corrected: the reports were **32-bar
+  marks counted from 0:00** (44.00 = 32×1.375, 66.00 = 48×1.375, exact), not groove-detected
+  downbeats — so the tempting ½-beat fit-phase reading (both reports at committed bar-phase
+  ≈3.4-3.5) is **withdrawn as count-derived; 68 stays UNRESOLVED**. The admission exposed a
+  **degeneracy caveat for the whole spot-check round**: five of six committed lattices are
+  ≈0-start-aligned (anchor within 0.04-0.11 s of a bar-multiple from 0; 166 the exception), so
+  count-marks from 0 and committed bar lines nearly coincide — the round-2 bar-line fits for
+  **231/176 are provisional** (count-mark-indistinguishable), **13/126 keep best-explained
+  meter/fit-phase status** (no count-mark reading fits within 0.25 s; phase-3.0 fits are
+  0.037-0.038 s), and **166 stays robust** (report = committed anchor to 0.01 s, fits no
+  count-mark). Useful datum regardless: the owner's perceptual count-grid puts **bar-1 at
+  ≈0:00 with ≈1.375 s bars** on 68 — owner-count and committed lattice agree on the bar lines;
+  the open question is the anchor's bar index (which-bar) and 68's true groove start. Routing
+  (b) unaffected (0 OLD-true stands; 166 rule-correct stands). **Instrument change for further
+  rounds: candidate A/B picks** (given moments, owner picks the groove's first "1") — the
+  protocol that produced every robust verdict (65/100/977/166); free-position reports have
+  failed three rounds. Candidate sheet staged on the listen sheet (68/231/176/13/126 + 166
+  control). A machine-side complement (groove-scan trace on 68 via the existing
+  `OCBP_DOWNBEAT_GROOVE_TRACE` probe, ~4 min, provisioned JDK 17, owner approval needed) can
+  show the rule's establishment-window masses around 0:33-0:44.
 
 ## Deferred from: batch code review of 2-28..2-30, 3-11, 3-12, 5-1, 5-2, 5-9, 5-14 (2026-10-28)
 

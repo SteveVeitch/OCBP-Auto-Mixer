@@ -133,3 +133,35 @@ scoped. Findings carried to the ledger:
   fit is 32 bars early).
 - **68 open**: finer pass requested (report the picked "1" AND the next "1" — two timestamps
   pin local phase + interval); outcome refines 68's class only, routing unaffected.
+
+## 68 two-timestamp follow-up + protocol round 3 (2026-11-10, post-routing)
+
+Owner's finer pass: 0:44.00 → next "1" ≈1:06.00 (gap 22.00 s = 16 bars at 1.375 s/bar ≈
+174.5 BPM — the committed fit's tempo confirmed within ~0.27%). Owner then self-corrected:
+the reports were **32-bar marks counted from 0:00** (44.00 = 32×1.375, 66.00 = 48×1.375,
+exact), not groove-detected downbeats → the ½-beat fit-phase reading is **withdrawn as
+count-derived; 68 stays unresolved**. Degeneracy caveat recorded in `deferred-work.md`: 5/6
+committed lattices are ≈0-start-aligned, so round-2 bar-line fits for **231/176 are
+provisional** (count-mark-indistinguishable); **13/126 keep best-explained meter/fit-phase
+status** (no count-mark reading fits within 0.25 s); **166 stays robust**. Routing (b)
+unchanged.
+
+### Candidate A/B round (protocol-hardened instrument)
+
+Free-position reports have failed three rounds; candidate picks produced every robust verdict
+(65/100/977/166). For each track: listen to the moments below and pick the ONE that is the
+groove's first downbeat ("1" of the groove's first bar). "None of these" is a valid answer.
+
+| id | candidates (committed-lattice / owner-report positions, exact conversions) |
+|----|-----------------------------------------------------------------------------|
+| 68 | 0:22.12 (OLD anchor) · 0:33.15 (committed anchor — the rule's pick) · 0:44.00 (your 32-bar mark) · 0:44.18 (committed bar-8 line) |
+| 231 | 0:26.11 (committed anchor) · 0:39.47 (OLD anchor) · 0:43.93 (committed bar +13 ≈ your 0:44.00) |
+| 176 | 0:48.92 (retained OLD anchor — currently live) · 0:22.43 (audit fresh NEW) · 1:07.05 (committed-lattice bar +13 ≈ your 1:07.00) |
+| 13 | 0:08.27 (committed anchor) · 0:21.98 (OLD anchor) · 0:44.96 (bar-27 − 1 beat ≈ your 0:45.00) · 0:45.31 (bar-27 line) |
+| 126 | 0:24.72 (retained OLD anchor — currently live) · 0:07.93 (audit fresh NEW) · 0:43.56 (bar-14 − 1 beat ≈ your 0:43.60) · 0:43.91 (bar-14 line) |
+| 166 | control: 0:21.51 (committed anchor — expect this picked) |
+
+The 13/126 ±1-beat pairs directly test the meter/fit-phase class; the 68/231/176 anchor-vs-
+mark picks resolve which-bar vs count-artifact. Optional machine-side complement: a
+groove-scan trace run on 68 (existing `OCBP_DOWNBEAT_GROOVE_TRACE` probe, ~4 min, provisioned
+JDK 17) — on owner approval.
