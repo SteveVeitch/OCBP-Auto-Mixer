@@ -10,12 +10,13 @@ One Kotlin Multiplatform + Compose Multiplatform codebase runs on both targets w
 
 | Area | Current position |
 | --- | --- |
-| Original MVP — library, decks, auto-DJ, sessions and Android Auto | Delivered through the original Epic 4 cross-target parity gate. Later follow-up work remains in progress. |
-| Post-MVP controls and presentation | Waveforms, beat/mix markers, AUTO MIX/manual control modes, audible jog and Android stretch-pacing fixes are implemented. Several seek, scan, transport, theme and desktop-stretch stories remain in `review`. |
+| Original MVP — library, decks, auto-DJ, sessions and Android Auto | Delivered through the original Epic 4 cross-target parity gate. |
+| Post-MVP controls and presentation | Waveforms, beat/mix markers, AUTO MIX/manual control modes, audible jog and Android stretch-pacing fixes are implemented and reviewed. |
 | Structure analysis — Stories 6.1–6.5 | `done`: raw-signal capture, measured beat grids, outro anatomy, phrase maps and robust interval-fit precision, including the 6.5 review fixes. |
-| Structure-aware auto-mix — Stories 7.1–7.3 | `done`: phrase/mix-out scheduling, graceful degradation, guarded measured-grid promotion and background library warm-up. |
+| Structure-aware auto-mix — Stories 7.1–7.5 | `done`: phrase/mix-out scheduling, graceful degradation, guarded measured-grid promotion, background library warm-up, frame-committed blend delivery and the audible run-up window correction. |
+| Release | **v1.0.0 published** (2026-11-09, notes finalized 2026-11-10) from `master` `c53afbd` — signed Android APK + self-contained Windows image. |
 
-Story 6.5 closed after **two owner decisions and ten verified review patches**. Implemented does not mean every review issue in the application is closed: Stories **2.28, 2.29, 2.30, 3.11, 3.12, 5.1, 5.2, 5.9 and 5.14** remain in `review` in the [sprint tracker](_bmad-output/implementation-artifacts/sprint-status.yaml). Epic-level closure/retrospective status is also tracked there.
+All **79 stories across Epics 1–7 are closed** as of 2026-11-09 (sprint closeout recorded in the [sprint tracker](_bmad-output/implementation-artifacts/sprint-status.yaml)): the last nine `review`-stuck stories were reconciled against the 2026-10-28 batch review evidence and closed by owner decision, with each resolution recorded in its story file. Implemented does not mean every finding is fixed — accepted and deferred findings remain recorded in the [deferred-work ledger](_bmad-output/implementation-artifacts/deferred-work.md). Epic-level closure/retrospective status is also tracked there.
 
 ## Available features
 
@@ -130,7 +131,7 @@ The launcher builds/runs `:composeApp:run`; closing the app ends the launcher. S
 
 Output: `composeApp\build\outputs\apk\debug\composeApp-debug.apk`.
 
-The latest verified APK is a **debug development build**, version `0.1.0` / versionCode `1`, package `com.ocbpautomixer.app`; signature and Fold7-compatible ARM64 audio libraries were checked. Generated APKs are git-ignored build outputs, not GitHub source files or automatically uploaded Release assets.
+The debug build produced by this command is a development artifact — released APKs come from `make-release.bat` (see [Releases on GitHub](#releases-on-github)). The latest verified APK is the signed **release** build `1.0.0` / versionCode `1`, package `com.ocbpautomixer.app`: `apksigner` verification passed (v1 JAR + v2 APK schemes) and all four ABIs are present. Generated APKs are git-ignored build outputs, not GitHub source files; release assets are uploaded explicitly by `make-release.bat`.
 
 With Android platform-tools/USB debugging configured:
 
@@ -189,7 +190,19 @@ $env:OCBP_GRID_PROBE = "1"
 $env:OCBP_GRID_PROBE = $null
 ```
 
-### Latest recorded verification — 30 October 2026
+### Latest recorded verification — 10 November 2026 (v1.0.0 release run)
+
+Release build of `v1.0.0` from `master` `c53afbd` via `make-release.bat`:
+
+| Gate | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| sharedCore JVM | 803 | 0 | 0 |
+| platformAudio desktop | 167 | 0 | 4 opt-in |
+| Compose desktop | 479 | 0 | 0 |
+
+**1,449 desktop passes, 0 failures**; the release leg also built the signed Android release APK (all four ABIs) and the Windows self-contained app image. APK checks: `aapt` badging shows `versionName='1.0.0'` / `versionCode='1'`; `apksigner verify` passes (v1 JAR + v2 APK schemes, one self-signed release signer). Android instrumented suites are **not** part of this release gate (desktop suites are the release surface) — the latest instrumented evidence remains the earlier recorded runs. Live listening validation on Windows + Fold7 is still outstanding by design; see the release notes.
+
+### Previous recorded verification — 30 October 2026
 
 | Gate | Passed | Failed | Skipped |
 | --- | ---: | ---: | ---: |
@@ -208,9 +221,9 @@ See the [Story 6.5 review and final evidence](_bmad-output/test-artifacts/story-
 
 - **Measured-grid rate versus BPM lock:** tempo locking still uses reported BPM, which can differ from an adopted measured period. Long blends can drift even with a good grid; this pre-existing integration follow-up was not fixed by Story 6.5.
 - **Not all grids can be promoted:** noisy/insufficient evidence, half/double-pulse locks and BPM disagreement can leave a completed weak result. Weak promotion keeps the existing committed grid, including a bad legacy grid; it does not promise to repair every track.
-- **Open review findings:** transport/HELD handling, synchronous/failed seeks, scan concurrency/cancellation/feedback, desktop stretch-producer races and some visual/accessibility behaviour remain recorded. Their presence on `master` does not mean those findings were fixed.
+- **Deferred review findings** (owner-triaged 2026-11-09): transport/HELD handling, synchronous/failed seeks, scan concurrency/cancellation/feedback, desktop stretch-producer races and some visual/accessibility behaviour remain recorded. Their presence on `master` does not mean those findings were fixed.
 - **Live audio still needs validation:** the recent approximately 12-minute Windows run exited normally but logged 20 underruns. Automated passes do not erase that observation or establish its cause.
-- **Still deferred:** YT Music companion/handoff, adaptive device latency, bundled-ffmpeg/full-format coverage, desktop FLAC, full folder re-scan/file watching, CI and crash reporting. Production release signing + GitHub release packaging now exist via `make-release.bat` (gitignored self-signed local keystore). Phrase/outro **engine analysis is implemented**, not part of this deferred list.
+- **Still deferred:** YT Music companion/handoff, adaptive device latency, bundled-ffmpeg/full-format coverage, desktop FLAC, full folder re-scan/file watching, CI and crash reporting. Production release signing + GitHub release packaging exist via `make-release.bat` (gitignored self-signed local keystore); the first release, **v1.0.0**, is published. Phrase/outro **engine analysis is implemented**, not part of this deferred list.
 
 The [deferred-work ledger](_bmad-output/implementation-artifacts/deferred-work.md) and per-story review records contain the detailed findings and accepted scope boundaries.
 
