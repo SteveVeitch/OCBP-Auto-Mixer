@@ -1,6 +1,7 @@
 package com.ocbpautomixer.core.core
 
 import com.ocbpautomixer.core.analysis.BeatGrid
+import com.ocbpautomixer.core.analysis.OwnerGridCalibrationRequest
 import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.audio.GainRamp
 
@@ -295,6 +296,28 @@ sealed interface Command {
      * real position update arrives on the next `DeckTransportSynced` tick.
      */
     data class DeckSeekRequested(val deckId: DeckId, val targetFrame: Long) : Command
+
+    /**
+     * Story 8.2 (OGC FR-3/4/5, AD-3/AD-29): the owner grid/cue editor's SAVE dispatch, carrying
+     * the calibration [request] (anchor + interval in 48 kHz source frames + primitives applied)
+     * for [trackId]. The `DeckSeekRequested` pass-through precedent: the controller dispatches
+     * this command for the AD-3 pipeline record and performs the real guarded write itself via
+     * `OwnerDocumentWriter` — the reducer is a pure no-op (there is no store observation hook;
+     * `MixerStore.dispatch` is a CAS loop over the pure reducer, so side effects live in the
+     * controller, matching `onScanLibrary`). Global (deck-less): the write is per-TRACK, not
+     * per-deck — an edit on an active track applies at its next load and never re-plans an
+     * armed/in-flight cycle.
+     */
+    data class OwnerGridCalibrationRequested(val trackId: Long, val request: OwnerGridCalibrationRequest) : Command
+
+    /** Story 8.2: the editor's CLEAR-CALIBRATION dispatch — pure pass-through record, see [OwnerGridCalibrationRequested]. */
+    data class OwnerGridCalibrationCleared(val trackId: Long) : Command
+
+    /** Story 8.2 (AD-30/OGC FR-7): the editor's SET-CUE dispatch — pure pass-through record, see [OwnerGridCalibrationRequested]. */
+    data class OwnerCueRequested(val trackId: Long, val exactFrame: Long) : Command
+
+    /** Story 8.2: the editor's CLEAR-CUE dispatch — pure pass-through record, see [OwnerGridCalibrationRequested]. */
+    data class OwnerCueCleared(val trackId: Long) : Command
 
     /**
      * Story 5.11 (PRD FR-2.6, UX `cue-button`): pure projection write that toggles the transient

@@ -245,6 +245,58 @@ class MigrationTest {
     }
 
     /**
+     * Story 8.2 (AD-29, `migrations/7.sqm`): proves the v7→v8 migration adds the two additive,
+     * presence-gated owner-authored document columns to `analysis` (`owner_grid_calibration_doc`,
+     * `owner_cue_doc` BLOB) as nullable, with existing rows surviving (defaulting to NULL) — the
+     * exact "existing pre-Epic-8 DB" scenario whose uncalibrated rows schedule byte-identically
+     * to pre-editor behavior (OGC FR-13).
+     */
+    @Test
+    fun `v7 schema migrates to v8 adding the owner document columns and preserving existing analysis rows`() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, Properties())
+        // Build a v7 database by hand — the post-Story-6.1 schema, structure columns present but
+        // no owner columns yet (the shape every real device already has before this migration).
+        driver.execute(
+            null,
+            "CREATE TABLE tracks (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, uri TEXT NOT NULL UNIQUE, file_name TEXT NOT NULL, title TEXT NOT NULL, missing INTEGER NOT NULL DEFAULT 0)",
+            0,
+        )
+        driver.execute(
+            null,
+            """CREATE TABLE analysis (
+                track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id),
+                bpm REAL, musical_key TEXT, beat_grid_start_frame INTEGER,
+                beat_grid_interval_frames INTEGER, waveform_overview BLOB, analysis_version INTEGER NOT NULL,
+                raw_bpm REAL, decoded_total_frames INTEGER, beat_grid_doc BLOB, outro_anatomy_doc BLOB,
+                phrase_map_doc BLOB, structure_fingerprint TEXT
+            )""",
+            0,
+        )
+        driver.execute(null, "INSERT INTO tracks(uri, file_name, title) VALUES ('/music/a.mp3', 'a.mp3', 'A')", 0)
+        driver.execute(
+            null,
+            "INSERT INTO analysis(track_id, bpm, musical_key, analysis_version) VALUES (1, 156.0, '8A', 3)",
+            0,
+        )
+
+        AppDatabase.Schema.migrate(driver, oldVersion = 7, newVersion = 8)
+
+        assertEquals(true, hasColumn(driver, "analysis", "owner_grid_calibration_doc"))
+        assertEquals(true, hasColumn(driver, "analysis", "owner_cue_doc"))
+        assertEquals(156.0, scalarDouble(driver, "SELECT bpm FROM analysis WHERE track_id = 1"), "existing bpm row must survive")
+        assertEquals(
+            null,
+            scalarNullableBlob(driver, "SELECT owner_grid_calibration_doc FROM analysis WHERE track_id = 1"),
+            "owner_grid_calibration_doc defaults to NULL for a pre-existing (uncalibrated) row",
+        )
+        assertEquals(
+            null,
+            scalarNullableBlob(driver, "SELECT owner_cue_doc FROM analysis WHERE track_id = 1"),
+            "owner_cue_doc defaults to NULL for a pre-existing (uncalibrated) row",
+        )
+    }
+
+    /**
      * Story 2-16: proves the full migration chain from v1 → current version in a single call.
      * This is the exact codepath `DesktopDatabaseDriverFactory.migrateToCurrentSchema` takes
      * for legacy databases — it detects v1, then calls `Schema.migrate(driver, 1, currentVersion)`.
@@ -283,6 +335,9 @@ class MigrationTest {
         assertEquals(true, hasColumn(driver, "analysis", "outro_anatomy_doc"))
         assertEquals(true, hasColumn(driver, "analysis", "phrase_map_doc"))
         assertEquals(true, hasColumn(driver, "analysis", "structure_fingerprint"))
+        // Story 8.2 (AD-29): the owner-authored document columns are present at the current version too.
+        assertEquals(true, hasColumn(driver, "analysis", "owner_grid_calibration_doc"))
+        assertEquals(true, hasColumn(driver, "analysis", "owner_cue_doc"))
         // Original row survived with correct default.
         assertEquals(1L, scalarLong(driver, "SELECT COUNT(*) FROM tracks"))
         assertEquals(0L, scalarLong(driver, "SELECT missing FROM tracks WHERE uri = '/music/a.mp3'"))
@@ -377,6 +432,17 @@ class MigrationTest {
         mapper = { cursor ->
             cursor.next()
             QueryResult.Value<String?>(cursor.getString(0))
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    private fun scalarNullableBlob(driver: JdbcSqliteDriver, sql: String): ByteArray? = driver.executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            cursor.next()
+            QueryResult.Value<ByteArray?>(cursor.getBytes(0))
         },
         parameters = 0,
         binders = null,

@@ -51,7 +51,8 @@ data class AnalysisResult(
      * self-contained serialized document produced by sharedCore's pure derivation logic
      * (Stories 6.2–6.4); this story only carries the STORAGE shape — the contents stay
      * empty/absent here. `null` = absent (never derived, or a legacy row). Held as a `List<Byte>`
-     * for structural equality, exactly like [waveformOverview]. In
+     * for structural equality — the serialized-document shape every doc field on this row
+     * shares ([waveformOverview] is its own `List<Float>` payload). In
      * [com.ocbpautomixer.core.metadata.AnalysisRepository.saveAnalysis], null carries the
      * merge-preserve meaning: a null-carrying save never blanks a stored doc.
      */
@@ -67,6 +68,21 @@ data class AnalysisResult(
      * pre-existing construction site compiles unchanged.
      */
     val structureFingerprint: String? = null,
+    /**
+     * Story 8.2 (AD-29): the additive, presence-gated **owner-authored** documents (the
+     * [beatGridDoc] precedent, "owner-authored-v1" markers inside). `ownerGridCalibrationDoc`
+     * carries the owner's calibrated Effective Grid (anchor + interval in source-file frames at
+     * the 48 kHz anchor, applied primitives, prior grid fingerprint, timestamp);
+     * `ownerCueDoc` carries the owner's per-track cue (exact raw frame + grid-snapped bar/phrase
+     * reading). `null` = uncalibrated — every read, write, resolution and dispatch is then
+     * byte-identical to pre-editor behavior (OGC FR-13). Presence keys the Never-Overwritten
+     * Rule: detection saves merge-preserve these columns and promotion/refresh never set them.
+     * Held as a `List<Byte>` for structural equality, the same shape as the derived-doc fields
+     * ([beatGridDoc]/[outroAnatomyDoc]/[phraseMapDoc]). Trailing +
+     * defaulted so every pre-existing construction site compiles unchanged.
+     */
+    val ownerGridCalibrationDoc: List<Byte>? = null,
+    val ownerCueDoc: List<Byte>? = null,
 ) {
     /**
      * Story 5-6: a row counts as DETECTOR-complete only when it carries the completeness record — a

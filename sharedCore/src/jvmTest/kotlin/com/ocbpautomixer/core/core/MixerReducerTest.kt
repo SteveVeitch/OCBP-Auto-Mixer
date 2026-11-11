@@ -1,6 +1,8 @@
 package com.ocbpautomixer.core.core
 
 import com.ocbpautomixer.core.analysis.BeatGrid
+import com.ocbpautomixer.core.analysis.OwnerCalibrationPrimitive
+import com.ocbpautomixer.core.analysis.OwnerGridCalibrationRequest
 import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.audio.GainRamp
 import com.ocbpautomixer.core.mixplan.HarmonicBpmPicker
@@ -319,6 +321,40 @@ class MixerReducerTest {
         val seeked = MixerReducer.reduce(loaded, Command.DeckSeekRequested(DeckId.DECK_1, 12_345L))
 
         assertEquals(loaded, seeked, "seek is a pure action - the real position update arrives via the next DeckTransportSynced tick, not this command")
+    }
+
+    // ---- Story 8.2: the owner grid/cue editor's four write commands are pure pass-through
+    // ---- records (the DeckSeekRequested precedent) — the real guarded write runs in
+    // ---- MixerController's owner entry points; the reducer never touches any state.
+
+    @Test
+    fun `the four owner-document commands are pure pass-throughs with no state change (Story 8_2)`() {
+        val loaded = MixerReducer.reduce(
+            MixerState(),
+            Command.DeckTrackLoaded(DeckId.DECK_1, 1L, "T"),
+        )
+
+        val calibrationRequested = MixerReducer.reduce(
+            loaded,
+            Command.OwnerGridCalibrationRequested(
+                1L,
+                OwnerGridCalibrationRequest(
+                    anchorFrame = 4_500L,
+                    intervalFrames = 22_500L,
+                    primitivesApplied = listOf(OwnerCalibrationPrimitive.BAR_INDEX_NUDGE),
+                ),
+            ),
+        )
+        assertEquals(loaded, calibrationRequested, "the calibration request is a pipeline record; the real write is the controller's")
+
+        val calibrationCleared = MixerReducer.reduce(loaded, Command.OwnerGridCalibrationCleared(1L))
+        assertEquals(loaded, calibrationCleared)
+
+        val cueRequested = MixerReducer.reduce(loaded, Command.OwnerCueRequested(1L, 100_000L))
+        assertEquals(loaded, cueRequested)
+
+        val cueCleared = MixerReducer.reduce(loaded, Command.OwnerCueCleared(1L))
+        assertEquals(loaded, cueCleared)
     }
 
     @Test

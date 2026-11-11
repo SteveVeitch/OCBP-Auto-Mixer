@@ -7,6 +7,8 @@ import com.ocbpautomixer.core.analysis.Analyzer
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.BeatGridDoc
 import com.ocbpautomixer.core.analysis.DetectionPort
+import com.ocbpautomixer.core.analysis.OwnerGridCalibrationDoc
+import com.ocbpautomixer.core.analysis.OwnerGridCalibrationRequest
 import com.ocbpautomixer.core.analysis.StructureCapture
 import com.ocbpautomixer.core.analysis.StructureSignals
 import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
@@ -37,6 +39,7 @@ import com.ocbpautomixer.core.metadata.LibraryConfigStore
 import com.ocbpautomixer.core.metadata.LibraryFilter
 import com.ocbpautomixer.core.metadata.LibraryRepository
 import com.ocbpautomixer.core.metadata.NoRepeatPoolRepository
+import com.ocbpautomixer.core.metadata.OwnerDocumentOutcome
 import com.ocbpautomixer.core.metadata.PoolStateRepository
 import com.ocbpautomixer.core.metadata.TagExtractor
 import com.ocbpautomixer.core.metadata.TagReadResult
@@ -2121,6 +2124,43 @@ class MixerControllerTest {
     }
 
     @Test
+    fun `Story 8_2 - the schedule publisher pins bar boundaries to the owner grid for a calibrated deck`() {
+        val fixture = newScheduleController(tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)))
+        val committed = BeatGrid.fromBpm(128f, 48_000)
+        // Owner anchor one beat INTO the track: its bar lattice sits 22_500 frames later than the
+        // committed one, so the published boundaries distinguish the two grids.
+        val ownerGrid = BeatGrid(committed.intervalFrames, committed.intervalFrames)
+        fixture.analysisRepository.saveAnalysis(
+            1L,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 128f,
+                musicalKey = "8A",
+                beatGrid = committed,
+                decodedTotalFrames = 4_800_000L,
+                waveformOverview = listOf(0.25f, 0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+                beatGridDoc = BeatGridDoc.encode(BeatGridDoc(committed.startFrame, committed.intervalFrames, 1f, BeatGridDoc.GridSource.BPM_FALLBACK)),
+                ownerGridCalibrationDoc = OwnerGridCalibrationDoc.encode(
+                    OwnerGridCalibrationDoc(anchorFrame = ownerGrid.startFrame, intervalFrames = ownerGrid.intervalFrames),
+                ),
+            ),
+        )
+        fixture.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 30_000L)
+
+        fixture.controller.onTrackTap(DeckId.DECK_1, trackId = 1L, title = "T", source = source("a"))
+
+        waitUntil { fixture.controller.state.value.decks.getValue(DeckId.DECK_1).beatGrid == ownerGrid }
+        waitUntil { fixture.audioEnginePort.lastPublishedSnapshot?.schedule?.decks?.get(DeckId.DECK_1) != null }
+        val schedule = fixture.audioEnginePort.lastPublishedSnapshot!!.schedule.decks.getValue(DeckId.DECK_1)
+        // Owner anchor 22_500, bar = 90_000: the first boundary at/after audible 30_000 is
+        // 112_500 — the committed lattice (anchor 0) would commit 90_000, so this pins the
+        // schedule to the Effective (owner) grid the load dispatch landed on DeckState.
+        assertEquals(112_500L, schedule.barTargetFrames.first())
+        assertEquals(90_000L, schedule.barTargetFrames[1] - schedule.barTargetFrames[0], "boundaries are one effective bar apart")
+    }
+
+    @Test
     fun `an unanalyzed track publishes no schedule until detection lands, then publishes the detected grid's boundaries`() {
         // Short fixture track (< the 60s TARGET_SECONDS window) bounds the detected path's decode
         // by end-of-stream (~5.9s paced wall-clock) rather than the full baseline window; this test
@@ -2910,6 +2950,160 @@ class MixerControllerTest {
                 fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1).startFrame)
         } finally {
             fx.controller.onStop(DeckId.DECK_1)
+            fx.deck1.stop()
+            fx.deck2.stop()
+        }
+    }
+
+    // ---- Story 8.2 (AD-29/OGC FR-10): the controller's owner entry points + Effective Grid
+    // ---- dispatch (manual load ×2, arm-time dispatch; the merely-playing deck never mutates).
+
+    @Test
+    fun `Story 8_2 - saving a calibration on a merely-loaded deck leaves DeckState beatGrid untouched until the next load dispatches the owner grid`() {
+        val fx = newScheduleController(tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)))
+        val committed = BeatGrid.fromBpm(128f, 48_000)
+        val ownerGrid = BeatGrid(90_000L, committed.intervalFrames)
+        val plainRow = {
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 128f,
+                musicalKey = "8A",
+                beatGrid = committed,
+                decodedTotalFrames = 4_800_000L,
+                waveformOverview = listOf(0.25f, 0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+                beatGridDoc = BeatGridDoc.encode(BeatGridDoc(committed.startFrame, committed.intervalFrames, 1f, BeatGridDoc.GridSource.BPM_FALLBACK)),
+            )
+        }
+        fx.analysisRepository.saveAnalysis(1L, plainRow())
+        fx.analysisRepository.saveAnalysis(2L, plainRow())
+        try {
+            fx.controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
+            waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).beatGrid == committed }
+
+            val outcome = kotlinx.coroutines.runBlocking {
+                fx.controller.saveOwnerGridCalibration(
+                    1L,
+                    OwnerGridCalibrationRequest(anchorFrame = 90_000L, intervalFrames = committed.intervalFrames),
+                )
+            }
+            assertEquals(OwnerDocumentOutcome.Saved, outcome)
+            assertEquals(
+                committed,
+                fx.controller.state.value.decks.getValue(DeckId.DECK_1).beatGrid,
+                "an edit on an active track never mutates a live deck's grid — it applies at the next load",
+            )
+
+            // The NEXT LOAD dispatches the owner grid: clear the deck via a different track's
+            // load (loads are the only per-deck reset; onStop is stop-as-pause and keeps the
+            // identity), then reload the calibrated track.
+            fx.controller.onTrackTap(DeckId.DECK_1, 2L, "T2", source("b"))
+            waitUntil {
+                val deck = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
+                deck.nowPlayingTrackId == 2L && deck.beatGrid == committed
+            }
+            fx.controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
+            waitUntil {
+                val deck = fx.controller.state.value.decks.getValue(DeckId.DECK_1)
+                deck.nowPlayingTrackId == 1L && deck.beatGrid == ownerGrid
+            }
+            // The committed grid column itself is untouched by the owner write (engine doc).
+            assertEquals(committed, fx.analysisRepository.loadAnalysis(1L)?.beatGrid)
+            assertTrue(OwnerGridCalibrationDoc.decode(fx.analysisRepository.loadAnalysis(1L)?.ownerGridCalibrationDoc) != null)
+        } finally {
+            fx.deck.stop()
+        }
+    }
+
+    @Test
+    fun `Story 8_2 - an uncalibrated load dispatches the committed grid byte-identically`() {
+        val fx = newScheduleController(tagExtractor = FakeTagExtractor(TagReadResult.Ok(null)))
+        val committed = BeatGrid.fromBpm(128f, 48_000)
+        fx.analysisRepository.saveAnalysis(
+            1L,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 128f,
+                musicalKey = "8A",
+                beatGrid = committed,
+                decodedTotalFrames = 4_800_000L,
+                waveformOverview = listOf(0.25f, 0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+                beatGridDoc = BeatGridDoc.encode(BeatGridDoc(committed.startFrame, committed.intervalFrames, 1f, BeatGridDoc.GridSource.BPM_FALLBACK)),
+            ),
+        )
+        try {
+            fx.controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
+            waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).beatGrid != null }
+
+            // OGC FR-13: no owner documents → the dispatch is the committed grid exactly as
+            // pre-editor, and no owner columns appear anywhere.
+            assertEquals(committed, fx.controller.state.value.decks.getValue(DeckId.DECK_1).beatGrid)
+            val row = fx.analysisRepository.loadAnalysis(1L)!!
+            assertNull(row.ownerGridCalibrationDoc)
+            assertNull(row.ownerCueDoc)
+            assertEquals(committed, row.beatGrid)
+        } finally {
+            fx.deck.stop()
+        }
+    }
+
+    @Test
+    fun `Story 8_2 - the arm-time dispatch resolves the Effective Grid for a calibrated candidate`() {
+        val fx = newMixCycleController()
+        val candidateId = insertTrack(fx.database, "file:///c.wav")
+        saveAnalysisRow(fx, candidateId, bpm = 127f, key = "8A", grid = BeatGrid.fromBpm(128f, 48_000))
+        val ownerGrid = BeatGrid(90_000L, BeatGrid.fromBpm(128f, 48_000).intervalFrames)
+        val seeded = fx.analysisRepository.loadAnalysis(candidateId)!!
+        fx.analysisRepository.saveAnalysis(
+            candidateId,
+            seeded.copy(
+                ownerGridCalibrationDoc = OwnerGridCalibrationDoc.encode(
+                    OwnerGridCalibrationDoc(anchorFrame = 90_000L, intervalFrames = ownerGrid.intervalFrames),
+                ),
+            ),
+        )
+        try {
+            // A PHANTOM playing id (no library row) — the same shape as the base commit test.
+            fx.controller.onTrackTap(DeckId.DECK_1, 101L, "A", source("a"))
+            waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
+
+            fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+
+            waitUntil(timeoutMs = 8_000) {
+                fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true &&
+                    fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == candidateId
+            }
+            // Story 3_10 F3 run-up shape (the same `lastPublishedSnapshot` GainRamp comparison):
+            // the owner anchor 90_000 (source frames) rides the locked tempo 128/127 into
+            // R = round(90_000·127/128) = 89_297 audible frames of pre-roll. The fixture's
+            // COMMITTED anchor is 0 — reverting the pre-roll read to the committed grid would
+            // yield R = 0 and the unshifted base shape GainRamp(3_510_000, 4_950_000, ...) — so
+            // these assertions cannot pass on a silently-reverted line. With R, the full-bar
+            // alignment becomes A = 3_600_000 (the largest 90_000 lattice bar with
+            // A − R + 1_440_000 ≤ coda 5_000_000): S = 3_600_000 − 89_297 = 3_510_703.
+            val expectedLockedTempo = 128f / 127f
+            val preRollFrames = Math.round(ownerGrid.startFrame.toDouble() / expectedLockedTempo.toDouble()) // = 89_297
+            val alignmentA = 3_600_000L
+            assertEquals(
+                GainRamp(alignmentA - preRollFrames, alignmentA + 1_440_000L - preRollFrames, 1f, 0f),
+                fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1),
+            )
+            assertEquals(
+                GainRamp(0L, 1_440_000L, 0f, 1f),
+                fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_2),
+            )
+
+            waitUntil(timeoutMs = 8_000) {
+                val deck2 = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+                deck2.nowPlayingTrackId == candidateId && deck2.transportState == DeckTransportState.PLAYING
+            }
+            assertEquals(
+                ownerGrid,
+                fx.controller.state.value.decks.getValue(DeckId.DECK_2).beatGrid,
+                "the arm-time dispatch resolves the Effective (owner) grid — trusted, no AD-8 wait",
+            )
+        } finally {
             fx.deck1.stop()
             fx.deck2.stop()
         }

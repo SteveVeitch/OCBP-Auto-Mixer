@@ -2,6 +2,7 @@ package com.ocbpautomixer.core.metadata
 
 import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.BeatGrid
+import com.ocbpautomixer.core.analysis.effectiveGridOf
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 
 /** Story 6-1 (AD-26): an upper bound on a plausible derivation fingerprint, so a hostile/corrupt
@@ -78,6 +79,97 @@ class AnalysisRepository(private val database: AppDatabase) {
         true
     }
 
+    // ---- Story 8.2 (AD-29/OGC FR-10/11): guarded owner-document writes ----
+
+    /**
+     * The guarded-write precondition shared by every owner-document write (the
+     * [updateOptionalStructureIfUnchanged] L30-50 template): the row is still EXACTLY [expected]
+     * (full-row equality — a concurrent detection save, promotion or refresh between the
+     * caller's load and this write refuses), it is CURRENT_VERSION and waveform-bearing, and an
+     * Effective Grid exists (owner calibration already present, else the committed grid) — no
+     * calibration/cue without analysis, AD-29/OGC FR-13's boundary.
+     */
+    private fun ownerRowUnchanged(trackId: Long, expected: AnalysisResult): Boolean =
+        expected.analysisVersion == AnalysisResult.CURRENT_VERSION && expected.waveformOverview != null &&
+            effectiveGridOf(expected) != null && loadAnalysis(trackId) == expected
+
+    /**
+     * Story 8.2 (AD-29/OGC FR-3/FR-11): an owner grid calibration becomes visible TOGETHER with
+     * its consequences — the owner document, the phrase map re-based onto the resulting Effective
+     * Grid, and the re-snapped cue document — in one guarded write (the 7.3 atomic template), or
+     * nothing is written and `false` is returned (outcome `Discarded`; the caller may retry).
+     * The committed grid document is never touched here.
+     *
+     * `phraseDoc`/`cueDoc` are the FULL intended payloads derived from [expected] by the caller
+     * ([com.ocbpautomixer.core.metadata.OwnerDocumentWriter]): `null` binds SQL NULL, which is
+     * exactly right whenever [expected] carried no phrase/cue (the equality guard proves the row
+     * still matches), and verbatim-preserved bytes when a re-base could not be computed.
+     */
+    fun saveOwnerGridCalibrationIfUnchanged(
+        trackId: Long,
+        expected: AnalysisResult,
+        calibrationDoc: List<Byte>,
+        phraseDoc: List<Byte>?,
+        cueDoc: List<Byte>?,
+    ): Boolean = database.transactionWithResult {
+        if (!ownerRowUnchanged(trackId, expected)) return@transactionWithResult false
+        database.analysisQueries.updateOwnerGridCalibration(
+            owner_grid_calibration_doc = encodeDoc(calibrationDoc),
+            phrase_map_doc = phraseDoc?.let { encodeDoc(it) },
+            owner_cue_doc = cueDoc?.let { encodeDoc(it) },
+            track_id = trackId,
+            analysis_version = expected.analysisVersion.toLong(),
+        )
+        true
+    }
+
+    /**
+     * Story 8.2 (OGC FR-11 "latest wins"/clearing): the owner calibration is REMOVED in one
+     * guarded write together with its consequences — the phrase map re-based back onto the
+     * COMMITTED grid and the cue re-snapped against it. `null` phrase/cue payloads bind SQL NULL
+     * exactly as in [saveOwnerGridCalibrationIfUnchanged].
+     */
+    fun clearOwnerGridCalibrationIfUnchanged(
+        trackId: Long,
+        expected: AnalysisResult,
+        phraseDoc: List<Byte>?,
+        cueDoc: List<Byte>?,
+    ): Boolean = database.transactionWithResult {
+        if (!ownerRowUnchanged(trackId, expected)) return@transactionWithResult false
+        database.analysisQueries.updateOwnerGridCalibration(
+            owner_grid_calibration_doc = null,
+            phrase_map_doc = phraseDoc?.let { encodeDoc(it) },
+            owner_cue_doc = cueDoc?.let { encodeDoc(it) },
+            track_id = trackId,
+            analysis_version = expected.analysisVersion.toLong(),
+        )
+        true
+    }
+
+    /** Story 8.2 (AD-30/OGC FR-7): the owner cue saved alone — one guarded write, one per track. */
+    fun saveOwnerCueIfUnchanged(trackId: Long, expected: AnalysisResult, cueDoc: List<Byte>): Boolean =
+        database.transactionWithResult {
+            if (!ownerRowUnchanged(trackId, expected)) return@transactionWithResult false
+            database.analysisQueries.updateOwnerCueDoc(
+                owner_cue_doc = encodeDoc(cueDoc),
+                track_id = trackId,
+                analysis_version = expected.analysisVersion.toLong(),
+            )
+            true
+        }
+
+    /** Story 8.2 (OGC FR-7 "clearing removes"): the owner cue removed in one guarded write. */
+    fun clearOwnerCueIfUnchanged(trackId: Long, expected: AnalysisResult): Boolean =
+        database.transactionWithResult {
+            if (!ownerRowUnchanged(trackId, expected)) return@transactionWithResult false
+            database.analysisQueries.updateOwnerCueDoc(
+                owner_cue_doc = null,
+                track_id = trackId,
+                analysis_version = expected.analysisVersion.toLong(),
+            )
+            true
+        }
+
     /** Phrase and its dependent exit become visible in one statement. */
     fun updateStructureDocuments(trackId: Long, phrase: List<Byte>, outro: List<Byte>?) {
         database.analysisQueries.updateStructureDocuments(
@@ -136,6 +228,13 @@ class AnalysisRepository(private val database: AppDatabase) {
             // oversized STORED fingerprint (hand-edited/tampered) is rewritten to a clean absent
             // (`null`) state on the next save instead of being re-cemented forever verbatim.
             structure_fingerprint = normalizeFingerprint(result.structureFingerprint) ?: normalizeFingerprint(existing?.structure_fingerprint),
+            // Story 8.2 (AD-29 Never-Overwritten Rule): the owner-authored columns are
+            // merge-preserved like the waveform — NO engine save (detection, tag fast-path, scan
+            // verify) ever carries an owner doc, so the incoming value is always null and the
+            // stored owner calibration/cue survives every re-save verbatim. Only the guarded
+            // owner writes below ever set these columns.
+            owner_grid_calibration_doc = result.ownerGridCalibrationDoc?.let { encodeDoc(it) } ?: existing?.owner_grid_calibration_doc,
+            owner_cue_doc = result.ownerCueDoc?.let { encodeDoc(it) } ?: existing?.owner_cue_doc,
         )
     }
 
@@ -161,6 +260,11 @@ class AnalysisRepository(private val database: AppDatabase) {
             outroAnatomyDoc = decodeDoc(row.outro_anatomy_doc),
             phraseMapDoc = decodeDoc(row.phrase_map_doc),
             structureFingerprint = normalizeFingerprint(row.structure_fingerprint),
+            // Story 8.2 (AD-29): the owner-authored docs read back as their structural shape,
+            // fail-closed (a hostile/oversized BLOB reads as absent — uncalibrated; the docs are
+            // opaque passthrough bytes exactly like every other doc column).
+            ownerGridCalibrationDoc = decodeDoc(row.owner_grid_calibration_doc),
+            ownerCueDoc = decodeDoc(row.owner_cue_doc),
         )
     }
 

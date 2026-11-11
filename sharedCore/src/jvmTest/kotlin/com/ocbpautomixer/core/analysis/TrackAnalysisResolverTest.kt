@@ -4,6 +4,11 @@ import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.ocbpautomixer.core.audio.DecodePort
 import com.ocbpautomixer.core.audio.TrackDecoder
+import com.ocbpautomixer.core.analysis.AnalysisResult
+import com.ocbpautomixer.core.analysis.BeatGridDoc
+import com.ocbpautomixer.core.analysis.OwnerCueDoc
+import com.ocbpautomixer.core.analysis.OwnerGridCalibrationDoc
+import com.ocbpautomixer.core.analysis.effectiveGridOf
 import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.TagExtractor
@@ -1630,6 +1635,8 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
             outro_anatomy_doc = null,
             phrase_map_doc = null,
             structure_fingerprint = null,
+            owner_grid_calibration_doc = null,
+            owner_cue_doc = null,
             waveform_overview = byteArrayOf(3, 0, 0, 0, 0x40, 0x00),
         )
         val resolver = TrackAnalysisResolver(
@@ -1728,6 +1735,305 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         assertTrue(tagWriter.clears.isEmpty(), "a healthy row must never clear the tag")
         assertEquals(0, tagExtractor.callCount, "a healthy row must never read the tag file")
         assertTrue(tagWriter.writes.isEmpty(), "a healthy row must never rewrite the tag")
+    }
+
+    // ---- Story 8.2 (AD-29): owner documents, the Effective Grid, and the Never-Overwritten Rule
+    // ---- across the resolver's read/write paths.
+
+    /** A phrase document on [grid] (lattice-valid, marker-free unless asked). */
+    private fun phraseOn(grid: BeatGrid, vararg labels: Pair<Int, PhraseMapDoc.PhraseLabel>, ownerRebased: Boolean = false): PhraseMapDoc {
+        val bar = grid.intervalFrames * 4L
+        var blockBars = 0L
+        val boundaries = labels.map { (barCount, label) ->
+            val boundary = PhraseMapDoc.PhraseBoundary(grid.startFrame + blockBars * bar, barCount, label)
+            blockBars += barCount
+            boundary
+        }
+        return PhraseMapDoc(
+            boundaries = boundaries,
+            confidence = 0.8f,
+            gridStartFrame = grid.startFrame,
+            gridIntervalFrames = grid.intervalFrames,
+            ownerRebasedMarker = if (ownerRebased) PhraseMapDoc.OWNER_REBASED_MARKER else null,
+        )
+    }
+
+    private fun ownerCalibrationDoc(anchorFrame: Long, intervalFrames: Long): List<Byte> =
+        OwnerGridCalibrationDoc.encode(OwnerGridCalibrationDoc(anchorFrame = anchorFrame, intervalFrames = intervalFrames))
+
+    @Test
+    fun `Story 8_2 - resolve() carries the Effective Grid and an owner-rebased phrase doc is not refresh-pending`() = kotlinx.coroutines.runBlocking {
+        val database = inMemoryDatabase()
+        val id = insertTrack(database, source.uri)
+        val repository = AnalysisRepository(database)
+        val committed = BeatGrid(0L, 24_000L)
+        val ownerGrid = BeatGrid(90_000L, 24_000L)
+        val row = AnalysisResult(
+            AnalysisResult.CURRENT_VERSION, 120f, "8A", committed,
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 7_680_000L,
+            beatGridDoc = fallbackDoc(0L, 24_000L), structureFingerprint = StructureSignals.FINGERPRINT,
+            phraseMapDoc = PhraseMapDoc.encode(phraseOn(ownerGrid, 4 to PhraseMapDoc.PhraseLabel.INTRO, 8 to PhraseMapDoc.PhraseLabel.UP, ownerRebased = true)),
+            ownerGridCalibrationDoc = ownerCalibrationDoc(90_000L, 24_000L),
+        )
+        repository.saveAnalysis(id, row)
+        val resolver = TrackAnalysisResolver(FakeDecodePort(), Analyzer(FakeDetectionPort(999f, "1A")),
+            repository, FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L)
+
+        val instant = resolver.resolve(id, source) as TrackAnalysisResolver.Resolution.Instant
+
+        assertEquals(ownerGrid, instant.effectiveGrid, "the owner grid is trusted — no confidence fallback, no AD-8 wait")
+        assertEquals(committed, instant.result.beatGrid, "resolution never rewrites the committed column")
+        assertTrue(!instant.gridRefreshNeeded, "the committed grid doc is current — engine doc, unchanged by owner docs")
+        assertTrue(!instant.phraseRefreshNeeded, "the owner-re-based doc decodes against the EFFECTIVE grid — no refresh loop")
+        // Resolution is read-only for a healthy row: the stored row is untouched.
+        assertEquals(row, repository.loadAnalysis(id))
+    }
+
+    @Test
+    fun `Story 8_2 - an uncalibrated row resolves byte-identically to pre-editor behavior`() = kotlinx.coroutines.runBlocking {
+        val database = inMemoryDatabase()
+        val id = insertTrack(database, source.uri)
+        val repository = AnalysisRepository(database)
+        val committed = BeatGrid(0L, 24_000L)
+        val row = AnalysisResult(
+            AnalysisResult.CURRENT_VERSION, 120f, "8A", committed,
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 7_680_000L,
+            beatGridDoc = fallbackDoc(0L, 24_000L), structureFingerprint = StructureSignals.FINGERPRINT,
+            phraseMapDoc = PhraseMapDoc.encode(phraseOn(committed, 4 to PhraseMapDoc.PhraseLabel.INTRO, 8 to PhraseMapDoc.PhraseLabel.UP)),
+        )
+        repository.saveAnalysis(id, row)
+        val resolver = TrackAnalysisResolver(FakeDecodePort(), Analyzer(FakeDetectionPort(999f, "1A")),
+            repository, FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L)
+
+        val instant = resolver.resolve(id, source) as TrackAnalysisResolver.Resolution.Instant
+
+        assertEquals(committed, instant.effectiveGrid, "no owner docs = the committed grid")
+        assertTrue(!instant.phraseRefreshNeeded, "the pre-editor phrase validation shape is unchanged")
+        assertEquals(row, repository.loadAnalysis(id), "OGC FR-13: no owner columns appear, nothing is written")
+    }
+
+    @Test
+    fun `Story 8_2 - a detection on an owner row preserves owner docs and re-bases the fresh phrase onto the Effective Grid`() = kotlinx.coroutines.runBlocking {
+        val database = inMemoryDatabase()
+        val id = insertTrack(database, source.uri)
+        val repository = AnalysisRepository(database)
+        val ownerGrid = BeatGrid(90_000L, 24_000L)
+        val storedPhrase = phraseOn(ownerGrid, 4 to PhraseMapDoc.PhraseLabel.INTRO, ownerRebased = true)
+        val cue = OwnerCueDoc.encode(OwnerCueDoc(exactFrame = 100_000L, snappedBarFrame = 90_000L, barIndex = 1L))
+        val prior = AnalysisResult(
+            AnalysisResult.CURRENT_VERSION, 120f, "8A", BeatGrid.fromBpm(120f, 48_000),
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 7_680_000L,
+            beatGridDoc = fallbackDoc(0L, 24_000L), structureFingerprint = StructureSignals.FINGERPRINT,
+            phraseMapDoc = PhraseMapDoc.encode(storedPhrase),
+            ownerCueDoc = cue, ownerGridCalibrationDoc = ownerCalibrationDoc(90_000L, 24_000L),
+        )
+        repository.saveAnalysis(id, prior)
+        // The Story 6_4 confident-capture fixture: a MEASURED grid + confident phrase map derive.
+        val beats = (0 until 320).map { it * 24_000L }
+        val envelope = List(16000) { cell -> if (cell % 50 == 0) listOf(0.1f, 0.5f, 0.2f, 1f, 0.1f)[cell / 3200] else 0f }
+        val port = SteadyStructureDetectionPort(120f, "8A", beats, listOf(0L), envelope)
+        val resolver = TrackAnalysisResolver(FakeDecodePort(160 * 48_000), Analyzer(port), repository,
+            FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L)
+
+        val detected = resolver.detectAndPersist(id, source)
+
+        assertTrue(detected is TrackAnalysisResolver.Resolution.Detected)
+        val saved = repository.loadAnalysis(id)!!
+        // Never-Overwritten Rule: owner documents survive the detection save verbatim.
+        assertEquals(prior.ownerGridCalibrationDoc, saved.ownerGridCalibrationDoc)
+        assertEquals(prior.ownerCueDoc, saved.ownerCueDoc)
+        // The fresh phrase doc landed RE-BASED onto the Effective (owner) grid — an engine
+        // re-base records no owner-action marker.
+        val phrase = PhraseMapDoc.decode(saved.phraseMapDoc, ownerGrid)
+        assertNotNull(phrase, "the phrase doc decodes against the Effective grid — no refresh loop")
+        assertTrue(phrase!!.confidence >= PhraseDerivation.MIN_CONFIDENCE, "the fresh capture's confident boundaries landed")
+        assertNull(phrase.ownerRebasedMarker, "an engine re-base is not an owner action")
+        val bar = ownerGrid.intervalFrames * 4L
+        assertTrue(
+            phrase.boundaries.all { (it.startFrame - ownerGrid.startFrame) % bar == 0L },
+            "the fresh boundaries sit on the owner lattice",
+        )
+        // Detected carries the POST-SAVE row's Effective Grid (the owner grid, not the fresh
+        // committed one).
+        assertEquals(ownerGrid, detected.effectiveGrid)
+        assertEquals(120f, detected.result.bpm)
+    }
+
+    @Test
+    fun `Story 8_2 - refresh on an owner row validates against the Effective Grid and converges without a loop`() = kotlinx.coroutines.runBlocking {
+        val database = inMemoryDatabase()
+        val id = insertTrack(database, source.uri)
+        val repository = AnalysisRepository(database)
+        val ownerGrid = BeatGrid(90_000L, 24_000L)
+        // The phrase doc is on the COMMITTED grid (the preserved-verbatim shape a failed owner
+        // re-base leaves behind) — it does NOT decode against the Effective grid.
+        val row = AnalysisResult(
+            AnalysisResult.CURRENT_VERSION, 120f, "8A", BeatGrid(0L, 24_000L),
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 7_680_000L,
+            beatGridDoc = fallbackDoc(0L, 24_000L), structureFingerprint = StructureSignals.FINGERPRINT,
+            phraseMapDoc = PhraseMapDoc.encode(phraseOn(BeatGrid(0L, 24_000L), 4 to PhraseMapDoc.PhraseLabel.INTRO, 8 to PhraseMapDoc.PhraseLabel.UP)),
+            ownerGridCalibrationDoc = ownerCalibrationDoc(90_000L, 24_000L),
+        )
+        repository.saveAnalysis(id, row)
+        val resolver = TrackAnalysisResolver(FakeDecodePort(160 * 48_000), Analyzer(FakeDetectionPort(999f, "1A")), repository,
+            FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L)
+        assertTrue((resolver.resolve(id, source) as TrackAnalysisResolver.Resolution.Instant).phraseRefreshNeeded,
+            "a committed-grid phrase doc on an owner row IS refresh-pending (validated against the Effective grid)")
+
+        // The Story 6_4 confident-capture fixture: the fresh derivation re-bases onto the owner grid.
+        val beats = (0 until 320).map { it * 24_000L }
+        val envelope = List(16000) { cell -> if (cell % 50 == 0) listOf(0.1f, 0.5f, 0.2f, 1f, 0.1f)[cell / 3200] else 0f }
+        val capture = TrackAnalysisResolver(FakeDecodePort(160 * 48_000), Analyzer(SteadyStructureDetectionPort(120f, "8A", beats, listOf(0L), envelope)),
+            repository, FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L)
+
+        assertTrue(capture.refreshStructureIfNeeded(id, source))
+        val saved = repository.loadAnalysis(id)!!
+        assertEquals(row.ownerGridCalibrationDoc, saved.ownerGridCalibrationDoc, "the owner calibration is never overwritten")
+        val phrase = PhraseMapDoc.decode(saved.phraseMapDoc, ownerGrid)
+        assertNotNull(phrase, "the fresh boundaries landed re-based onto the Effective (owner) grid")
+        assertTrue(phrase!!.boundaries.all { (it.startFrame - ownerGrid.startFrame) % (ownerGrid.intervalFrames * 4L) == 0L })
+        // CONVERGENCE: a second refresh finds nothing to do — no per-load capture loop.
+        assertTrue(!capture.refreshStructureIfNeeded(id, source), "the flags must converge after one owner-aware refresh")
+        assertTrue(!(capture.resolve(id, source) as TrackAnalysisResolver.Resolution.Instant).phraseRefreshNeeded)
+    }
+
+    @Test
+    fun `Story 8_2 - marker repair on an owner row preserves owner-dependent docs`() = kotlinx.coroutines.runBlocking {
+        val database = inMemoryDatabase()
+        val id = insertTrack(database, source.uri)
+        val repository = AnalysisRepository(database)
+        val ownerGrid = BeatGrid(90_000L, 24_000L)
+        val committed = BeatGrid(0L, 24_000L)
+        // A superseded-fingerprint MEASURED committed doc: BeatGridDoc.decode fails (stale), so
+        // marker repair runs — and committedMeasuredGrid is non-null (pre-8.2 this blanked the
+        // phrase + outro into markers; on an owner row they must be preserved).
+        val staleMeasuredDoc = BeatGridDoc.encode(
+            BeatGridDoc(0L, 24_000L, 0.9f, BeatGridDoc.GridSource.MEASURED, derivationFingerprint = "beat-grid/superseded"),
+        )
+        val ownerPhrase = PhraseMapDoc.encode(phraseOn(ownerGrid, 4 to PhraseMapDoc.PhraseLabel.INTRO, 8 to PhraseMapDoc.PhraseLabel.UP, ownerRebased = true))
+        val row = AnalysisResult(
+            AnalysisResult.CURRENT_VERSION, 120f, "8A", committed,
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 7_680_000L,
+            beatGridDoc = staleMeasuredDoc, structureFingerprint = StructureSignals.FINGERPRINT,
+            phraseMapDoc = ownerPhrase,
+            ownerGridCalibrationDoc = ownerCalibrationDoc(90_000L, 24_000L),
+        )
+        repository.saveAnalysis(id, row)
+        val resolver = TrackAnalysisResolver(FakeDecodePort(48_000), Analyzer(StructureCapableDetectionPort(120f, "8A")), repository,
+            FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L)
+
+        assertTrue(resolver.refreshStructureIfNeeded(id, source), "the committed doc marker is repaired")
+
+        val saved = repository.loadAnalysis(id)!!
+        assertEquals(ownerPhrase, saved.phraseMapDoc, "the owner-re-based phrase doc is preserved verbatim by marker repair")
+        assertEquals(BeatGridDoc.GridSource.BPM_FALLBACK, BeatGridDoc.decode(saved.beatGridDoc)?.source, "the committed doc marker was repaired (engine doc)")
+        assertEquals(row.ownerGridCalibrationDoc, saved.ownerGridCalibrationDoc)
+    }
+
+    @Test
+    fun `Story 8_2 - promotion on an owner row preserves owner docs and re-bases the promoted phrase onto the Effective Grid`() = kotlinx.coroutines.runBlocking {
+        val database = inMemoryDatabase()
+        val id = insertTrack(database, source.uri)
+        val repository = AnalysisRepository(database)
+        val ownerGrid = BeatGrid(90_000L, 24_000L)
+        val storedPhrase = phraseOn(ownerGrid, 4 to PhraseMapDoc.PhraseLabel.INTRO, ownerRebased = true)
+        val cue = OwnerCueDoc.encode(OwnerCueDoc(exactFrame = 100_000L, snappedBarFrame = 90_000L, barIndex = 1L))
+        val prior = AnalysisResult(
+            AnalysisResult.CURRENT_VERSION, 120f, "8A", BeatGrid.fromBpm(120f, 48_000),
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 7_680_000L,
+            beatGridDoc = fallbackDoc(0L, 24_000L), structureFingerprint = StructureSignals.FINGERPRINT,
+            phraseMapDoc = PhraseMapDoc.encode(storedPhrase),
+            ownerCueDoc = cue, ownerGridCalibrationDoc = ownerCalibrationDoc(90_000L, 24_000L),
+        )
+        repository.saveAnalysis(id, prior)
+        // The Story 6_4 confident-capture fixture again: promotion lands a MEASURED committed grid.
+        val beats = (0 until 320).map { it * 24_000L }
+        val envelope = List(16000) { cell -> if (cell % 50 == 0) listOf(0.1f, 0.5f, 0.2f, 1f, 0.1f)[cell / 3200] else 0f }
+        val resolver = TrackAnalysisResolver(FakeDecodePort(160 * 48_000), Analyzer(SteadyStructureDetectionPort(120f, "8A", beats, listOf(0L), envelope)),
+            repository, FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L)
+
+        val outcome = resolver.promoteIfEligible(id, source)
+
+        assertEquals(TrackAnalysisResolver.PromotionOutcome.Promoted, outcome)
+        val saved = repository.loadAnalysis(id)!!
+        assertEquals(prior.ownerGridCalibrationDoc, saved.ownerGridCalibrationDoc, "promotion updates engine docs only")
+        assertEquals(prior.ownerCueDoc, saved.ownerCueDoc)
+        assertTrue(BeatGridDoc.decode(saved.beatGridDoc)?.source == BeatGridDoc.GridSource.MEASURED, "the committed grid doc became the measured doc")
+        val phrase = PhraseMapDoc.decode(saved.phraseMapDoc, ownerGrid)
+        assertNotNull(phrase, "the promoted phrase decodes against the Effective (owner) grid")
+        assertNull(phrase!!.ownerRebasedMarker, "an engine re-base is not an owner action")
+        assertTrue(phrase.boundaries.all { (it.startFrame - ownerGrid.startFrame) % (ownerGrid.intervalFrames * 4L) == 0L })
+        // The Effective Grid stays the owner grid even after the committed grid moved.
+        assertEquals(ownerGrid, effectiveGridOf(saved))
+    }
+
+    @Test
+    fun `Story 8_2 - a weak promotion on an owner row preserves the owner-re-based phrase doc verbatim`() = kotlinx.coroutines.runBlocking {
+        val database = inMemoryDatabase()
+        val id = insertTrack(database, source.uri)
+        val repository = AnalysisRepository(database)
+        val ownerGrid = BeatGrid(90_000L, 24_000L)
+        val storedPhrase = phraseOn(ownerGrid, 4 to PhraseMapDoc.PhraseLabel.INTRO, ownerRebased = true)
+        val prior = AnalysisResult(
+            AnalysisResult.CURRENT_VERSION, 120f, "8A", BeatGrid.fromBpm(120f, 48_000),
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 7_680_000L,
+            beatGridDoc = fallbackDoc(0L, 24_000L), structureFingerprint = StructureSignals.FINGERPRINT,
+            phraseMapDoc = PhraseMapDoc.encode(storedPhrase),
+            ownerGridCalibrationDoc = ownerCalibrationDoc(90_000L, 24_000L),
+        )
+        repository.saveAnalysis(id, prior)
+        // StructureCapableDetectionPort emits a single beat → a LOW_CONFIDENCE derivation (the weak path).
+        val resolver = TrackAnalysisResolver(FakeDecodePort(48_000), Analyzer(StructureCapableDetectionPort(120f, "8A")), repository,
+            FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L)
+
+        val outcome = resolver.promoteIfEligible(id, source)
+
+        assertEquals(TrackAnalysisResolver.PromotionOutcome.LowConfidence, outcome)
+        val saved = repository.loadAnalysis(id)!!
+        assertEquals(PhraseMapDoc.encode(storedPhrase), saved.phraseMapDoc,
+            "the owner-re-based phrase doc does not decode against the committed grid — an owner row PRESERVES it instead of freezing a marker")
+        assertEquals(prior.ownerGridCalibrationDoc, saved.ownerGridCalibrationDoc)
+        assertTrue(PhraseMapDoc.decode(saved.phraseMapDoc, ownerGrid) != null, "still valid on the Effective grid — no refresh loop")
+        assertEquals(BeatGridDoc.GridSource.LOW_CONFIDENCE, BeatGridDoc.decode(saved.beatGridDoc)?.source)
+    }
+
+    @Test
+    fun `Story 8_2 - a measured promotion whose fresh phrase is empty preserves the owner-re-based phrase doc`() = kotlinx.coroutines.runBlocking {
+        val database = inMemoryDatabase()
+        val id = insertTrack(database, source.uri)
+        val repository = AnalysisRepository(database)
+        val ownerGrid = BeatGrid(90_000L, 24_000L)
+        val storedPhrase = phraseOn(ownerGrid, 4 to PhraseMapDoc.PhraseLabel.INTRO, ownerRebased = true)
+        val prior = AnalysisResult(
+            AnalysisResult.CURRENT_VERSION, 120f, "8A", BeatGrid.fromBpm(120f, 48_000),
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 7_680_000L,
+            beatGridDoc = fallbackDoc(0L, 24_000L), structureFingerprint = StructureSignals.FINGERPRINT,
+            phraseMapDoc = PhraseMapDoc.encode(storedPhrase),
+            ownerGridCalibrationDoc = ownerCalibrationDoc(90_000L, 24_000L),
+        )
+        repository.saveAnalysis(id, prior)
+        // The steady beat train still derives a MEASURED committed grid, but the capture's
+        // envelope is too short to host two phrase blocks (1 s at 100 Hz against a 384_000-frame
+        // block = blockCount 0), so PhraseDerivation falls back to the confidence-zero EMPTY doc.
+        val beats = (0 until 320).map { it * 24_000L }
+        val resolver = TrackAnalysisResolver(
+            FakeDecodePort(160 * 48_000),
+            Analyzer(SteadyStructureDetectionPort(120f, "8A", beats, listOf(0L), energyEnvelope = List(100) { 1f })),
+            repository, FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L,
+        )
+
+        val outcome = resolver.promoteIfEligible(id, source)
+
+        assertEquals(TrackAnalysisResolver.PromotionOutcome.Promoted, outcome, "the promotion itself still lands a MEASURED grid")
+        val saved = repository.loadAnalysis(id)!!
+        assertTrue(BeatGridDoc.decode(saved.beatGridDoc)?.source == BeatGridDoc.GridSource.MEASURED)
+        // The identical row state on the refresh path preserves the owner-re-based doc — the
+        // promotion path must not overwrite it with the confidence-zero empty derivation.
+        assertEquals(PhraseMapDoc.encode(storedPhrase), saved.phraseMapDoc,
+            "a confidence-zero EMPTY fresh derivation never blanks the stored owner-re-based phrase doc")
+        assertTrue(PhraseMapDoc.decode(saved.phraseMapDoc, ownerGrid) != null, "still valid on the Effective grid")
+        assertEquals(prior.ownerGridCalibrationDoc, saved.ownerGridCalibrationDoc, "owner docs intact")
+        assertEquals(prior.ownerCueDoc, saved.ownerCueDoc, "owner docs intact")
     }
 
     /** The version Story 5-8 superseded; a row carrying it must re-analyze. */

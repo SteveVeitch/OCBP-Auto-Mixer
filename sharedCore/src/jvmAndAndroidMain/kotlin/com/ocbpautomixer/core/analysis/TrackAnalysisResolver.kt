@@ -85,23 +85,45 @@ class TrackAnalysisResolver(
     )
 
     sealed interface Resolution {
-        /** A result is already known — from the sidecar (fastest) or the tag (fast, AC-1). No detection ran. */
-        data class Instant(val result: AnalysisResult) : Resolution {
+        /**
+         * A result is already known — from the sidecar (fastest) or the tag (fast, AC-1). No detection ran.
+         *
+         * Story 8.2 (AD-29): [effectiveGrid] is the row's EFFECTIVE GRID — the owner calibration
+         * when one is present and valid (trusted, no confidence fallback, no AD-8 wait), else the
+         * committed grid. Defaulted to the owner-aware resolution of [result] so every
+         * construction site compiles unchanged; `MixerController`'s load dispatches land THIS
+         * grid on `DeckState.beatGrid` (a merely-playing deck's grid never mutates — an owner
+         * edit applies at the track's next load).
+         */
+        data class Instant(val result: AnalysisResult, val effectiveGrid: BeatGrid? = effectiveGridOf(result)) : Resolution {
             // Advisory only: never extends AD-8's MVP commit predicate.
             val gridRefreshNeeded: Boolean get() = result.waveformOverview != null &&
                 BeatGridDoc.decode(result.beatGridDoc) == null
             val outroRefreshNeeded: Boolean get() = result.waveformOverview != null &&
                 OutroAnatomyDoc.decode(result.outroAnatomyDoc) == null
+
+            /**
+             * Story 8.2 (AD-29 Never-Overwritten Rule): the phrase document's dependent-doc
+             * validation decodes against the EFFECTIVE grid, never the committed column — an
+             * owner-calibrated row carries its phrase map re-based onto the owner grid, so
+             * validating against the committed column would flag it stale forever (a refresh
+             * loop that would then try to overwrite owner-dependent data). Uncalibrated rows
+             * decode against the committed grid exactly as before (OGC FR-13).
+             */
             val phraseRefreshNeeded: Boolean get() = result.waveformOverview != null &&
-                PhraseMapDoc.decode(result.phraseMapDoc, result.beatGrid) == null
+                PhraseMapDoc.decode(result.phraseMapDoc, effectiveGrid) == null
             val structureRefreshNeeded: Boolean get() = gridRefreshNeeded || outroRefreshNeeded || phraseRefreshNeeded
         }
 
         /** Neither the sidecar nor the tag has a usable result — call [detectAndPersist] in the background (AC-2). */
         data object NeedsDetection : Resolution
 
-        /** A genuine detection pass just completed and was persisted. */
-        data class Detected(val result: AnalysisResult) : Resolution
+        /**
+         * A genuine detection pass just completed and was persisted. [effectiveGrid] carries the
+         * POST-SAVE row's Effective Grid (the detection save merge-preserves owner documents, so
+         * a re-detected owner-calibrated track still resolves its owner grid).
+         */
+        data class Detected(val result: AnalysisResult, val effectiveGrid: BeatGrid? = effectiveGridOf(result)) : Resolution
 
         /** Detection could not complete (decode failure, corrupt/truncated file) — never thrown, always returned. */
         data object Failed : Resolution
@@ -471,6 +493,30 @@ class TrackAnalysisResolver(
                 // A completed detection with no usable capture invalidates old phrase confidence.
                 detectedResult.copy(phraseMapDoc = PhraseMapDoc.encode(PhraseMapDoc(emptyList(), 0f)))
             }
+            // Story 8.2 (AD-29 Never-Overwritten Rule): the detection save merge-preserves the
+            // owner-authored columns, so an owner calibration SURVIVES this pass — and its grid
+            // stays the row's Effective Grid. The fresh phrase document is therefore an
+            // owner-row-aware write: fresh boundaries land RE-BASED onto the owner grid (an
+            // engine re-base — the marker is NOT stamped, it records owner-action provenance
+            // only); a confidence-zero derivation PRESERVES the stored column verbatim (an
+            // engine capture never blanks owner-re-based data) unless the column is absent, and
+            // an unreadable stored doc is never blanked. Uncalibrated rows take the raw result
+            // byte-identically (OGC FR-13).
+            val priorOwnerGrid = runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()
+                ?.let { ownerGridOf(it) }
+            val ownerAwareResult = if (priorOwnerGrid != null) {
+                val fresh = PhraseMapDoc.decode(result.phraseMapDoc)
+                when {
+                    fresh == null -> result.copy(phraseMapDoc = null)
+                    fresh.boundaries.isEmpty() -> result.copy(phraseMapDoc = null)
+                    else -> result.copy(
+                        phraseMapDoc = fresh.rebasedTo(priorOwnerGrid, ownerRebased = false)
+                            ?.let { PhraseMapDoc.encode(it) } ?: result.phraseMapDoc,
+                    )
+                }
+            } else {
+                result
+            }
             // Diagnosis fix 2026-09-16 (session-2): the sidecar save used to be silently swallowed
             // and every detection pass STILL returned Detected — the scan's analyzedCount and the
             // load lane then reported success for rows that were never persisted, which re-detected
@@ -479,13 +525,20 @@ class TrackAnalysisResolver(
             // persisted row that is not there. The tag write is still attempted either way — a
             // successful tag write lets the next resolve() converge through the tag fast-path even
             // while the sidecar write is down.
-            val saveCommitted = runCatching { analysisRepository.saveAnalysis(trackId, result) }.isSuccess
-            val savedBpm = result.bpm
+            val saveCommitted = runCatching { analysisRepository.saveAnalysis(trackId, ownerAwareResult) }.isSuccess
+            val savedBpm = ownerAwareResult.bpm
             if (savedBpm != null && savedBpm.isPlausibleBpm()) {
-                runCatching { tagWriter.writeAnalysisTags(source, savedBpm, result.musicalKey) }
+                runCatching { tagWriter.writeAnalysisTags(source, savedBpm, ownerAwareResult.musicalKey) }
             }
             if (saveCommitted) {
-                Resolution.Detected(result)
+                // Story 8.2: the POST-SAVE row is the Effective Grid source — the save merged the
+                // surviving owner documents back in, so the re-load resolves the owner grid when
+                // one exists (the in-memory result alone cannot: it never carries owner docs).
+                val postSave = runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()
+                Resolution.Detected(
+                    ownerAwareResult,
+                    postSave?.let { effectiveGridOf(it) } ?: (priorOwnerGrid ?: effectiveGridOf(ownerAwareResult)),
+                )
             } else {
                 Resolution.Failed
             }
@@ -533,6 +586,11 @@ class TrackAnalysisResolver(
     ): Boolean = runCatching {
         var cached = analysisRepository.loadAnalysis(trackId) ?: return false
         if (cached.analysisVersion != AnalysisResult.CURRENT_VERSION || cached.waveformOverview == null) return false
+        // Story 8.2 (AD-29): the Effective Grid this row's dependent documents live on — the
+        // owner calibration when present (trusted, no fallback), else the committed grid.
+        // Uncalibrated rows resolve the committed grid exactly as before (OGC FR-13).
+        val effectiveGrid = effectiveGridOf(cached)
+        val ownerCalibrated = ownerGridOf(cached) != null
         var markerRepaired = false
         if (BeatGridDoc.decode(cached.beatGridDoc) == null) {
             val committed = cached.beatGrid
@@ -547,8 +605,12 @@ class TrackAnalysisResolver(
             // Stale measured coordinates remain committed, but their old dependent timing must
             // lose authority until this derivation revalidates it. Explicit weak docs also make
             // repair cheap: no capture is needed inline, and the inactive warm-up can promote.
-            val phrase = if (retainedMeasured != null) PhraseMapDoc.encode(PhraseMapDoc(emptyList(), 0f)) else cached.phraseMapDoc
-            val outro = if (retainedMeasured != null) OutroAnatomyDoc.encode(
+            // Story 8.2 (Never-Overwritten Rule): on an OWNER-CALIBRATED row the stored dependent
+            // documents are owner-dependent (the owner-re-based phrase map lives on the OWNER
+            // grid — its authority does not derive from the committed grid being repaired here),
+            // so marker repair PRESERVES them verbatim instead of blanking them into markers.
+            val phrase = if (retainedMeasured != null && !ownerCalibrated) PhraseMapDoc.encode(PhraseMapDoc(emptyList(), 0f)) else cached.phraseMapDoc
+            val outro = if (retainedMeasured != null && !ownerCalibrated) OutroAnatomyDoc.encode(
                 OutroAnatomyDoc(OutroAnatomyDoc.OutroClassification.UNEVEN, 0L, 0f),
             ) else cached.outroAnatomyDoc
             if (!analysisRepository.updateOptionalStructureIfUnchanged(trackId, cached, grid = document,
@@ -557,20 +619,42 @@ class TrackAnalysisResolver(
             cached = cached.copy(beatGridDoc = document, phraseMapDoc = phrase, outroAnatomyDoc = outro)
             markerRepaired = true
         }
-        val needsPhrase = PhraseMapDoc.decode(cached.phraseMapDoc, cached.beatGrid) == null
+        // Story 8.2: the phrase document validates against the EFFECTIVE grid, never the
+        // committed column (the owner-re-based doc decodes on the owner grid; a committed-grid
+        // decode would flag it stale forever — a refresh loop the rule forbids).
+        val needsPhrase = PhraseMapDoc.decode(cached.phraseMapDoc, effectiveGrid) == null
         val needsOutro = OutroAnatomyDoc.decode(cached.outroAnatomyDoc) == null
         if (!needsPhrase && !needsOutro) return markerRepaired
         val signals = captureOptionalStructure(source, pacingMs) ?: return markerRepaired
         val grid = BeatGridDerivation.derive(signals, cached.bpm)
         val derived = PhraseDerivation.derive(signals, grid) ?: PhraseMapDoc(emptyList(), 0f)
-        val committedGrid = cached.beatGrid
         // Code review 2026-10-28: a confident map measured on a grid the row does not use is not a
         // completed weak result — keep the existing column so the phrase stays retryable once the
         // measured grid is promoted (Story 7.3) instead of freezing a confidence-zero map.
-        val gridMismatch = committedGrid != null && derived.boundaries.isNotEmpty() &&
-            !derived.isCompatibleWith(committedGrid)
-        val phrase = if (gridMismatch) null else derived.takeIf { committedGrid != null && it.isCompatibleWith(committedGrid) }
-            ?: PhraseMapDoc(emptyList(), 0f)
+        // Story 8.2 (Never-Overwritten Rule, owner rows): fresh boundaries land RE-BASED onto the
+        // EFFECTIVE grid (an engine re-base — the marker is NOT stamped); a confidence-zero
+        // derivation PRESERVES the stored owner-re-based column verbatim (an engine capture never
+        // blanks owner-dependent data) unless the column is absent or invalid, in which case the
+        // explicit low-confidence marker completes it so the flag converges (no refresh loop).
+        // Uncalibrated rows keep the exact pre-8.2 shape below (byte-identical, OGC FR-13).
+        val phrase: PhraseMapDoc? = when {
+            ownerCalibrated && derived.boundaries.isNotEmpty() -> {
+                val rebased = derived.rebasedTo(effectiveGrid!!, ownerRebased = false)
+                when {
+                    rebased != null -> rebased
+                    PhraseMapDoc.decode(cached.phraseMapDoc, effectiveGrid) != null -> null
+                    else -> PhraseMapDoc(emptyList(), 0f)
+                }
+            }
+            ownerCalibrated ->
+                if (PhraseMapDoc.decode(cached.phraseMapDoc, effectiveGrid) != null) null else PhraseMapDoc(emptyList(), 0f)
+            else -> {
+                val gridMismatch = effectiveGrid != null && derived.boundaries.isNotEmpty() &&
+                    !derived.isCompatibleWith(effectiveGrid)
+                if (gridMismatch) null else derived.takeIf { effectiveGrid != null && it.isCompatibleWith(effectiveGrid) }
+                    ?: PhraseMapDoc(emptyList(), 0f)
+            }
+        }
         // A new capture can invalidate an existing confident map even when only the outro
         // triggered refresh; authoritative output always replaces that document.
         val existingOutro = OutroAnatomyDoc.decode(cached.outroAnatomyDoc)
@@ -629,6 +713,14 @@ class TrackAnalysisResolver(
         if (!guard.isInactive(trackId)) return PromotionOutcome.Discarded
         val signals = captureOptionalStructure(source, pacingMs) ?: return PromotionOutcome.Unavailable
         if (signals == StructureSignals.EMPTY) return PromotionOutcome.Unavailable
+        // Story 8.2 (AD-29): an owner calibration survives promotion (merge-preserve + never-set
+        // writes) and stays the row's Effective Grid even as the measured grid becomes the new
+        // COMMITTED grid — so the promoted phrase document lands RE-BASED onto the Effective
+        // Grid (an engine re-base, marker NOT stamped), and the weak path validates its kept
+        // phrase against the Effective Grid too. Uncalibrated rows read the committed grid
+        // (byte-identical, OGC FR-13).
+        val effectiveGrid = effectiveGridOf(cached)
+        val ownerCalibrated = ownerGridOf(cached) != null
         val gridDoc = BeatGridDerivation.derive(signals, cached.bpm)
         val phrase = PhraseDerivation.derive(signals, gridDoc) ?: PhraseMapDoc(emptyList(), 0f)
         val outro = OutroDerivation.derive(signals, gridDoc,
@@ -637,10 +729,33 @@ class TrackAnalysisResolver(
         val measured = gridDoc.source == BeatGridDoc.GridSource.MEASURED && gridDoc.intervalFrames > 0L
         val published = guard.publishIfInactive(trackId) {
             if (measured) {
+                // Story 8.2: the promoted phrase is an owner-row-aware write — fresh boundaries
+                // re-based onto the Effective Grid; on re-base failure the stored column is
+                // preserved verbatim when it still decodes against the Effective Grid, else the
+                // explicit low-confidence marker completes it (never blank, never a loop).
+                val promotedPhrase: List<Byte> = when {
+                    !ownerCalibrated -> PhraseMapDoc.encode(phrase)
+                    phrase.boundaries.isEmpty() ->
+                        // Story 8.2 (Never-Overwritten Rule): a confidence-zero EMPTY fresh
+                        // derivation never blanks the stored owner-re-based phrase doc — preserve
+                        // the stored column when it still decodes against the Effective Grid
+                        // (the refresh path's shape), else the explicit low-confidence marker
+                        // completes it so the flag converges.
+                        if (PhraseMapDoc.decode(cached.phraseMapDoc, effectiveGrid) != null) cached.phraseMapDoc!!
+                        else PhraseMapDoc.encode(PhraseMapDoc(emptyList(), 0f))
+                    else -> {
+                        val rebased = phrase.rebasedTo(effectiveGrid!!, ownerRebased = false)
+                        when {
+                            rebased != null -> PhraseMapDoc.encode(rebased)
+                            PhraseMapDoc.decode(cached.phraseMapDoc, effectiveGrid) != null -> cached.phraseMapDoc!!
+                            else -> PhraseMapDoc.encode(PhraseMapDoc(emptyList(), 0f))
+                        }
+                    }
+                }
                 analysisRepository.promoteMeasuredStructureIfUnchanged(
                     trackId, cached, BeatGrid(gridDoc.startFrame, gridDoc.intervalFrames),
                     gridDoc = BeatGridDoc.encode(gridDoc),
-                    phrase = PhraseMapDoc.encode(phrase),
+                    phrase = promotedPhrase,
                     outro = OutroAnatomyDoc.encode(outro),
                     fingerprint = StructureSignals.FINGERPRINT,
                 )
@@ -652,8 +767,11 @@ class TrackAnalysisResolver(
                     BeatGridDoc.GridSource.LOW_CONFIDENCE, retainedMeasuredGrid = retainedMeasured)
                 // Rejected legacy measured timing is not a still-valid dependent derivation.
                 // Preserve trusted MVP-grid docs only when no stale measured commit is retained.
+                // Story 8.2: validation decodes against the EFFECTIVE grid (the owner-re-based
+                // phrase doc lives on the owner grid and is never a dependent of the rejected
+                // measured timing), so an owner row preserves it instead of freezing a marker.
                 val keptPhrase = cached.phraseMapDoc?.takeIf {
-                    retainedMeasured == null && PhraseMapDoc.decode(it, cached.beatGrid) != null
+                    (retainedMeasured == null || ownerCalibrated) && PhraseMapDoc.decode(it, effectiveGrid) != null
                 }
                 val keptOutro = cached.outroAnatomyDoc?.takeIf {
                     retainedMeasured == null && OutroAnatomyDoc.decode(it) != null

@@ -39,11 +39,23 @@ CREATE TABLE analysis (
   phrase_map_doc BLOB,
   -- Story 6-1 (AD-26): the derivation fingerprint (StructureSignals.FINGERPRINT) - present +
   -- absent-doc = captured-but-not-yet-derived (or stale); absent = never captured. NULL = absent.
-  structure_fingerprint TEXT
+  structure_fingerprint TEXT,
+  -- Story 8.2 (AD-29): additive, presence-gated OWNER-AUTHORED documents on the versioned
+  -- analysis row (the waveform_overview precedent). NULL = the track has no owner calibration /
+  -- cue (uncalibrated rows schedule byte-identically to pre-editor behavior, OGC FR-13).
+  -- owner_grid_calibration_doc carries the owner's calibrated Effective Grid (anchor + beat
+  -- interval in source-file frames at the 48 kHz anchor, provenance, Owner-Authored Marker);
+  -- owner_cue_doc carries the owner's per-track Preferred Transition Start (exact raw frame +
+  -- grid-snapped reading, Owner-Authored Marker). Presence keys the Never-Overwritten Rule:
+  -- re-derivation, warm-up promotion and re-analysis merge-preserve / never set these columns.
+  -- No CURRENT_VERSION bump (additive documents, not a detector raw-signal-semantics change).
+  -- Writes are control-thread-only (AD-9/14/26) via the guarded AnalysisRepository owner writes.
+  owner_grid_calibration_doc BLOB,
+  owner_cue_doc BLOB
 );
 
 insertOrReplace:
-INSERT OR REPLACE INTO analysis(track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version, raw_bpm, decoded_total_frames, beat_grid_doc, outro_anatomy_doc, phrase_map_doc, structure_fingerprint)
+INSERT OR REPLACE INTO analysis(track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version, raw_bpm, decoded_total_frames, beat_grid_doc, outro_anatomy_doc, phrase_map_doc, structure_fingerprint, owner_grid_calibration_doc, owner_cue_doc)
 VALUES (
   :track_id,
   :bpm,
@@ -57,7 +69,9 @@ VALUES (
   :beat_grid_doc,
   :outro_anatomy_doc,
   :phrase_map_doc,
-  :structure_fingerprint
+  :structure_fingerprint,
+  :owner_grid_calibration_doc,
+  :owner_cue_doc
 );
 
 updateOutroAnatomy:
@@ -85,8 +99,25 @@ SET beat_grid_start_frame = :beat_grid_start_frame, beat_grid_interval_frames = 
     outro_anatomy_doc = :outro_anatomy_doc, structure_fingerprint = :structure_fingerprint
 WHERE track_id = :track_id AND analysis_version = :analysis_version;
 
+-- Story 8.2 (AD-29/OGC FR-10/11): the atomic owner-calibration write — the owner grid
+-- calibration document, the phrase map re-based onto the resulting Effective Grid, and the
+-- re-snapped cue document become visible together (or the guarded caller refuses before
+-- reaching this statement). Version-guarded WHERE, exactly like every other structure write.
+updateOwnerGridCalibration:
+UPDATE analysis
+SET owner_grid_calibration_doc = :owner_grid_calibration_doc, phrase_map_doc = :phrase_map_doc,
+    owner_cue_doc = :owner_cue_doc
+WHERE track_id = :track_id AND analysis_version = :analysis_version;
+
+-- Story 8.2 (AD-29/OGC FR-7): the owner cue document alone (save or clear) — the calibration
+-- path uses updateOwnerGridCalibration because a grid change must re-snap the cue in the same
+-- atomic write, while a cue-only edit never moves the grid.
+updateOwnerCueDoc:
+UPDATE analysis SET owner_cue_doc = :owner_cue_doc
+WHERE track_id = :track_id AND analysis_version = :analysis_version;
+
 selectByTrackId:
-SELECT track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version, raw_bpm, decoded_total_frames, beat_grid_doc, outro_anatomy_doc, phrase_map_doc, structure_fingerprint
+SELECT track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version, raw_bpm, decoded_total_frames, beat_grid_doc, outro_anatomy_doc, phrase_map_doc, structure_fingerprint, owner_grid_calibration_doc, owner_cue_doc
 FROM analysis
 WHERE track_id = ?;
 

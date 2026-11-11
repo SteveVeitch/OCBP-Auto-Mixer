@@ -149,6 +149,16 @@ object MixerReducer {
                 decks = normalizedDecks,
             )
         }
+        // Story 8.2 (OGC FR-10, AD-3): the owner grid/cue editor's four write commands are PURE
+        // pass-through records — the reducer touches no state (the real guarded write runs in
+        // MixerController's owner entry points via OwnerDocumentWriter, the DeckSeekRequested
+        // precedent: there is no store observation hook, so side effects live in the controller).
+        // Handled before the deckId guard because they are deck-less (per-TRACK) commands.
+        if (command is Command.OwnerGridCalibrationRequested || command is Command.OwnerGridCalibrationCleared ||
+            command is Command.OwnerCueRequested || command is Command.OwnerCueCleared
+        ) {
+            return state
+        }
         // Story 2.20 review (deck-switch affordance): aims the shared transport at [deckId] —
         // touches only the state-level override field, never any individual deck, so it is handled
         // before the deckId guard like the other global commands.
@@ -379,6 +389,14 @@ object MixerReducer {
             is Command.SyncToPlaying -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
 
             is Command.SessionRestored -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
+
+            is Command.OwnerGridCalibrationRequested -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
+
+            is Command.OwnerGridCalibrationCleared -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
+
+            is Command.OwnerCueRequested -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
+
+            is Command.OwnerCueCleared -> deck // unreachable — intercepted by the early return above; kept for exhaustiveness.
         }
         // Story 2.20 (AC-5): lastActiveDeckId carries forward unchanged for every command except
         // DeckPlaying/DeckTrackLoaded, which set it to that command's own deckId - the two events
@@ -435,5 +453,9 @@ object MixerReducer {
         is Command.ResetDecks -> null
         is Command.SyncToPlaying -> null
         is Command.SessionRestored -> null
+        is Command.OwnerGridCalibrationRequested -> null // unreachable — intercepted by the early return above; kept for exhaustiveness.
+        is Command.OwnerGridCalibrationCleared -> null // unreachable — intercepted by the early return above; kept for exhaustiveness.
+        is Command.OwnerCueRequested -> null // unreachable — intercepted by the early return above; kept for exhaustiveness.
+        is Command.OwnerCueCleared -> null // unreachable — intercepted by the early return above; kept for exhaustiveness.
     }
 }

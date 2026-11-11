@@ -3,6 +3,8 @@ package com.ocbpautomixer.core.core
 import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
 import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
+import com.ocbpautomixer.core.analysis.OwnerGridCalibrationRequest
+import com.ocbpautomixer.core.analysis.effectiveGridOf
 import com.ocbpautomixer.core.audio.AudioEnginePort
 import com.ocbpautomixer.core.audio.BlendControl
 import com.ocbpautomixer.core.audio.BlendOutcome
@@ -33,6 +35,8 @@ import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.LibraryConfigStore
 import com.ocbpautomixer.core.metadata.LibraryFilter
 import com.ocbpautomixer.core.metadata.LibraryRepository
+import com.ocbpautomixer.core.metadata.OwnerDocumentOutcome
+import com.ocbpautomixer.core.metadata.OwnerDocumentWriter
 import com.ocbpautomixer.core.metadata.audioSourceFor
 import com.ocbpautomixer.core.persist.EpochProgress
 import com.ocbpautomixer.core.persist.SessionEpochMapper
@@ -243,6 +247,16 @@ class MixerController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val store = MixerStore()
+
+    /**
+     * Story 8.2 (AD-29/OGC FR-10): the owner-document orchestration behind the four owner entry
+     * points below. Control-thread-only writes (the AD-9/14/26 discipline): the UI never touches
+     * the repository for writes — it dispatches through these methods, which are `suspend` and
+     * hop the dispatch+writer body onto `Dispatchers.Default` (two full-row loads + a guarded
+     * transaction each, never on the caller's thread — unlike the fire-and-forget side-effect
+     * methods) while still returning the exact write outcome.
+     */
+    private val ownerDocumentWriter = OwnerDocumentWriter(analysisRepository)
 
     /**
      * Story 3.3: this controller instance's mix-session identity — originated HERE (the one
@@ -575,7 +589,13 @@ class MixerController(
             val trackId = deckState?.nowPlayingTrackId
             var deckSchedule: DeckSchedule? = null
             if (trackId != null) {
-                val grid = runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()?.beatGrid
+                // Story 8.2 (AD-29): the published schedule rides the EFFECTIVE grid — the owner
+                // calibration when the deck's track carries one (the load dispatches land that
+                // grid on DeckState.beatGrid, so the live schedule, skip re-pick boundaries and
+                // beat clock stay consistent with it), else the committed grid byte-identically
+                // (OGC FR-13). The PLANNER's outgoing-track reads stay committed-grid until 8.6 —
+                // the only reads that do.
+                val grid = runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()?.let { effectiveGridOf(it) }
                 if (grid != null) {
                     // Boundaries first, base LAST: sampling the completion counter as late as
                     // possible (immediately before the publish) minimizes the window in which a
@@ -1281,7 +1301,11 @@ class MixerController(
                 when (resolution) {
                     is TrackAnalysisResolver.Resolution.Instant -> {
                         store.dispatch(
-                            Command.DeckAnalysisResolved(deckId, trackId, resolution.result.bpm, resolution.result.beatGrid),
+                            // Story 8.2 (AD-29): the EFFECTIVE grid lands — the owner calibration
+                            // when the row carries one (trusted, no AD-8 wait), else the committed
+                            // grid. Uncalibrated rows resolve the committed grid byte-identically
+                            // (OGC FR-13).
+                            Command.DeckAnalysisResolved(deckId, trackId, resolution.result.bpm, resolution.effectiveGrid),
                         )
                         // Story 3.2: the grid just landed - commit this deck's schedule (AD-8's
                         // "commit requires analysis" now satisfied).
@@ -1308,7 +1332,9 @@ class MixerController(
                         }
                         if (detected is TrackAnalysisResolver.Resolution.Detected) {
                             store.dispatch(
-                                Command.DeckAnalysisResolved(deckId, trackId, detected.result.bpm, detected.result.beatGrid),
+                                // Story 8.2 (AD-29): same Effective-Grid dispatch as the Instant
+                                // arm — the post-save row carries any surviving owner calibration.
+                                Command.DeckAnalysisResolved(deckId, trackId, detected.result.bpm, detected.effectiveGrid),
                             )
                             // Story 3.2: same commit-on-resolution as the Instant arm above.
                             publishScheduleIfDue(deckId)
@@ -1517,6 +1543,44 @@ class MixerController(
             job.start()
         }
     }
+
+    // ---- Story 8.2 (AD-29/AD-30, OGC FR-3/4/5/7/10/11): the owner grid/cue editor's four
+    // ---- control-thread entry points (8.3's primitives UI + SAVE/REVERT and 8.5's cue authoring
+    // ---- dispatch through these; the 8-1 scaffold stays read-only).
+
+    /**
+     * Save an owner grid calibration. Dispatches [Command.OwnerGridCalibrationRequested] first
+     * (the AD-3 pipeline record — the reducer is a tested no-op pass-through), then runs the
+     * real guarded write on the control thread and returns its outcome. The write is per-TRACK:
+     * an edit on a track that is merely loaded/playing never mutates a live deck's grid — it
+     * applies at that track's next load, and never re-plans an armed/in-flight cycle.
+     */
+    suspend fun saveOwnerGridCalibration(trackId: Long, request: OwnerGridCalibrationRequest): OwnerDocumentOutcome =
+        withContext(Dispatchers.Default) {
+            store.dispatch(Command.OwnerGridCalibrationRequested(trackId, request))
+            ownerDocumentWriter.saveGridCalibration(trackId, request)
+        }
+
+    /** Clear the owner grid calibration (phrase re-based back onto the committed grid in the same atomic write). */
+    suspend fun clearOwnerGridCalibration(trackId: Long): OwnerDocumentOutcome =
+        withContext(Dispatchers.Default) {
+            store.dispatch(Command.OwnerGridCalibrationCleared(trackId))
+            ownerDocumentWriter.clearGridCalibration(trackId)
+        }
+
+    /** Save the owner cue (lattice-locked to the containing bar line of the current Effective Grid). */
+    suspend fun saveOwnerCue(trackId: Long, exactFrame: Long): OwnerDocumentOutcome =
+        withContext(Dispatchers.Default) {
+            store.dispatch(Command.OwnerCueRequested(trackId, exactFrame))
+            ownerDocumentWriter.saveCue(trackId, exactFrame)
+        }
+
+    /** Clear the owner cue (absence = no preference; the scheduler's default search resumes in 8.6). */
+    suspend fun clearOwnerCue(trackId: Long): OwnerDocumentOutcome =
+        withContext(Dispatchers.Default) {
+            store.dispatch(Command.OwnerCueCleared(trackId))
+            ownerDocumentWriter.clearCue(trackId)
+        }
 
     /** Ports `App.kt#onPlayPause`'s exact pre-Story-2.5 logic. */
     fun onPlayPause(deckId: DeckId) {
@@ -2918,7 +2982,10 @@ class MixerController(
                 deckId = freedDeckId,
                 trackId = outcome.track.id,
                 bpm = analysis?.bpm,
-                beatGrid = analysis?.beatGrid,
+                // Story 8.2 (AD-29): the arm-time dispatch resolves the EFFECTIVE grid — the
+                // owner calibration when the committed track carries one (trusted, no AD-8
+                // wait), else the committed grid byte-identically (OGC FR-13).
+                beatGrid = analysis?.let { effectiveGridOf(it) },
             ),
         )
         // FR-2.5 tempo auto-lock — the first real automation write: ratio playing/chosen flows
@@ -2946,15 +3013,21 @@ class MixerController(
         // the shifted fade-in (GainRamp holds startGain 0 below its startFrame). Degenerate/absent
         // grids and fail-closed cases give preRoll = 0 -> legacy byte-identical.
         val incomingCommittedTempo = store.state.value.decks[freedDeckId]?.tempo?.takeIf { it > 0f } ?: 1f
-        var preRollFrames = analysis?.beatGrid
+        // Story 8.2 (AD-29): the pre-roll (the incoming run-up R) rides the EFFECTIVE grid — the
+        // owner calibration when the incoming track carries one, else the committed grid
+        // byte-identically (OGC FR-13). Interim scope: only the PLANNER's outgoing reads below
+        // stay committed-grid until 8.6 rewires them.
+        var preRollFrames = analysis?.let { effectiveGridOf(it) }
             ?.let { BarPhaseMath.nextBarBoundaries(it, incomingCommittedTempo, fromFrameInclusive = 0L, count = 1).firstOrNull() }
             ?: 0L
 
         var armed = false
         val generation = armedGeneration // story 3.4 review fix: capture before arming
         try {
-            // The PLAYING deck's grid comes from the same single repository lane the schedule
-            // publisher uses - never its own sidecar path (AD-9/Story 2.2's contract).
+            // The PLAYING deck's grid comes from the same single repository lane — never its own
+            // sidecar path (AD-9/Story 2.2's contract). Interim scope: this PLANNER read is the
+            // committed grid until 8.6 (the schedule publisher and the load/pre-roll dispatches
+            // resolve the Effective Grid).
             val playingAnalysis = runCatching { analysisRepository.loadAnalysis(outcome.plan.playingTrackId) }.getOrNull()
             val playingGrid = playingAnalysis?.beatGrid
             if (playingGrid == null) {

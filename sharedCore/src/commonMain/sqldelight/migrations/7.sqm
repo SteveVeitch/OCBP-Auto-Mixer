@@ -1,0 +1,7 @@
+-- Story 8.2 (AD-29): additive, presence-gated owner-authored document columns on `analysis`
+-- (the 6.sqm waveform/structure-doc precedent). NULL = uncalibrated (no owner grid calibration /
+-- no owner cue); existing rows keep pre-editor behavior byte-identically until an owner edits
+-- them (OGC FR-13). Owner presence keys the Never-Overwritten Rule for every engine write path.
+-- No CURRENT_VERSION bump: additive documents, not a detector raw-signal-semantics change.
+ALTER TABLE analysis ADD COLUMN owner_grid_calibration_doc BLOB;
+ALTER TABLE analysis ADD COLUMN owner_cue_doc BLOB;

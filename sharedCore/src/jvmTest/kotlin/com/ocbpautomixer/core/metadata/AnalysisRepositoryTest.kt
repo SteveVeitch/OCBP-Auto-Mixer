@@ -4,6 +4,10 @@ import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.BeatGrid
+import com.ocbpautomixer.core.analysis.OwnerCueDoc
+import com.ocbpautomixer.core.analysis.OwnerGridCalibrationDoc
+import com.ocbpautomixer.core.analysis.PhraseMapDoc
+import com.ocbpautomixer.core.analysis.effectiveGridOf
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -349,6 +353,8 @@ class AnalysisRepositoryTest {
             outro_anatomy_doc = null,
             phrase_map_doc = null,
             structure_fingerprint = null,
+            owner_grid_calibration_doc = null,
+            owner_cue_doc = null,
             waveform_overview = byteArrayOf(0xE7.toByte(), 0x03, 0x00, 0x00, 0x40, 0x20, 0x00, 0x00),
         )
 
@@ -377,6 +383,8 @@ class AnalysisRepositoryTest {
             outro_anatomy_doc = null,
             phrase_map_doc = null,
             structure_fingerprint = null,
+            owner_grid_calibration_doc = null,
+            owner_cue_doc = null,
             waveform_overview = byteArrayOf(0x00, 0x00, 0x00, 0x40),
         )
 
@@ -561,5 +569,211 @@ class AnalysisRepositoryTest {
         assertEquals(false, repository.promoteMeasuredStructureIfUnchanged(
             trackId, expected, BeatGrid(7_200L, 22_500L), listOf(9), listOf(8), null, "structure/x"))
         assertEquals(expected, repository.loadAnalysis(trackId))
+    }
+
+    // ---- Story 8.2 (AD-29/OGC FR-10/11): guarded owner-document writes ----
+
+    /** A waveform-bearing, grid-bearing row whose phrase doc is a valid lattice on the committed grid. */
+    private fun ownerRowFixture(): AnalysisResult {
+        val bar = 22_500L * 4
+        val phrase = PhraseMapDoc(
+            boundaries = listOf(
+                PhraseMapDoc.PhraseBoundary(startFrame = 0L, barCount = 4, label = PhraseMapDoc.PhraseLabel.INTRO),
+                PhraseMapDoc.PhraseBoundary(startFrame = 4 * bar, barCount = 8, label = PhraseMapDoc.PhraseLabel.UP),
+            ),
+            confidence = 0.9f,
+            gridStartFrame = 0L,
+            gridIntervalFrames = 22_500L,
+        )
+        return AnalysisResult(
+            analysisVersion = AnalysisResult.CURRENT_VERSION,
+            bpm = 128f,
+            musicalKey = "8A",
+            beatGrid = BeatGrid(0L, 22_500L),
+            waveformOverview = listOf(0.25f, 0.5f),
+            decodedTotalFrames = 9_600_000L,
+            phraseMapDoc = PhraseMapDoc.encode(phrase),
+        )
+    }
+
+    @Test
+    fun `Story 8_2 - the owner calibration write lands owner doc phrase and cue together and leaves the committed grid doc untouched`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://o1")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, ownerRowFixture())
+        val expected = repository.loadAnalysis(trackId)!!
+        val reBasedPhrase = PhraseMapDoc.encode(
+            PhraseMapDoc.decode(expected.phraseMapDoc)!!.rebasedTo(BeatGrid(4_500L, 22_500L))!!,
+        )
+        val reSnappedCue = OwnerCueDoc.encode(OwnerCueDoc(exactFrame = 100_000L, snappedBarFrame = 94_500L, barIndex = 1L))
+        val calibration = OwnerGridCalibrationDoc.encode(
+            OwnerGridCalibrationDoc(anchorFrame = 4_500L, intervalFrames = 22_500L, timestampMs = 7L),
+        )
+
+        val saved = repository.saveOwnerGridCalibrationIfUnchanged(trackId, expected, calibration, reBasedPhrase, reSnappedCue)
+        val loaded = repository.loadAnalysis(trackId)
+
+        assertEquals(true, saved)
+        assertEquals(calibration, loaded?.ownerGridCalibrationDoc, "the owner doc became visible")
+        assertEquals(reBasedPhrase, loaded?.phraseMapDoc, "the re-based phrase became visible in the SAME write")
+        assertEquals(reSnappedCue, loaded?.ownerCueDoc, "the re-snapped cue became visible in the SAME write")
+        // The committed grid document and every MVP field are untouched by an owner write.
+        assertEquals(expected.copy(phraseMapDoc = reBasedPhrase, ownerGridCalibrationDoc = calibration, ownerCueDoc = reSnappedCue), loaded)
+    }
+
+    @Test
+    fun `Story 8_2 - a drifted expected row refuses the owner write and changes nothing`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://o2")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, ownerRowFixture())
+        val expected = repository.loadAnalysis(trackId)!!
+        // A concurrent engine save (a detection/refresh) landed between the load and the write.
+        repository.saveAnalysis(trackId, ownerRowFixture().copy(bpm = 130f))
+        val before = repository.loadAnalysis(trackId)
+
+        val saved = repository.saveOwnerGridCalibrationIfUnchanged(
+            trackId, expected,
+            OwnerGridCalibrationDoc.encode(OwnerGridCalibrationDoc(anchorFrame = 1L, intervalFrames = 22_500L)), listOf(1), listOf(2),
+        )
+
+        assertEquals(false, saved, "the guarded write refuses on row drift")
+        assertEquals(before, repository.loadAnalysis(trackId), "nothing was written")
+    }
+
+    @Test
+    fun `Story 8_2 - latest calibration wins and the write survives a reload (kill-restart proxy)`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://o3")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, ownerRowFixture())
+        val expected = repository.loadAnalysis(trackId)!!
+        val first = OwnerGridCalibrationDoc.encode(OwnerGridCalibrationDoc(anchorFrame = 0L, intervalFrames = 22_500L, timestampMs = 1L))
+        val second = OwnerGridCalibrationDoc.encode(OwnerGridCalibrationDoc(anchorFrame = 90_000L, intervalFrames = 22_500L, timestampMs = 2L))
+
+        assertEquals(true, repository.saveOwnerGridCalibrationIfUnchanged(trackId, expected, first, expected.phraseMapDoc, null))
+        val afterFirst = repository.loadAnalysis(trackId)!!
+        assertEquals(first, afterFirst.ownerGridCalibrationDoc)
+        assertEquals(expected.phraseMapDoc, afterFirst.phraseMapDoc, "a null-phrase payload means 'no phrase' — the fixture passes the existing doc")
+
+        // Latest wins: a second save (against the refreshed expected row) replaces the doc.
+        assertEquals(true, repository.saveOwnerGridCalibrationIfUnchanged(trackId, afterFirst, second, expected.phraseMapDoc, null))
+        // Reload through a FRESH repository instance over the same database — the persistence path
+        // a kill/restart takes — sees the latest doc.
+        val reloaded = AnalysisRepository(database).loadAnalysis(trackId)!!
+        assertEquals(second, reloaded.ownerGridCalibrationDoc)
+    }
+
+    @Test
+    fun `Story 8_2 - clear paths remove the owner documents in one write`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://o4")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, ownerRowFixture())
+        val expected = repository.loadAnalysis(trackId)!!
+        val calibration = OwnerGridCalibrationDoc.encode(OwnerGridCalibrationDoc(anchorFrame = 0L, intervalFrames = 22_500L))
+        val cue = OwnerCueDoc.encode(OwnerCueDoc(exactFrame = 50_000L, snappedBarFrame = 45_000L, barIndex = 1L))
+        val reBased = PhraseMapDoc.encode(PhraseMapDoc.decode(expected.phraseMapDoc)!!.rebasedTo(BeatGrid(0L, 22_500L))!!)
+        assertEquals(true, repository.saveOwnerGridCalibrationIfUnchanged(trackId, expected, calibration, reBased, cue))
+
+        val clearedRow = repository.loadAnalysis(trackId)!!
+        // Clearing the calibration re-bases the phrase back onto the committed grid in the SAME write.
+        val phraseBack = PhraseMapDoc.encode(PhraseMapDoc.decode(reBased)!!.rebasedTo(BeatGrid(0L, 22_500L))!!)
+        assertEquals(true, repository.clearOwnerGridCalibrationIfUnchanged(trackId, clearedRow, phraseBack, cue))
+        val afterClear = repository.loadAnalysis(trackId)!!
+        assertNull(afterClear.ownerGridCalibrationDoc, "the owner calibration is removed")
+        assertEquals(phraseBack, afterClear.phraseMapDoc)
+        assertEquals(cue, afterClear.ownerCueDoc, "clearing the calibration does not silently drop the cue")
+
+        assertEquals(true, repository.clearOwnerCueIfUnchanged(trackId, afterClear))
+        assertNull(repository.loadAnalysis(trackId)?.ownerCueDoc, "clearing removes the cue doc")
+    }
+
+    @Test
+    fun `Story 8_2 - a detection save merge-preserves the owner columns (Never-Overwritten Rule)`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://o5")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, ownerRowFixture())
+        val expected = repository.loadAnalysis(trackId)!!
+        val calibration = OwnerGridCalibrationDoc.encode(OwnerGridCalibrationDoc(anchorFrame = 0L, intervalFrames = 22_500L))
+        val cue = OwnerCueDoc.encode(OwnerCueDoc(exactFrame = 50_000L, snappedBarFrame = 45_000L, barIndex = 1L))
+        assertEquals(true, repository.saveOwnerGridCalibrationIfUnchanged(trackId, expected, calibration, expected.phraseMapDoc, cue))
+
+        // A fresh DETECTION save carries no owner docs (they are never set by engine writes) and
+        // must never blank the stored ones — merge-preserve like the waveform.
+        repository.saveAnalysis(
+            trackId,
+            ownerRowFixture().copy(
+                bpm = 174f,
+                rawBpm = 174f,
+                beatGrid = BeatGrid.fromBpm(174f, 48_000),
+                waveformOverview = listOf(1f),
+                decodedTotalFrames = 12_000_000L,
+            ),
+        )
+
+        val loaded = repository.loadAnalysis(trackId)!!
+        assertEquals(calibration, loaded.ownerGridCalibrationDoc, "the owner calibration survives a detection save")
+        assertEquals(cue, loaded.ownerCueDoc, "the owner cue survives a detection save")
+        assertEquals(174f, loaded.bpm, "the detection save's own fields still replace theirs")
+    }
+
+    @Test
+    fun `Story 8_2 - owner writes are refused without analysis (no waveform, no grid, or no row)`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://o6")
+        val repository = AnalysisRepository(database)
+        val calibration = OwnerGridCalibrationDoc.encode(OwnerGridCalibrationDoc(anchorFrame = 0L, intervalFrames = 22_500L))
+
+        // No analysis row at all.
+        assertEquals(false, repository.saveOwnerGridCalibrationIfUnchanged(
+            trackId, ownerRowFixture(), calibration, null, null), "no row = no Effective Grid")
+        // A waveform-less row (the tag fast-path shape) is not a calibration target.
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION, bpm = 128f, musicalKey = "8A",
+                beatGrid = BeatGrid(0L, 22_500L),
+            ),
+        )
+        val waveformLess = repository.loadAnalysis(trackId)!!
+        assertEquals(false, repository.saveOwnerGridCalibrationIfUnchanged(
+            trackId, waveformLess, calibration, null, null), "no waveform = not an analyzed row")
+
+        // A gridless row has no Effective Grid either.
+        repository.saveAnalysis(trackId, ownerRowFixture().copy(beatGrid = null))
+        val gridless = repository.loadAnalysis(trackId)!!
+        assertEquals(false, repository.saveOwnerCueIfUnchanged(
+            trackId, gridless, OwnerCueDoc.encode(OwnerCueDoc(exactFrame = 1L))), "no grid = no lattice to snap to")
+    }
+
+    @Test
+    fun `Story 8_2 - an oversized hostile owner BLOB fails closed to absent on load`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://o7")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, ownerRowFixture())
+        // Bypass the API and plant an oversized garbage owner BLOB directly (hostile DB state).
+        database.analysisQueries.updateOwnerGridCalibration(
+            owner_grid_calibration_doc = ByteArray(MAX_DOC_TEST_BYTES + 1) { 0x42 },
+            phrase_map_doc = null,
+            owner_cue_doc = ByteArray(MAX_DOC_TEST_BYTES + 1) { 0x42 },
+            track_id = trackId,
+            analysis_version = AnalysisResult.CURRENT_VERSION.toLong(),
+        )
+
+        val loaded = repository.loadAnalysis(trackId)!!
+        assertNull(loaded.ownerGridCalibrationDoc, "an oversized owner BLOB reads as absent (fail-closed)")
+        assertNull(loaded.ownerCueDoc, "an oversized owner BLOB reads as absent (fail-closed)")
+        assertEquals(BeatGrid(0L, 22_500L), effectiveGridOf(loaded), "fail-closed owner doc → the committed grid schedules")
+        // The rest of the row still loads fine.
+        assertEquals(128f, loaded.bpm)
+    }
+
+    private companion object {
+        /** Mirrors AnalysisRepository.MAX_STRUCTURE_DOC_BYTES (private) — one byte over fails closed. */
+        const val MAX_DOC_TEST_BYTES = 1 shl 20
     }
 }

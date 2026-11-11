@@ -705,6 +705,7 @@ development_status:
   # No commit (repo policy: explicit request only).
   epic-8: in-progress
   8-1-editor-overlay-canvas: done
+  8-2-owner-grid-persistence: done
 
 
 action_items:
