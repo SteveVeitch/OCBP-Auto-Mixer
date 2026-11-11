@@ -33,6 +33,7 @@ SELECT COUNT(*) AS track_count FROM tracks WHERE missing = 0;
 
 selectById:
 SELECT tracks.id AS id, tracks.uri AS uri, tracks.file_name AS file_name, tracks.title AS title,
+       tracks.missing AS missing,
        tags.genre AS genre, tags.artist AS artist, tags.album AS album, tags.year AS year
 FROM tracks
 LEFT JOIN tags ON tags.track_id = tracks.id

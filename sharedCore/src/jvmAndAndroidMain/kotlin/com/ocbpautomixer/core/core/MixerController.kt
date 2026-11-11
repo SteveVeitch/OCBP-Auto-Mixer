@@ -2,6 +2,7 @@ package com.ocbpautomixer.core.core
 
 import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
+import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
 import com.ocbpautomixer.core.analysis.OwnerGridCalibrationRequest
 import com.ocbpautomixer.core.analysis.effectiveGridOf
@@ -138,6 +139,32 @@ private fun logObs(message: String) {
 private class NaturalEndOfStreamTracker {
     var audibleAtPreviousTick: Long? = null
     var cleared = false
+}
+
+/**
+ * Story 8.3 (UX-DR33/OGC FR-9): the audition entry point's outcome. [Started] means the
+ * audition's fresh load was accepted and its seek+play continuation has been handed to the
+ * engine path; [Refused] is a deterministic press-time guard (the same frozen block's reason the
+ * disabled state names) — the caller surfaces its reason as booth-voice microcopy, nothing was
+ * loaded, and the decks are untouched.
+ */
+sealed interface AuditionOutcome {
+    /** The audition was accepted — the deck loads (stopped), seeks to the cursor, and plays. */
+    data object Started : AuditionOutcome
+
+    /** The audition cannot fire — press-time guard, nothing loaded, the caller shows the reason. */
+    data class Refused(val reason: Reason) : AuditionOutcome {
+        enum class Reason {
+            /** The track anchors an armed/in-flight mix cycle (AD-30's 7.3 discipline). */
+            ARMED_IN_FLIGHT,
+
+            /** The running target cannot decode the source ("decodable on this target", AD-23). */
+            UNDECODABLE,
+
+            /** The load itself did not land inside the audition's bounded wait. */
+            LOAD_FAILED,
+        }
+    }
 }
 
 /**
@@ -1201,6 +1228,33 @@ class MixerController(
         source: AudioSource,
         artist: String?,
         startWhenLoaded: Boolean,
+        /**
+         * Review 2026-11-11 (b): the audition's OWNERSHIP suppressor. With AUTO MIX engaged,
+         * `loadTrack`'s analysis child always runs [handleManualLoadWhileEngaged], which would
+         * silently arm the auditioned track as the next blended track (a MixPlan override, a
+         * no-repeat write, tempo lock) — an audition must never arm itself into the set. The
+         * audition entry passes `true` and the analysis child skips the ownership decision; the
+         * audio path (load/seek/play) is unchanged. `false` (every pre-existing caller) keeps
+         * the ownership decision byte-identically.
+         */
+        isAudition: Boolean = false,
+        /**
+         * Story 8.3 (AD-29, UX-DR33): the audition's in-editor grid riding THIS load — one
+         * deck-generation-only transient. Both `DeckAnalysisResolved` dispatches below land it
+         * instead of the row's Effective Grid (the row is never read for it, the sidecar is
+         * never written). `null` (every pre-existing caller) keeps the 8.2 Effective-Grid
+         * dispatch byte-identically.
+         */
+        transientGrid: BeatGrid? = null,
+        /**
+         * Story 8.3: the audition's seek+play continuation, invoked synchronously right after
+         * the deck's fresh identity lands (before the analysis child) — a seek on the STOPPED
+         * deck plus [startHeldDeck]. The callback (not an external poll) is what makes a
+         * RE-audition of the deck's own track work: the identity dispatch alone is
+         * indistinguishable from the previous load's state, so a poll would pass before the
+         * fresh load landed and seek a stopped/absent decoder.
+         */
+        onIdentityLanded: (() -> Unit)? = null,
     ) {
         val deck = decks[deckId] ?: return
         if (!deck.canLoad(source)) {
@@ -1271,6 +1325,11 @@ class MixerController(
             // render snapshot ahead of the first decoded frames.
             publishScheduleIfDue(deckId)
 
+            // Story 8.3: the audition's seek+play continuation — synchronous, after the fresh
+            // identity landed and before the analysis child (the decoder is open: deck.load()
+            // bounded its open above).
+            onIdentityLanded?.invoke()
+
             // review patch (spec: track-tap-loads-stopped, 2026-10-15): [startWhenLoaded] is the
             // force-track no-playing fallback's "play now" (FR-3.6) — start the deck immediately
             // after its identity lands, before the analysis lane, exactly as the pre-spec manual
@@ -1304,8 +1363,9 @@ class MixerController(
                             // Story 8.2 (AD-29): the EFFECTIVE grid lands — the owner calibration
                             // when the row carries one (trusted, no AD-8 wait), else the committed
                             // grid. Uncalibrated rows resolve the committed grid byte-identically
-                            // (OGC FR-13).
-                            Command.DeckAnalysisResolved(deckId, trackId, resolution.result.bpm, resolution.effectiveGrid),
+                            // (OGC FR-13). Story 8.3: the AUDITION's transient (when the caller
+                            // passed one) overrides for this deck generation only.
+                            Command.DeckAnalysisResolved(deckId, trackId, resolution.result.bpm, transientGrid ?: resolution.effectiveGrid),
                         )
                         // Story 3.2: the grid just landed - commit this deck's schedule (AD-8's
                         // "commit requires analysis" now satisfied).
@@ -1315,8 +1375,9 @@ class MixerController(
                         // track's analysis has landed — the arm needs a committed grid. AUTO MIX
                         // engaged decides whether this is an arm-as-next blended track, an
                         // engine-start, or nothing (other deck PAUSED); disengaged means the tap
-                        // never engages anything.
-                        handleManualLoadWhileEngaged(deckId)
+                        // never engages anything. Review 2026-11-11 (b): an AUDITION load is a
+                        // probe, never a set member — the ownership decision is suppressed.
+                        if (!isAudition) handleManualLoadWhileEngaged(deckId)
                         if (resolution.structureRefreshNeeded) refreshStructureInBackground(trackId, source)
                     }
 
@@ -1334,7 +1395,9 @@ class MixerController(
                             store.dispatch(
                                 // Story 8.2 (AD-29): same Effective-Grid dispatch as the Instant
                                 // arm — the post-save row carries any surviving owner calibration.
-                                Command.DeckAnalysisResolved(deckId, trackId, detected.result.bpm, detected.effectiveGrid),
+                                // Story 8.3: the audition's transient overrides for this deck
+                                // generation only.
+                                Command.DeckAnalysisResolved(deckId, trackId, detected.result.bpm, transientGrid ?: detected.effectiveGrid),
                             )
                             // Story 3.2: same commit-on-resolution as the Instant arm above.
                             publishScheduleIfDue(deckId)
@@ -1353,8 +1416,9 @@ class MixerController(
                         // completed (success or failure). On success the grid is committed so an
                         // arm-as-next can plan; on failure the engine-start path still holds (AD-7
                         // survival). Either way the manual load's ownership decision is evaluated
-                        // once — exactly as the Instant arm above.
-                        handleManualLoadWhileEngaged(deckId)
+                        // once — exactly as the Instant arm above. Review 2026-11-11 (b): an
+                        // AUDITION load never runs the ownership decision (see the Instant arm).
+                        if (!isAudition) handleManualLoadWhileEngaged(deckId)
                     }
 
                     // Unreachable from resolve() — it only ever returns Instant or NeedsDetection;
@@ -1581,6 +1645,112 @@ class MixerController(
             store.dispatch(Command.OwnerCueCleared(trackId))
             ownerDocumentWriter.clearCue(trackId)
         }
+
+    /**
+     * Story 8.3 (OGC FR-9/AD-30): is [trackId] the track the currently-armed mix cycle is
+     * committed to, or the in-flight cycle's candidate? The editor's AUDITION is disabled on this
+     * at snapshot-open (8.1's no-live-follow contract) and REFUSES at press time — a live or
+     * about-to-load deck's grid and blend must never be disturbed by an audition (the 7.3
+     * discard-on-active discipline). A track that is merely LOADED/PLAYING on a deck is NOT
+     * covered here — that audition is allowed through the confirm path (UX-DR33).
+     */
+    fun isTrackAnchoringMixCycle(trackId: Long): Boolean =
+        lastArmedCommit?.track?.id == trackId || mixCycleEngine?.inFlightCandidateTrackId == trackId
+
+    /**
+     * Story 8.3 (UX-DR33 `audition-control`, OGC FR-9): audition a track from the editor — the
+     * NORMAL engine path, no separate preview pipeline: a fresh load (stopped, [transientGrid]
+     * riding the load as the AD-29 one-generation transient), then a seek to [startFrame]
+     * ([seekDeckToFrame] works STOPPED), then [startHeldDeck] — all inside the load path via
+     * [loadTrack]'s `onIdentityLanded` continuation, so the seek always targets the FRESH load's
+     * decoder (a re-audition of the deck's own track is a real restart, never a play/pause
+     * toggle — this deliberately does NOT route through [onTrackTap]).
+     *
+     * Press-time guards (the disabled state's enforcement, evaluated again here):
+     * - [isTrackAnchoringMixCycle] refuses a track anchoring an armed/in-flight mix cycle —
+     *   nothing is loaded, no cycle is interrupted;
+     * - ANY in-flight mix-cycle commit walk refuses ([MixCycleEngine.inFlightCandidateTrackId]
+     *   non-null, regardless of WHICH track it is walking): the walk is loading the freed deck
+     *   right now, and a concurrent audition load on that deck races it (review 2026-11-11);
+     * - [Deck.canLoad] refuses a source the running target cannot decode (AD-23).
+     * The armed-transition interrupt a NORMAL manual load performs stays inside [loadTrack]
+     * (user wins on any OTHER track) — untouched here, and an audition never arms itself into
+     * the set ([loadTrack]'s `isAudition` suppresses the engaged ownership decision).
+     *
+     * The [AuditionOutcome.Refused] reasons map to the editor's booth-voice microcopy; [Started]
+     * means the load was accepted (the seek+play continuation lands on the engine path).
+     */
+    suspend fun onAuditionTrack(
+        deckId: DeckId,
+        trackId: Long,
+        title: String,
+        source: AudioSource,
+        transientGrid: BeatGrid?,
+        startFrame: Long,
+        /** Review 2026-11-11 (i): the row's artist, forwarded to the load so the deck strip
+         *  keeps the artist after an audition (the manual `onTrackTap` path's precedent). */
+        artist: String? = null,
+    ): AuditionOutcome {
+        val deck = decks[deckId] ?: return AuditionOutcome.Refused(AuditionOutcome.Refused.Reason.LOAD_FAILED)
+        if (isTrackAnchoringMixCycle(trackId) || mixCycleEngine?.inFlightCandidateTrackId != null) {
+            return AuditionOutcome.Refused(AuditionOutcome.Refused.Reason.ARMED_IN_FLIGHT)
+        }
+        if (!deck.canLoad(source)) {
+            return AuditionOutcome.Refused(AuditionOutcome.Refused.Reason.UNDECODABLE)
+        }
+        // Review 2026-11-11 (d): the audition's outcome machinery. `loadLanded` ALWAYS completes
+        // (finally), carrying the honest seek/start outcome; `cancelled` is set by the deadline
+        // path BEFORE it returns LOAD_FAILED, so a post-timeout landing cannot fire a ghost
+        // audition (a landed-but-cancelled audition leaves the deck loaded-STOPPED — safe and
+        // honest). The load identity never races a stale error here: this is a FRESH load's
+        // landing (the seek reads the deck's own post-load `lastError`, not the status message).
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val loadLanded = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        loadTrack(
+            deckId = deckId,
+            trackId = trackId,
+            title = title,
+            source = source,
+            artist = artist,
+            startWhenLoaded = false,
+            isAudition = true,
+            transientGrid = transientGrid,
+        ) {
+            var started = false
+            try {
+                if (!cancelled.get()) {
+                    seekDeckToFrame(deckId, startFrame)
+                    // Review 2026-11-11 (c): the seek can silently fail — `Deck.seekTo` catches a
+                    // decoder failure, sets `lastError`, and returns normally. Dispatch the error,
+                    // never start the deck; the outcome below reports the failure honestly.
+                    val seekError = decks[deckId]?.lastError
+                    if (seekError == null) {
+                        startHeldDeck(deckId)
+                        started = true
+                    } else {
+                        store.dispatch(Command.DeckMessage(deckId, seekError))
+                    }
+                }
+            } finally {
+                loadLanded.complete(started)
+            }
+        }
+        val deadlineMs = System.currentTimeMillis() + AUDITION_LOAD_WAIT_MS
+        while (!loadLanded.isCompleted) {
+            if (System.currentTimeMillis() >= deadlineMs) {
+                // Review (d): cancel BEFORE returning so a late landing cannot seek/start.
+                cancelled.set(true)
+                return AuditionOutcome.Refused(AuditionOutcome.Refused.Reason.LOAD_FAILED)
+            }
+            delay(AUDITION_LOAD_POLL_MS)
+        }
+        // The deferred has completed: await returns its already-set value without suspending.
+        return if (loadLanded.await()) {
+            AuditionOutcome.Started
+        } else {
+            AuditionOutcome.Refused(AuditionOutcome.Refused.Reason.LOAD_FAILED)
+        }
+    }
 
     /** Ports `App.kt#onPlayPause`'s exact pre-Story-2.5 logic. */
     fun onPlayPause(deckId: DeckId) {
@@ -4535,6 +4705,19 @@ if (decks[freedDeckId]?.transportState != DeckTransportState.HELD ||
          *  computes filter coefficients against. Both engines' own internal `SAMPLE_RATE` constants
          *  are the same fixed value; this is the control-side (Kotlin) copy used only here. */
         const val AUDIO_SAMPLE_RATE_HZ = 48_000
+
+        /**
+         * Story 8.3: the audition's bounded wait for the fresh load's identity callback. Covers
+         * [Deck.load]'s own open-timeout budget with headroom; a load that has not landed inside
+         * it is the [AuditionOutcome.Refused] LOAD_FAILED reason, never a hang. Review 2026-11-11
+         * (e): the wait lets the deferred + this deadline decide ONLY — a real load failure waits
+         * the full budget (the deck's own error message already surfaces it in the UI); the
+         * former statusMessage early-exit is gone (an unrelated mix-cycle DeckMessage during the
+         * window produced a spurious LOAD_FAILED). Control-side pacing for a UI action, not
+         * musical timing (AD-20).
+         */
+        const val AUDITION_LOAD_WAIT_MS = 8_000L
+        const val AUDITION_LOAD_POLL_MS = 25L
 
         /** Story 4.1 review decision D2: debounce for the periodic session save (AD-5). */
         const val PERIODIC_SAVE_INTERVAL_MS = 5_000L

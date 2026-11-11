@@ -5,7 +5,16 @@ import com.ocbpautomixer.app.MixerViewState
 import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
+import com.ocbpautomixer.core.analysis.OwnerCalibrationPrimitive
+import com.ocbpautomixer.core.analysis.OwnerGridCalibrationDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
+import com.ocbpautomixer.core.analysis.ownerGridOf
+import com.ocbpautomixer.core.core.DeckId
+import com.ocbpautomixer.core.core.DeckState
+import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.metadata.OwnerDocumentOutcome
+import com.ocbpautomixer.core.metadata.withinMicroStretchBound
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /**
@@ -26,6 +35,13 @@ internal const val EDITOR_BEATS_PER_BAR = 4L
 
 /** Every editor position is a source-file frame at the 48 kHz output anchor. */
 internal const val EDITOR_FRAMES_PER_SECOND = 48_000L
+
+/**
+ * Story 8.3 (interval micro-stretch, UX-DR30): the BPM↔beat-interval conversion constant at the
+ * 48 kHz anchor — `bpm = 60 [s/min] · 48 000 [frames/s] / beat-interval-frames`. The same relation
+ * `BeatGrid.fromBpm` derives intervals from, inverted.
+ */
+internal const val EDITOR_BPM_SCALER = 2_880_000.0
 
 /**
  * Story 8.1: the frame span the editor canvas maps — the track's committed grid (anchor + beat
@@ -87,6 +103,14 @@ data class EditorPhraseBlock(
     val startFrame: Long,
     val endFrame: Long,
     val label: String,
+    /**
+     * Story 8.3: this block's bar count — the block chain the LIVE PREVIEW re-base needs. A
+     * primitive press re-derives every block as `candidateAnchor + Σ(earlier barCounts) · 4 ·
+     * candidate bar` (the same chain `PhraseMapDoc.rebasedTo` will write at SAVE time), so the
+     * canvas always previews exactly the geometry storage would accept (labels + barCounts are
+     * preserved; only the absolute frames move).
+     */
+    val barCount: Int,
 )
 
 /**
@@ -94,6 +118,13 @@ data class EditorPhraseBlock(
  * ONCE at open off the UI thread (App.kt's fail-closed fetch pattern) — the overlay is keyed to
  * the track it opened for and never re-renders on deck state changes (I/O matrix: no live-follow
  * of the underlying decks; deck transitions neither repaint nor close it).
+ *
+ * Story 8.3 (AD-29): [grid] is the row's **Effective Grid** — the owner calibration when the row
+ * carries one (trusted, no confidence fallback), else the committed grid. [committedGrid] carries
+ * the committed engine grid for the ghost comparison layer (they coincide on uncalibrated rows)
+ * and [ownerSet] keys the OWNER SET / ENGINE badge — all decoded from the same `loadAnalysis` row
+ * the 8.1 fetch already reads, never a second fetch. The snapshot is still the BASELINE: Story
+ * 8.3's [EditorEditState] carries the live candidate on top of it.
  */
 @Immutable
 data class EditorSnapshot(
@@ -103,6 +134,10 @@ data class EditorSnapshot(
     val grid: EditorGridSpan,
     val phraseBlocks: List<EditorPhraseBlock>,
     val mixOutPointFrame: Long?,
+    /** Story 8.3 (AD-29): the committed engine grid the ghost layer draws dashed — `null` when the row's committed grid cannot host a lattice. */
+    val committedGrid: EditorGridSpan? = null,
+    /** Story 8.3 (AD-29): `true` when the row carries a decodable owner grid calibration document. */
+    val ownerSet: Boolean = false,
 )
 
 /**
@@ -112,30 +147,49 @@ data class EditorSnapshot(
  * overlay and must never trigger analysis to fill the gap (AD-8 — the entries gate on presence
  * instead). Derived docs decode fail-closed (a corrupt BLOB renders as an absent layer, never a
  * crash), presence-gated on the decoded types — never the raw BLOBs.
+ *
+ * Story 8.3 (AD-29): one decode also covers the owner documents — the Effective Grid resolves
+ * through [ownerGridOf] (owner calibration when present and valid — trusted, never a confidence
+ * fallback), the committed grid becomes the ghost layer's span, and [ownerSet] keys the badge. A
+ * corrupt/hostile owner BLOB decodes fail-closed to absent (the committed grid schedules — the
+ * 8.2 reader contract). An Effective grid the canvas cannot render (degenerate interval, or an
+ * anchor outside the verified span) fails the whole snapshot closed, exactly like the committed
+ * gate — the editor never opens onto an unrenderable grid.
  */
 fun buildEditorSnapshot(trackId: Long, title: String, analysis: AnalysisResult): EditorSnapshot? {
     val waveform = analysis.waveformOverview?.takeIf { it.isNotEmpty() } ?: return null
-    val grid = analysis.beatGrid ?: return null
+    val committed = analysis.beatGrid
     val totalFrames = analysis.decodedTotalFrames ?: return null
-    if (totalFrames <= 0L || grid.intervalFrames <= 0L || grid.startFrame < 0L || grid.startFrame >= totalFrames) {
+    val effectiveGrid = ownerGridOf(analysis) ?: committed
+    if (totalFrames <= 0L || effectiveGrid == null || effectiveGrid.intervalFrames <= 0L ||
+        effectiveGrid.startFrame < 0L || effectiveGrid.startFrame >= totalFrames
+    ) {
         return null
     }
     val span = EditorGridSpan(
-        anchorFrame = grid.startFrame,
-        intervalFrames = grid.intervalFrames,
+        anchorFrame = effectiveGrid.startFrame,
+        intervalFrames = effectiveGrid.intervalFrames,
         totalFrames = totalFrames,
     )
+    val ownerDoc = OwnerGridCalibrationDoc.decode(analysis.ownerGridCalibrationDoc)
     return EditorSnapshot(
         trackId = trackId,
         title = title,
         waveform = waveform,
         grid = span,
-        phraseBlocks = editorPhraseBlocks(analysis.phraseMapDoc, grid, totalFrames),
+        phraseBlocks = editorPhraseBlocks(analysis.phraseMapDoc, effectiveGrid, totalFrames),
         mixOutPointFrame = OutroAnatomyDoc.decode(analysis.outroAnatomyDoc)
             ?.mixOutPointFrame
             // Review gate (aligned with barNumberAt): a Mix-Out AT the end is never drawn, so it
             // must never be accepted either — a drawn marker is always a named one.
             ?.takeIf { it in 0 until totalFrames },
+        committedGrid = committed
+            // Same renderability gate as the Effective grid: the ghost layer only draws a lattice
+            // the canvas could name. On uncalibrated rows the two grids are identical, so the
+            // gate can never separate them.
+            ?.takeIf { it.intervalFrames > 0L && it.startFrame in 0 until totalFrames }
+            ?.let { EditorGridSpan(it.startFrame, it.intervalFrames, totalFrames) },
+        ownerSet = ownerDoc != null,
     )
 }
 
@@ -155,6 +209,7 @@ private fun editorPhraseBlocks(bytes: List<Byte>?, grid: BeatGrid, totalFrames: 
             startFrame = boundary.startFrame.coerceAtLeast(0L),
             endFrame = end.coerceAtMost(totalFrames),
             label = editorPhraseLabel(boundary.label),
+            barCount = boundary.barCount,
         )
     }
 }
@@ -370,4 +425,366 @@ fun editorPresentation(openTrackId: Long?, snapshot: EditorSnapshot?): EditorPre
     openTrackId == null -> EditorPresentation.Closed
     snapshot == null -> EditorPresentation.Loading
     else -> EditorPresentation.Open(snapshot)
+}
+
+// ---------------------------------------------------------------------------
+// Story 8.3 — the calibration edit state (UX-DR28/29/30) and the pure decisions
+// the App composition root needs (the [editorClosesOn]/[editorPresentation]
+// precedent: App has no composable harness, so every decision it makes about the
+// editor lives here and is unit-tested instead).
+//
+// Select-then-act only: every primitive is a discrete, pure transform on
+// [EditorEditState] — never a free drag. The candidate interval is bounded by the
+// AD-29 ±2% micro-stretch window of the BASELINE interval (the saved Effective
+// Grid's interval) with the exact-Long math storage validates with
+// ([com.ocbpautomixer.core.metadata.withinMicroStretchBound] — the UI preview never
+// diverges from what storage would accept), and the anchor can never leave the
+// audible track (a step that would leave the track is refused — the offending button disables
+// rather than clamping, so the anchor stays a real position).
+// ---------------------------------------------------------------------------
+
+/**
+ * Story 8.3: the AD-29 micro-stretch bound — review 2026-11-11 (o): a DELEGATE to the shared
+ * core validator ([com.ocbpautomixer.core.metadata.withinMicroStretchBound], the exact-Long
+ * math `OwnerDocumentWriter` validates saves with), never a line-for-line copy — the editor's
+ * preview and the storage write can never diverge.
+ */
+internal fun editorWithinMicroStretchBound(candidateIntervalFrames: Long, baselineIntervalFrames: Long): Boolean =
+    withinMicroStretchBound(candidateIntervalFrames, baselineIntervalFrames)
+
+/**
+ * Story 8.3: the in-editor calibration — the saved Effective Grid ([baselineAnchorFrame]/
+ * [baselineIntervalFrames], the ±2% stretch baseline and REVERT's target) plus the live
+ * candidate the canvas previews, and the accumulated primitive provenance the SAVE request
+ * carries ([OwnerGridCalibrationRequest.primitivesApplied]; each press that changed state is one
+ * full primitive application). Pure and immutable — App hoists one instance (remembered per
+ * snapshot) and every primitive is one of the transforms below.
+ */
+@Immutable
+data class EditorEditState(
+    val baselineAnchorFrame: Long,
+    val baselineIntervalFrames: Long,
+    val candidateAnchorFrame: Long,
+    val candidateIntervalFrames: Long,
+    val primitivesApplied: List<OwnerCalibrationPrimitive>,
+) {
+    /** Unsaved edits exist — the badge's dirty dot and SAVE/REVERT's enablement. */
+    val dirty: Boolean
+        get() = candidateAnchorFrame != baselineAnchorFrame || candidateIntervalFrames != baselineIntervalFrames
+
+    /** The candidate bar length in frames. */
+    val candidateBarFrames: Long get() = candidateIntervalFrames * EDITOR_BEATS_PER_BAR
+
+    /** The candidate interval's BPM at the 48 kHz anchor (the micro-stretch readout's unit). */
+    val candidateBpm: Double get() = EDITOR_BPM_SCALER / candidateIntervalFrames
+
+    /** The baseline interval's BPM — the stretch delta's zero. */
+    private val baselineBpm: Double get() = EDITOR_BPM_SCALER / baselineIntervalFrames
+
+    companion object {
+        /** A clean edit state over [span] (the snapshot's Effective Grid). */
+        fun of(span: EditorGridSpan): EditorEditState = EditorEditState(
+            baselineAnchorFrame = span.anchorFrame,
+            baselineIntervalFrames = span.intervalFrames,
+            candidateAnchorFrame = span.anchorFrame,
+            candidateIntervalFrames = span.intervalFrames,
+            primitivesApplied = emptyList(),
+        )
+    }
+
+    /** The candidate grid the canvas previews. */
+    fun candidateSpan(totalFrames: Long): EditorGridSpan =
+        EditorGridSpan(candidateAnchorFrame, candidateIntervalFrames, totalFrames)
+
+    /**
+     * UX-DR28 SET AS BAR 1: the candidate anchor becomes the selected bar line's frame. A press
+     * on the anchor's own bar line is a no-op (nothing changed — no provenance, no dirty state).
+     */
+    fun setAnchorToBarLine(barLine: EditorGridElement): EditorEditState {
+        if (barLine.frame == candidateAnchorFrame) return this
+        return copy(
+            candidateAnchorFrame = barLine.frame,
+            primitivesApplied = primitivesApplied + OwnerCalibrationPrimitive.BAR_INDEX_NUDGE,
+        )
+    }
+
+    /**
+     * UX-DR28 ±1 BAR: the candidate anchor moves [bars] whole bars (−1 earlier / +1 later). A
+     * step that would leave the audible track (`< 0` or `≥ [totalFrames]`) is refused — the
+     * anchor stays a real lattice position (the offending button disables rather than clamping).
+     */
+    fun nudgeBars(bars: Long, totalFrames: Long): EditorEditState {
+        val bar = candidateBarFrames
+        if (bar <= 0L) return this
+        val target = candidateAnchorFrame + bars * bar
+        if (target < 0L || target >= totalFrames || target == candidateAnchorFrame) return this
+        return copy(
+            candidateAnchorFrame = target,
+            primitivesApplied = primitivesApplied + OwnerCalibrationPrimitive.BAR_INDEX_NUDGE,
+        )
+    }
+
+    /**
+     * UX-DR29 beat-phase rotate: the candidate anchor shifts by [halfBeats] half-beats
+     * (±2 = one whole beat, ±1 = half a beat). The half-beat is `interval / 2` (floor for odd
+     * intervals — whole beats stay exact); a step that would leave the audible track is refused.
+     */
+    fun rotateHalfBeats(halfBeats: Int, totalFrames: Long): EditorEditState {
+        if (halfBeats == 0 || candidateIntervalFrames <= 0L) return this
+        val target = candidateAnchorFrame + halfBeats.toLong() * candidateIntervalFrames / 2L
+        if (target < 0L || target >= totalFrames || target == candidateAnchorFrame) return this
+        return copy(
+            candidateAnchorFrame = target,
+            primitivesApplied = primitivesApplied + OwnerCalibrationPrimitive.BEAT_PHASE_ROTATE,
+        )
+    }
+
+    /**
+     * UX-DR30 interval micro-stretch: each press moves the effective tempo [steps] tenths of a
+     * BPM from the BASELINE (the presses accumulate — the Design Note's ±0.1 BPM step), and the
+     * candidate interval re-derives as `round(2_880_000 / bpm)`, at least 1 frame. A step that
+     * would not move the stored interval, or that would leave the AD-29 ±2% window of the
+     * baseline interval (the exact-Long bound storage validates with), is refused — the offending
+     * button disables at the bound rather than clamping.
+     */
+    fun stretchInterval(steps: Long): EditorEditState {
+        if (steps == 0L || baselineIntervalFrames <= 0L || candidateIntervalFrames <= 0L) return this
+        val nextTenths = stretchDeltaTenths() + steps
+        val nextBpm = baselineBpm + nextTenths / 10.0
+        if (!(nextBpm > 0.0)) return this
+        val nextInterval = (EDITOR_BPM_SCALER / nextBpm).roundToLong().coerceAtLeast(1L)
+        // A press that cannot move the stored interval is an honest no-op (the readout stays
+        // consistent with what would actually be stored).
+        if (nextInterval == candidateIntervalFrames) return this
+        if (!editorWithinMicroStretchBound(nextInterval, baselineIntervalFrames)) return this
+        return copy(
+            candidateIntervalFrames = nextInterval,
+            primitivesApplied = primitivesApplied + OwnerCalibrationPrimitive.INTERVAL_MICRO_STRETCH,
+        )
+    }
+
+    /** The signed stretch delta from the baseline, in tenths of a BPM (the readout's source). */
+    fun stretchDeltaTenths(): Long =
+        ((EDITOR_BPM_SCALER / candidateIntervalFrames - baselineBpm) * 10.0).roundToLong()
+
+    /** The `±N.N BPM` micro-stretch readout — `display` numerals are the caller's role. */
+    fun bpmDeltaReadout(): String {
+        val tenths = stretchDeltaTenths()
+        val magnitude = abs(tenths)
+        val sign = if (tenths < 0) "\u2212" else "+"
+        return sign + (magnitude / 10).toString() + "." + (magnitude % 10).toString() + " BPM"
+    }
+
+    /** UX-DR35 REVERT: the candidate returns to the last saved state; the provenance clears. */
+    fun reverted(): EditorEditState = copy(
+        candidateAnchorFrame = baselineAnchorFrame,
+        candidateIntervalFrames = baselineIntervalFrames,
+        primitivesApplied = emptyList(),
+    )
+}
+
+/**
+ * Story 8.3: the phrase-map block list re-based onto the CANDIDATE grid — the live preview of the
+ * geometric re-base the SAVE will write ([PhraseMapDoc.rebasedTo]'s block-chain semantics:
+ * boundaries = candidate anchor + Σ(earlier barCounts) · 4 · candidate bar, labels + barCounts
+ * preserved). Blocks keep the same visibility rule the stored decode applies (clamped into the
+ * canvas extent, degenerate spans dropped); at `candidate == baseline` the chain reproduces the
+ * stored geometry exactly.
+ *
+ * Review 2026-11-11 (p): `PhraseMapDoc.validSpans` permits a LEAD-IN GAP — the first boundary
+ * may sit `k·bar` past the anchor (`isCompatibleWith` allows `gridStartFrame ≥ grid.startFrame`
+ * by the same modulo). The chain's own start offset is therefore preserved: it derives from the
+ * BASELINE geometry (`(blocks.first().startFrame − baselineAnchor) / baselineBar`), and the
+ * preview chain starts there (`candidateAnchor + startOffsetBars · candidateBar + Σ(barCounts)`),
+ * so a gap-doc's preview reproduces its stored geometry at candidate == baseline and moves the
+ * whole chain (gap included) with the anchor.
+ */
+fun editorPreviewBlocks(
+    blocks: List<EditorPhraseBlock>,
+    span: EditorGridSpan,
+    baselineSpan: EditorGridSpan,
+): List<EditorPhraseBlock> {
+    if (blocks.isEmpty()) return blocks
+    val bar = span.intervalFrames * EDITOR_BEATS_PER_BAR
+    if (bar <= 0L) return blocks
+    val baselineBar = baselineSpan.barFrames
+    val startOffsetBars =
+        if (baselineBar <= 0L) 0L else (blocks.first().startFrame - baselineSpan.anchorFrame) / baselineBar
+    val preview = ArrayList<EditorPhraseBlock>(blocks.size)
+    var barsBefore = 0L
+    for (block in blocks) {
+        val start = span.anchorFrame + (startOffsetBars + barsBefore) * bar
+        barsBefore += block.barCount
+        val end = start + block.barCount * bar
+        if (start >= span.totalFrames || end <= 0L) continue
+        preview += EditorPhraseBlock(
+            startFrame = start.coerceAtLeast(0L),
+            endFrame = end.coerceAtMost(span.totalFrames),
+            label = block.label,
+            barCount = block.barCount,
+        )
+    }
+    return preview
+}
+
+/**
+ * Story 8.3: the cursor re-derived against the [span] the canvas now previews — the raw position
+ * stays, its classification re-reads (a pre-anchor cursor can land on the new lattice when the
+ * anchor moves earlier; a stretched lattice re-snaps the frame to its nearest element).
+ */
+fun editorRecursor(cursor: EditorCursor?, span: EditorGridSpan): EditorCursor? =
+    cursor?.let { EditorViewportMath.cursorAtTap(it.frame, span) }
+
+/**
+ * Story 8.3 (UX-DR28 select-then-act): the bar line the cursor currently grips — `null` for a
+ * beat-tick or pre-anchor cursor (SET AS BAR 1 is disabled with microcopy in both cases).
+ */
+fun editorAnchorSelection(cursor: EditorCursor?): EditorGridElement? =
+    (cursor as? EditorCursor.OnGrid)?.element?.takeIf { it.isBarLine }
+
+/**
+ * Story 8.3: the close request's outcome — a clean editor closes silently (the 8.1 contract);
+ * unsaved edits prompt "save or discard?" at the App root instead (never silent loss). Used by
+ * the fold effect, the CLOSE button, and the system back seam — one rule, one source of truth.
+ */
+sealed interface EditorCloseOutcome {
+    /** No unsaved edits — close immediately. */
+    data object CloseSilently : EditorCloseOutcome
+
+    /** Unsaved edits — show the save-or-discard prompt; the editor stays open. */
+    data object PromptUnsaved : EditorCloseOutcome
+}
+
+fun editorCloseRequest(hasUnsavedEdits: Boolean): EditorCloseOutcome =
+    if (hasUnsavedEdits) EditorCloseOutcome.PromptUnsaved else EditorCloseOutcome.CloseSilently
+
+/**
+ * Story 8.3 (review 2026-11-11 (t), the [editorCloseRequest] precedent): the App-root SAVE
+ * outcome decision, pure and unit-tested — App's `saveEditorCalibration` shrinks to dispatch +
+ * apply. One [EditorSaveAdoption] per outcome:
+ *
+ * - a DEAD session (the editor was closed/reopened while the save was in flight) handles
+ *   NOTHING — no status, no baseline, no close (the (j) dead-session skip);
+ * - a [OwnerDocumentOutcome.Saved] against the STILL-live edit instance adopts the candidate as
+ *   the new baseline (dirty clears, the badge flips OWNER SET in the caller) and closes;
+ * - a [OwnerDocumentOutcome.Saved] against a REPLACED edit instance (an interim primitive press
+ *   made a newer state while the save ran) keeps that newer state — the landed save must never
+ *   adopt over it — and asks for a second save;
+ * - every [OwnerDocumentOutcome.Rejected] reason and [OwnerDocumentOutcome.Discarded] keep the
+ *   edits retained with their booth-voice retry line (never close, never adopt).
+ *
+ * @param edit the edit state captured at save launch (the request's source).
+ * @param snapshotGridTotalFrames the snapshot's canvas extent (the adopted state's totalFrames).
+ * @param outcome the guarded write's outcome.
+ * @param sessionUnchanged `true` when the editor session that launched the save is still the
+ *   live one (App compares its [editorTrack]-equivalent session token by identity).
+ * @param sameEditInstance `true` when the live edit state is still the instance the save was
+ *   built from (App compares by reference — every primitive press builds a new instance).
+ */
+data class EditorSaveAdoption(
+    /** The next edit state, or `null` to keep the live one untouched. */
+    val nextEdit: EditorEditState?,
+    /** The booth-voice status line, or `null` when the dead session skips all handling. */
+    val statusLine: String?,
+    /** Whether the caller runs its close callback (the prompt's save-and-close path). */
+    val closeEditor: Boolean,
+)
+
+fun editorSaveAdoption(
+    edit: EditorEditState,
+    snapshotGridTotalFrames: Long,
+    outcome: OwnerDocumentOutcome,
+    sessionUnchanged: Boolean,
+    sameEditInstance: Boolean,
+): EditorSaveAdoption {
+    if (!sessionUnchanged) return EditorSaveAdoption(nextEdit = null, statusLine = null, closeEditor = false)
+    return when (outcome) {
+        is OwnerDocumentOutcome.Saved ->
+            if (sameEditInstance) {
+                EditorSaveAdoption(
+                    nextEdit = EditorEditState.of(
+                        EditorGridSpan(edit.candidateAnchorFrame, edit.candidateIntervalFrames, snapshotGridTotalFrames),
+                    ),
+                    statusLine = "Grid calibrated — applies on the track's next load.",
+                    closeEditor = true,
+                )
+            } else {
+                EditorSaveAdoption(
+                    nextEdit = null,
+                    statusLine = "Saved — newer edits kept, save again to include them.",
+                    closeEditor = false,
+                )
+            }
+        is OwnerDocumentOutcome.Rejected -> EditorSaveAdoption(
+            nextEdit = null,
+            statusLine = when (outcome.reason) {
+                OwnerDocumentOutcome.Rejected.Reason.INTERVAL_BOUND ->
+                    "That interval is outside the two percent stretch bound."
+                OwnerDocumentOutcome.Rejected.Reason.NO_EFFECTIVE_GRID ->
+                    "This track's grid is gone — re-analyze it first."
+                OwnerDocumentOutcome.Rejected.Reason.MALFORMED_REQUEST ->
+                    "That calibration can't be applied — adjust it and save again."
+                // A cue-only rejection reason: unreachable from a calibration save.
+                OwnerDocumentOutcome.Rejected.Reason.PRE_ANCHOR ->
+                    "That calibration can't be applied — adjust it and save again."
+            },
+            closeEditor = false,
+        )
+        OwnerDocumentOutcome.Discarded -> EditorSaveAdoption(
+            nextEdit = null,
+            statusLine = "The track changed while saving — try again.",
+            closeEditor = false,
+        )
+    }
+}
+
+/**
+ * Story 8.3 (review 2026-11-11 (t)): the audition's transient grid — the UNSAVED in-editor grid
+ * rides the load as a one-generation AD-29 transient ONLY while unsaved edits exist; a clean
+ * editor passes none (the normal Effective-Grid resolution covers it, keeping uncalibrated
+ * loads byte-identical). Pure and unit-tested (the transient-only-when-dirty rule).
+ */
+fun editorTransientGrid(edit: EditorEditState, dirty: Boolean): BeatGrid? =
+    if (dirty) BeatGrid(edit.candidateAnchorFrame, edit.candidateIntervalFrames) else null
+
+/**
+ * Story 8.3 (UX-DR33): the AUDITION deck policy, evaluated at press time from the live mixer
+ * state — a free deck (DECK_1 then DECK_2) if one exists, else the deck already holding the
+ * track, else DECK_1. A merely-PLAYING target confirms first ([NeedsConfirm]); everything else
+ * auditions directly ([Direct]).
+ */
+sealed interface EditorAuditionPlan {
+    /** Play now on this deck — a free deck, or a target that is not PLAYING. */
+    data class Direct(val deckId: DeckId) : EditorAuditionPlan
+
+    /** A merely-PLAYING target deck — confirm before restarting it (UX-DR33). */
+    data class NeedsConfirm(val deckId: DeckId, val holdsThisTrack: Boolean) : EditorAuditionPlan
+}
+
+fun editorAuditionPlan(deck1: DeckState?, deck2: DeckState?, trackId: Long): EditorAuditionPlan {
+    if (deck1?.nowPlayingTrackId == null) return auditionPlanFor(DeckId.DECK_1, deck1, trackId)
+    if (deck2?.nowPlayingTrackId == null) return auditionPlanFor(DeckId.DECK_2, deck2, trackId)
+    val holding = when {
+        deck1.nowPlayingTrackId == trackId -> DeckId.DECK_1
+        deck2.nowPlayingTrackId == trackId -> DeckId.DECK_2
+        else -> DeckId.DECK_1
+    }
+    return auditionPlanFor(holding, if (holding == DeckId.DECK_1) deck1 else deck2, trackId)
+}
+
+private fun auditionPlanFor(deckId: DeckId, deck: DeckState?, trackId: Long): EditorAuditionPlan =
+    if (deck?.transportState == DeckTransportState.PLAYING) {
+        EditorAuditionPlan.NeedsConfirm(deckId, deck.nowPlayingTrackId == trackId)
+    } else {
+        EditorAuditionPlan.Direct(deckId)
+    }
+
+/** Story 8.3: the UX-DR33 confirm copy — accurate about what the audition will do. */
+fun editorAuditionConfirmCopy(deckId: DeckId, holdsThisTrack: Boolean): String {
+    val deckName = if (deckId == DeckId.DECK_1) "Deck 1" else "Deck 2"
+    return if (holdsThisTrack) {
+        "$deckName will restart at the cursor."
+    } else {
+        "Auditioning replaces $deckName's current track."
+    }
 }

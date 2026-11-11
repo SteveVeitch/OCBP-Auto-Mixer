@@ -2,7 +2,9 @@ package com.ocbpautomixer.core.metadata
 
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 
-/** A track row joined with its tags, as returned by [LibraryRepository.list]. */
+/** A track row joined with its tags, as returned by [LibraryRepository.list]. [missing] carries
+ *  the AD-22 tombstone flag (`selectById` only — the browse queries filter missing rows out, so
+ *  a listed track is never missing; a getById'd row may be). */
 data class LibraryTrack(
     val id: Long,
     val uri: String,
@@ -12,6 +14,7 @@ data class LibraryTrack(
     val artist: String?,
     val album: String?,
     val year: String?,
+    val missing: Boolean = false,
 )
 
 /** Outcome of an ingest pass. */
@@ -197,6 +200,7 @@ class LibraryRepository(
         uri = uri,
         fileName = file_name,
         title = title,
+        missing = missing != 0L,
         genre = genre,
         artist = artist,
         album = album,

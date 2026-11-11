@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.Button
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.OutlinedButton
@@ -30,6 +31,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.unit.dp
 import com.ocbpautomixer.app.ui.UiColors
 import com.ocbpautomixer.app.ui.UiShapes
@@ -37,20 +39,36 @@ import com.ocbpautomixer.app.ui.UiSpacing
 import com.ocbpautomixer.app.ui.UiTheme
 import com.ocbpautomixer.app.ui.UiType
 import com.ocbpautomixer.app.ui.editor.EditorBackHandler
+import com.ocbpautomixer.app.ui.editor.EditorAuditionPlan
+import com.ocbpautomixer.app.ui.editor.EditorCloseOutcome
+import com.ocbpautomixer.app.ui.editor.EditorCursor
+import com.ocbpautomixer.app.ui.editor.EditorEditState
 import com.ocbpautomixer.app.ui.editor.EditorInputBlocker
 import com.ocbpautomixer.app.ui.editor.EditorOverlay
+import com.ocbpautomixer.app.ui.editor.EditorPillButton
 import com.ocbpautomixer.app.ui.editor.EditorPresentation
 import com.ocbpautomixer.app.ui.editor.EditorSnapshot
+import com.ocbpautomixer.app.ui.editor.EditorViewportMath
 import com.ocbpautomixer.app.ui.editor.buildEditorSnapshot
+import com.ocbpautomixer.app.ui.editor.editorAnchorSelection
+import com.ocbpautomixer.app.ui.editor.editorAuditionConfirmCopy
+import com.ocbpautomixer.app.ui.editor.editorAuditionPlan
+import com.ocbpautomixer.app.ui.editor.editorCloseRequest
 import com.ocbpautomixer.app.ui.editor.editorClosesOn
 import com.ocbpautomixer.app.ui.editor.editorPresentation
 import com.ocbpautomixer.app.ui.editor.editorClosesOn
+import com.ocbpautomixer.app.ui.editor.editorSaveAdoption
+import com.ocbpautomixer.app.ui.editor.editorTransientGrid
+import com.ocbpautomixer.core.core.AuditionOutcome
+import com.ocbpautomixer.core.core.Command
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.EqBand
 import com.ocbpautomixer.core.core.MixerController
 import com.ocbpautomixer.core.core.resolveSharedTransportDeck
 import com.ocbpautomixer.core.metadata.AudioSource
 import com.ocbpautomixer.core.metadata.AnalysisRange
+import com.ocbpautomixer.core.metadata.OwnerDocumentOutcome
+import com.ocbpautomixer.core.analysis.OwnerGridCalibrationRequest
 import com.ocbpautomixer.core.metadata.ThemePreference
 import com.ocbpautomixer.core.metadata.AnalysisRepository
 import com.ocbpautomixer.core.metadata.IngestResult
@@ -63,6 +81,7 @@ import com.ocbpautomixer.core.metadata.NameValidationResult
 import com.ocbpautomixer.core.metadata.audioSourceFor
 import com.ocbpautomixer.core.metadata.validateManagedFolderName
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -102,6 +121,17 @@ private enum class AppScreen {
 
 /** Story 8.1: what the composition root remembers about an open editor — the track it opened for. */
 private data class EditorTrackRef(val trackId: Long, val title: String)
+
+/**
+ * Story 8.3 (UX-DR33): a confirmed audition — the deck policy chose a merely-PLAYING deck, so the
+ * audition waits for the owner's explicit confirm (never an instant restart). [holdsThisTrack]
+ * picks the accurate confirm copy.
+ */
+private data class EditorPendingAudition(
+    val deckId: DeckId,
+    val startFrame: Long,
+    val holdsThisTrack: Boolean,
+)
 
 @Composable
 fun App(
@@ -219,10 +249,29 @@ fun App(
     // (null-first fail-closed, `Dispatchers.Default` + runCatching, re-key pattern) — the
     // overlay never re-renders on deck state changes (no live-follow; deck transitions neither
     // repaint nor close it) and never triggers analysis (AD-8).
+    //
+    // Story 8.3: the hoisted calibration edit state (remembered per snapshot — the candidate the
+    // canvas previews, the ±2% baseline, the primitive provenance), the OWNER-badge presence
+    // (the row's at snapshot time ORed with "a save landed this session"), the booth-voice
+    // status line (most recent action wins: save outcome / audition refusal / SET AS BAR 1),
+    // the snapshot-open audition gate, and the two App-root modal decisions (the save-or-discard
+    // prompt and the audition confirm). All reset on every snapshot landing below.
+    var editorEdit by remember { mutableStateOf<EditorEditState?>(null) }
+    var editorSavedOwner by remember { mutableStateOf(false) }
+    var editorStatus by remember { mutableStateOf<String?>(null) }
+    var editorAuditionBlocked by remember { mutableStateOf(false) }
+    var editorPendingClose by remember { mutableStateOf(false) }
+    var editorPendingAudition by remember { mutableStateOf<EditorPendingAudition?>(null) }
     var editorTrack by remember { mutableStateOf<EditorTrackRef?>(null) }
     var editorSnapshot by remember { mutableStateOf<EditorSnapshot?>(null) }
     LaunchedEffect(editorTrack?.trackId) {
         val ref = editorTrack
+        // Story 8.3: the per-session editor state resets with every fetch — a fresh open (or a
+        // close) never inherits a previous track's candidate, status, or audition gate.
+        editorEdit = null
+        editorSavedOwner = false
+        editorStatus = null
+        editorAuditionBlocked = false
         if (ref == null) {
             editorSnapshot = null
             return@LaunchedEffect
@@ -240,7 +289,19 @@ fun App(
             // invisible blocker, never a broken overlay. Nothing was written; the owner simply
             // stays where they were.
             editorTrack = null
+            return@LaunchedEffect
         }
+        // Story 8.3: the hoisted edit state seeds from the fresh snapshot's Effective Grid — the
+        // App callbacks mutate THIS instance (the render's `?: EditorEditState.of(...)` fallback
+        // covers only the fetch-in-flight window; without this seed every primitive, SAVE, and
+        // audition press would no-op silently on a null editorEdit). A null snapshot (the
+        // fail-closed auto-close below) has nothing to seed.
+        snapshot?.let { built -> editorEdit = EditorEditState.of(built.grid) }
+        // Story 8.3 (Design Note, audition-disabled evaluation): the armed/in-flight gate is
+        // evaluated ONCE at snapshot-open (8.1's no-live-follow contract) and enforced AGAIN at
+        // press time in the controller — a track that becomes armed while the overlay is open
+        // gets the press-time refusal + microcopy instead of a live-following disabled state.
+        editorAuditionBlocked = mixerController.isTrackAnchoringMixCycle(ref.trackId)
     }
     // Story 2.10 (AC-1): which deck the Library load flow targets — set by the deck's own Load
     // button before navigating to the Library screen, consumed by onTrackTap (dispatch + new-load
@@ -271,16 +332,6 @@ fun App(
     LaunchedEffect(viewState) {
         onViewStateChanged?.invoke(viewState)
     }
-    // Story 8.1 (I/O matrix): a view-state change to folded closes the overlay cleanly — no
-    // prompt, because 8.1 has no unsaved edits to lose (Story 8.2 owns save-or-discard). The
-    // FOLDED decision lives in the model's [editorClosesOn] so it stays unit-tested (the
-    // windowSizeFor precedent — App itself has no composable harness).
-    LaunchedEffect(viewState) {
-        if (editorClosesOn(viewState) && editorTrack != null) {
-            editorTrack = null
-            editorSnapshot = null
-        }
-    }
     LaunchedEffect(Unit) {
         // review, code review 2026-08-15: restores the pre-Story-2.5 user-visible feedback for an
         // audio-engine start failure (previously `message = "Could not start the audio engine."`
@@ -296,9 +347,223 @@ fun App(
         editorTrack = EditorTrackRef(trackId = trackId, title = title)
     }
 
-    fun closeEditor() {
+    /** Story 8.3: close the editor and every piece of per-session editor state with it. */
+    fun closeEditorNow() {
         editorTrack = null
         editorSnapshot = null
+        editorEdit = null
+        editorSavedOwner = false
+        editorStatus = null
+        editorAuditionBlocked = false
+        editorPendingClose = false
+        editorPendingAudition = null
+    }
+
+    /**
+     * Story 8.3 (UX-DR35/State Patterns "Unsaved in-editor edits"): every close affordance — the
+     * CLOSE pill, the system back seam, and the fold effect — routes through the same pure
+     * decision ([editorCloseRequest]): a clean editor closes silently (the 8.1 contract), unsaved
+     * edits raise the App-root save-or-discard prompt instead (never silent loss).
+     *
+     * Review 2026-11-11 (l): one editor modal at a time — raising the close prompt clears the
+     * audition confirm (and vice versa in [requestAuditionFrom]). The BACK seam's own
+     * prompt-up dismissal is routed at the [EditorBackHandler] call site: a second back press
+     * dismisses the prompt (its "keep editing"), while the fold effect keeps re-asserting it.
+     */
+    fun requestCloseEditor() {
+        when (editorCloseRequest(hasUnsavedEdits = editorEdit?.dirty == true)) {
+            EditorCloseOutcome.CloseSilently -> closeEditorNow()
+            EditorCloseOutcome.PromptUnsaved -> {
+                editorPendingClose = true
+                editorPendingAudition = null
+            }
+        }
+    }
+
+    // Story 8.1 (I/O matrix): a view-state change to folded closes the overlay — Story 8.3
+    // renegotiates the mid-edit case: folding with unsaved edits prompts "save or discard?" at
+    // the App root instead of closing (never silent loss). The FOLDED decision lives in the
+    // model's [editorClosesOn] and the prompt routing in [editorCloseRequest] — both pure and
+    // unit-tested (the windowSizeFor precedent — App itself has no composable harness).
+    LaunchedEffect(viewState) {
+        if (editorClosesOn(viewState) && editorTrack != null) {
+            requestCloseEditor()
+        }
+    }
+
+    /**
+     * Story 8.3 (UX-DR35): builds the calibration request from the hoisted candidate and commits
+     * it through 8.2's [MixerController.saveOwnerGridCalibration] (the AD-3 dispatch + the
+     * control-thread guarded write). Outcomes surface as booth-voice status lines; a Saved
+     * outcome ADOPTS the candidate as the new baseline (dirty clears, the badge flips OWNER SET)
+     * and runs [onSaved] (the prompt's save-and-close path); every failure keeps the edits
+     * retained and (when the save came from the prompt) keeps the editor open to retry.
+     *
+     * Review 2026-11-11 (j): two save-in-flight race guards, both keyed on captures taken at
+     * launch — (1) the editor-SESSION token ([editorTrack]): an outcome landing after the editor
+     * was closed/reopened belongs to a dead session and mutates NOTHING (status/baseline/
+     * pendingClose); (2) the [EditorEditState] INSTANCE: an interim primitive press replaced the
+     * live state while the save ran, so the landed save must not adopt over it — the newer edits
+     * stay and the status line asks for a second save. The per-outcome decision itself is the
+     * pure [editorSaveAdoption] (the [editorCloseRequest] precedent — unit-tested, not wired).
+     */
+    fun saveEditorCalibration(onSaved: () -> Unit = {}) {
+        val snapshot = editorSnapshot ?: return
+        val edit = editorEdit ?: return
+        if (!edit.dirty) return
+        val sessionAtLaunch = editorTrack
+        scope.launch {
+            val request = OwnerGridCalibrationRequest(
+                anchorFrame = edit.candidateAnchorFrame,
+                intervalFrames = edit.candidateIntervalFrames,
+                primitivesApplied = edit.primitivesApplied,
+            )
+            val outcome = runCatching { mixerController.saveOwnerGridCalibration(snapshot.trackId, request) }
+            val sessionUnchanged = editorTrack === sessionAtLaunch
+            if (!sessionUnchanged) return@launch
+            outcome.onSuccess { result ->
+                // The badge flips on every landed save for THIS session — the row is owner-set
+                // now, whether or not an interim edit state survived the flight.
+                if (result is OwnerDocumentOutcome.Saved) editorSavedOwner = true
+                val adoption = editorSaveAdoption(
+                    edit = edit,
+                    snapshotGridTotalFrames = snapshot.grid.totalFrames,
+                    outcome = result,
+                    sessionUnchanged = sessionUnchanged,
+                    sameEditInstance = editorEdit === edit,
+                )
+                adoption.nextEdit?.let { editorEdit = it }
+                editorStatus = adoption.statusLine
+                if (adoption.closeEditor) onSaved() else editorPendingClose = false
+            }.onFailure {
+                // A thrown write (a dead store, a cancelled transaction) surfaces as a status
+                // line — never a crash — and keeps the edits retained for a retry.
+                editorStatus = "Couldn't save the calibration — try again."
+                editorPendingClose = false
+            }
+        }
+    }
+
+    /**
+     * Story 8.3: the confirmed audition — resolve the source, build the transient, start it.
+     * Review 2026-11-11: (h) a tombstoned row still resolves through [repository.getById] — it
+     * refuses with accurate copy instead of auditioning into a guaranteed load failure; (i) the
+     * row's artist rides the load so the deck strip keeps it (the manual tap path's precedent);
+     * (g) a cancelled launch rethrows ([CancellationException]) instead of masquerading as a
+     * LOAD_FAILED refusal; (k) the audition action starts by clearing the stale status line so
+     * the audition-disabled fallback can show again.
+     */
+    fun startAudition(deckId: DeckId, startFrame: Long) {
+        val snapshot = editorSnapshot ?: return
+        val edit = editorEdit ?: return
+        editorStatus = null
+        editorPendingAudition = null
+        scope.launch {
+            // The editor keys on the trackId; the library row carries the URI the engine path
+            // needs. A row that vanished under the editor refuses with a status line.
+            val track = runCatching { repository.getById(snapshot.trackId) }.getOrNull()
+            if (track == null) {
+                editorStatus = "This track is no longer in your library."
+                return@launch
+            }
+            // Review 2026-11-11 (h): the tombstone sweep keeps removed files' rows (flagged
+            // `missing`) — a tombstoned track's URI cannot load; refuse with accurate copy.
+            if (track.missing) {
+                editorStatus = "This track's file is no longer in your folder."
+                return@launch
+            }
+            val source = audioSourceFor(track.uri)
+            // Story 8.3 (AD-29): the UNSAVED in-editor grid rides the load as a one-generation
+            // transient — never written to the sidecar (the pure [editorTransientGrid] pins the
+            // transient-only-when-dirty rule).
+            val transient = editorTransientGrid(edit, dirty = edit.dirty)
+            val outcome = runCatching {
+                mixerController.onAuditionTrack(
+                    deckId = deckId,
+                    trackId = snapshot.trackId,
+                    title = snapshot.title,
+                    source = source,
+                    artist = track.artist,
+                    transientGrid = transient,
+                    startFrame = startFrame,
+                )
+            }.getOrElse {
+                // Review 2026-11-11 (g): a cancelled launch rethrows — only a real failure
+                // masquerades as the LOAD_FAILED refusal.
+                if (it is CancellationException) throw it
+                AuditionOutcome.Refused(AuditionOutcome.Refused.Reason.LOAD_FAILED)
+            }
+            when (outcome) {
+                is AuditionOutcome.Started -> Unit // the deck playing from the cursor is the feedback
+                is AuditionOutcome.Refused -> editorStatus = when (outcome.reason) {
+                    AuditionOutcome.Refused.Reason.ARMED_IN_FLIGHT ->
+                        "Track is mid-transition — audition unavailable."
+                    AuditionOutcome.Refused.Reason.UNDECODABLE -> Command.CANNOT_PLAY_MESSAGE
+                    AuditionOutcome.Refused.Reason.LOAD_FAILED ->
+                        "The audition couldn't load that track. Try again."
+                }
+            }
+        }
+    }
+
+    /**
+     * Story 8.3 (UX-DR33): the AUDITION press — the deck policy ([editorAuditionPlan], evaluated
+     * from the live mixer state at press time) either starts the audition or raises the confirm
+     * dialog for a merely-PLAYING target. The controller re-refuses at press time (armed/in-flight,
+     * undecodable) and the refusal surfaces as the status line.
+     *
+     * Review 2026-11-11 (l): one editor modal at a time — raising the audition confirm clears
+     * the save-or-discard prompt (and vice versa in [requestCloseEditor]).
+     */
+    fun requestAuditionFrom(cursor: EditorCursor?) {
+        val snapshot = editorSnapshot ?: return
+        val startFrame = cursor?.frame ?: return
+        val state = mixerController.state.value
+        when (val plan = editorAuditionPlan(state.decks[DeckId.DECK_1], state.decks[DeckId.DECK_2], snapshot.trackId)) {
+            is EditorAuditionPlan.Direct -> startAudition(plan.deckId, startFrame)
+            is EditorAuditionPlan.NeedsConfirm -> {
+                editorPendingClose = false
+                editorPendingAudition = EditorPendingAudition(plan.deckId, startFrame, plan.holdsThisTrack)
+            }
+        }
+    }
+
+    /** Story 8.3 (UX-DR28): SET AS BAR 1 — the bar line the cursor grips becomes the anchor. */
+    fun setEditorAnchorFromCursor(cursor: EditorCursor?) {
+        val element = editorAnchorSelection(cursor) ?: return
+        val snapshot = editorSnapshot ?: return
+        editorEdit = editorEdit?.setAnchorToBarLine(element)
+        editorStatus = "Bar 1 set at ${EditorViewportMath.formatTime(element.frame)}."
+    }
+
+    /**
+     * Story 8.3 (UX-DR28): ±1 BAR — the anchor nudges whole bars; a refused step changes nothing.
+     * Review 2026-11-11 (k): each primitive action clears the stale status line first, so the
+     * audition-disabled fallback ("No audition cursor yet.") can show again after any action.
+     */
+    fun nudgeEditorAnchor(bars: Long) {
+        val snapshot = editorSnapshot ?: return
+        editorStatus = null
+        editorEdit = editorEdit?.nudgeBars(bars, snapshot.grid.totalFrames)
+    }
+
+    /** Story 8.3 (UX-DR29): ±1/±½ BEAT — the anchor rotates within the bar (status line cleared first). */
+    fun rotateEditorAnchor(halfBeats: Int) {
+        val snapshot = editorSnapshot ?: return
+        editorStatus = null
+        editorEdit = editorEdit?.rotateHalfBeats(halfBeats, snapshot.grid.totalFrames)
+    }
+
+    /** Story 8.3 (UX-DR30): the interval micro-stretch ± step (±0.1 BPM, AD-29 bound; status cleared first). */
+    fun stretchEditorInterval(steps: Long) {
+        editorStatus = null
+        editorEdit = editorEdit?.stretchInterval(steps)
+    }
+
+    /** Story 8.3 (UX-DR35): REVERT restores the last saved state (status line cleared first). */
+    fun revertEditorEdits() {
+        editorStatus = null
+        editorEdit = editorEdit?.reverted()
     }
 
     fun onTrackTap(track: LibraryTrack) {
@@ -830,10 +1095,17 @@ fun App(
             // model's [editorPresentation] — Closed renders nothing, Loading renders the
             // transparent blocker (a fetch in flight, or a snapshot about to auto-close), Open
             // renders the overlay — reviewed so the fail-closed pairing stays unit-tested.
-            // Review: Android system back while open dismisses the modal instead of
-            // backgrounding/exiting the app (the EditorBackHandler expect/actual seam — enabled
-            // only while a request exists; desktop has no back affordance and CLOSE owns it).
-            EditorBackHandler(enabled = editorTrack != null, onBack = ::closeEditor)
+            // Review: Android system back while open routes through the same save-or-discard
+            // decision as CLOSE and the fold (Story 8.3 — [requestCloseEditor]); desktop has no
+            // back affordance and CLOSE owns it. Review 2026-11-11 (l): a back press while the
+            // prompt is already up DISMISSES the prompt (its "keep editing") instead of
+            // re-asserting it.
+            EditorBackHandler(
+                enabled = editorTrack != null,
+                onBack = {
+                    if (editorPendingClose) editorPendingClose = false else requestCloseEditor()
+                },
+            )
             when (val presentation = editorPresentation(editorTrack?.trackId, editorSnapshot)) {
                 EditorPresentation.Closed -> Unit
                 EditorPresentation.Loading -> {
@@ -843,7 +1115,44 @@ fun App(
                     // fetch effect instead of leaving a permanent invisible blocker.
                     EditorInputBlocker(modifier = Modifier.fillMaxSize())
                 }
-                is EditorPresentation.Open -> EditorOverlay(snapshot = presentation.snapshot, onClose = ::closeEditor)
+                is EditorPresentation.Open -> EditorOverlay(
+                    snapshot = presentation.snapshot,
+                    edit = editorEdit ?: EditorEditState.of(presentation.snapshot.grid),
+                    statusLine = editorStatus,
+                    auditionBlocked = editorAuditionBlocked,
+                    // The badge: the row's owner-doc presence ORed with a save landed this
+                    // session (the row is not refetched on save).
+                    ownerSet = presentation.snapshot.ownerSet || editorSavedOwner,
+                    onSetAnchorFromCursor = ::setEditorAnchorFromCursor,
+                    onNudgeBars = ::nudgeEditorAnchor,
+                    onRotateHalfBeats = ::rotateEditorAnchor,
+                    onStretchInterval = ::stretchEditorInterval,
+                    onSave = { saveEditorCalibration() },
+                    onRevert = ::revertEditorEdits,
+                    onAudition = ::requestAuditionFrom,
+                    onClose = ::requestCloseEditor,
+                )
+            }
+            // Story 8.3 (UX-DR35): the save-or-discard prompt — App-root, ABOVE the editor (the
+            // editor's blocker keeps input beneath it; the prompt sits on top of it). Raised by
+            // the fold effect, the CLOSE pill, and the system back whenever unsaved edits exist.
+            if (editorTrack != null && editorPendingClose && editorEdit?.dirty == true) {
+                EditorUnsavedEditsPrompt(
+                    onSave = { saveEditorCalibration(onSaved = ::closeEditorNow) },
+                    onDiscard = {
+                        revertEditorEdits()
+                        closeEditorNow()
+                    },
+                    onKeepEditing = { editorPendingClose = false },
+                )
+            }
+            // Story 8.3 (UX-DR33): the audition confirm for a merely-PLAYING target deck.
+            editorPendingAudition?.let { pending ->
+                EditorAuditionConfirm(
+                    message = editorAuditionConfirmCopy(pending.deckId, pending.holdsThisTrack),
+                    onConfirm = { startAudition(pending.deckId, pending.startFrame) },
+                    onCancel = { editorPendingAudition = null },
+                )
             }
         }
     }
@@ -941,6 +1250,107 @@ private fun FilterEmptyState(
 }
 
 // GrantProposal UI removed: managed folder creation disabled (app now indexes granted folders as-is).
+
+/**
+ * Story 8.3 (UX-DR35): the save-or-discard prompt card — App-root, rendered above the open
+ * editor (the editor's own blocker keeps the surface beneath untappable; the prompt sits on top
+ * of it). Flat tonal layering, tokens by name, ≥48dp actions, TalkBack role + state per the
+ * accessibility floor; copy is the Voice & Tone table's "Unsaved grid edits — save or discard?".
+ */
+@Composable
+private fun EditorUnsavedEditsPrompt(
+    onSave: () -> Unit,
+    onDiscard: () -> Unit,
+    onKeepEditing: () -> Unit,
+) {
+    EditorPromptCard(title = "Unsaved grid edits — save or discard?") {
+        Text(
+            text = "Unsaved grid edits — save or discard?",
+            color = UiColors.InkPrimary,
+            style = UiType.ControlLabel,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2)) {
+            EditorPillButton(
+                label = "SAVE",
+                contentDescription = "Save the grid edits and close the editor",
+                onClick = onSave,
+            )
+            EditorPillButton(
+                label = "DISCARD",
+                contentDescription = "Discard the grid edits and close the editor",
+                onClick = onDiscard,
+                labelColor = UiColors.InkSecondary,
+            )
+            EditorPillButton(
+                label = "KEEP EDITING",
+                contentDescription = "Keep editing with the unsaved grid edits",
+                onClick = onKeepEditing,
+                labelColor = UiColors.InkSecondary,
+            )
+        }
+    }
+}
+
+/**
+ * Story 8.3 (UX-DR33): the audition confirm for a merely-PLAYING target deck — accurate copy
+ * ([editorAuditionConfirmCopy]: "Deck 1 will restart at the cursor." when it holds this track;
+ * "Auditioning replaces Deck 1's current track." otherwise).
+ */
+@Composable
+private fun EditorAuditionConfirm(
+    message: String,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    EditorPromptCard(title = message) {
+        Text(text = message, color = UiColors.InkPrimary, style = UiType.ControlLabel)
+        Row(horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2)) {
+            EditorPillButton(
+                label = "AUDITION",
+                contentDescription = "Confirm audition — $message",
+                onClick = onConfirm,
+            )
+            EditorPillButton(
+                label = "CANCEL",
+                contentDescription = "Cancel audition",
+                onClick = onCancel,
+                labelColor = UiColors.InkSecondary,
+            )
+        }
+    }
+}
+
+/**
+ * The shared prompt shell: centered on the app root. The editor's input blocker idiom (no
+ *  scrim — the token system defines none, the 8-1 review precedent) keeps the surface beneath
+ *  the prompt untappable while it is up.
+ *
+ * Review 2026-11-11 (l): the card carries `paneTitle` dialog semantics so TalkBack treats the
+ * prompt as its own pane/dialog (the [editorClosesOn]/[editorPresentation] App-root decisions'
+ * sibling — one source of truth for the prompt family), with the content's controls kept
+ * separate stops (`mergeDescendants = false`).
+ */
+@Composable
+private fun EditorPromptCard(title: String, content: @Composable () -> Unit) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        EditorInputBlocker(modifier = Modifier.fillMaxSize())
+        Surface(
+            color = UiColors.SurfaceRaised,
+            shape = UiShapes.Md,
+            border = BorderStroke(1.dp, UiColors.BorderHairline),
+            modifier = Modifier.semantics(mergeDescendants = false) { paneTitle = title },
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(UiSpacing.S5)
+                    .widthIn(max = 560.dp),
+                verticalArrangement = Arrangement.spacedBy(UiSpacing.S3),
+            ) {
+                content()
+            }
+        }
+    }
+}
 
 private fun persistConfig(
     configStore: LibraryConfigStore,

@@ -177,18 +177,6 @@ class OwnerDocumentWriter(
     }
 
     /**
-     * The ±2% micro-stretch bound in EXACT integer math (AD-29): `|new − current| ≤ current/50`
-     * ⟺ `50·|new − current| ≤ current` — never a float, never an Int wrap. The overflow guard
-     * keeps `50·Δ` from wrapping on a hostile interval (a Δ above `Long.MAX/50` is already
-     * outside any 2% window of a non-negative current, so failing closed is exact).
-     */
-    private fun withinMicroStretchBound(newInterval: Long, currentInterval: Long): Boolean {
-        if (currentInterval <= 0L || newInterval <= 0L) return false
-        val delta = if (newInterval >= currentInterval) newInterval - currentInterval else currentInterval - newInterval
-        return delta <= Long.MAX_VALUE / 50L && delta * 50L <= currentInterval
-    }
-
-    /**
      * The phrase-map payload for a grid change: the stored document re-based onto [grid] (an
      * OWNER-action re-base — the marker IS stamped, per AD-29's provenance semantics). Fail
      * closed to preservation: an invariant-invalid stored doc keeps its bytes verbatim (a write
@@ -211,4 +199,20 @@ class OwnerDocumentWriter(
         val phraseMap = PhraseMapDoc.decode(row.phraseMapDoc)
         return OwnerCueDoc.encode(OwnerCueDoc.snapped(cue.exactFrame, grid, phraseMap))
     }
+}
+
+/**
+ * The ±2% micro-stretch bound in EXACT integer math (AD-29): `|new − current| ≤ current/50`
+ * ⟺ `50·|new − current| ≤ current` — never a float, never an Int wrap. The overflow guard
+ * keeps `50·Δ` from wrapping on a hostile interval (a Δ above `Long.MAX/50` is already
+ * outside any 2% window of a non-negative current, so failing closed is exact).
+ *
+ * Review 2026-11-11 (o): PUBLIC top-level in the metadata package (was [OwnerDocumentWriter]'s
+ * private member) — the writer's save validation and the editor's preview both call THIS one
+ * function, so the preview and the storage write can never diverge (the frozen Always rule).
+ */
+fun withinMicroStretchBound(newInterval: Long, currentInterval: Long): Boolean {
+    if (currentInterval <= 0L || newInterval <= 0L) return false
+    val delta = if (newInterval >= currentInterval) newInterval - currentInterval else currentInterval - newInterval
+    return delta <= Long.MAX_VALUE / 50L && delta * 50L <= currentInterval
 }

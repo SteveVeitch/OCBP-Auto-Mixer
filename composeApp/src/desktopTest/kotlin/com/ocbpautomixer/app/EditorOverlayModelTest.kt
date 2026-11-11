@@ -1,17 +1,35 @@
 package com.ocbpautomixer.app
 
 import com.ocbpautomixer.app.ui.editor.EditorCursor
+import com.ocbpautomixer.app.ui.editor.EditorCloseOutcome
+import com.ocbpautomixer.app.ui.editor.EditorEditState
 import com.ocbpautomixer.app.ui.editor.EditorGridElement
 import com.ocbpautomixer.app.ui.editor.EditorGridSpan
+import com.ocbpautomixer.app.ui.editor.EditorPhraseBlock
 import com.ocbpautomixer.app.ui.editor.EditorPresentation
+import com.ocbpautomixer.app.ui.editor.EditorSaveAdoption
 import com.ocbpautomixer.app.ui.editor.EditorViewportMath
 import com.ocbpautomixer.app.ui.editor.buildEditorSnapshot
+import com.ocbpautomixer.app.ui.editor.editorAnchorSelection
+import com.ocbpautomixer.app.ui.editor.editorAuditionConfirmCopy
+import com.ocbpautomixer.app.ui.editor.editorAuditionPlan
+import com.ocbpautomixer.app.ui.editor.editorCloseRequest
 import com.ocbpautomixer.app.ui.editor.editorClosesOn
 import com.ocbpautomixer.app.ui.editor.editorPresentation
+import com.ocbpautomixer.app.ui.editor.editorPreviewBlocks
+import com.ocbpautomixer.app.ui.editor.editorRecursor
+import com.ocbpautomixer.app.ui.editor.editorSaveAdoption
+import com.ocbpautomixer.app.ui.editor.editorTransientGrid
 import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
+import com.ocbpautomixer.core.analysis.OwnerCalibrationPrimitive
+import com.ocbpautomixer.core.analysis.OwnerGridCalibrationDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
+import com.ocbpautomixer.core.audio.DeckTransportState
+import com.ocbpautomixer.core.core.DeckId
+import com.ocbpautomixer.core.core.DeckState
+import com.ocbpautomixer.core.metadata.OwnerDocumentOutcome
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -244,6 +262,7 @@ class EditorOverlayModelTest {
         decodedTotalFrames: Long? = 7_200_000L,
         phraseDoc: List<Byte>? = null,
         outroDoc: List<Byte>? = null,
+        ownerDoc: List<Byte>? = null,
     ) = AnalysisResult(
         analysisVersion = AnalysisResult.CURRENT_VERSION,
         bpm = 128f,
@@ -253,6 +272,7 @@ class EditorOverlayModelTest {
         waveformOverview = waveform,
         phraseMapDoc = phraseDoc,
         outroAnatomyDoc = outroDoc,
+        ownerGridCalibrationDoc = ownerDoc,
     )
 
     private val phraseDoc = PhraseMapDoc.encode(
@@ -408,5 +428,441 @@ class EditorOverlayModelTest {
     fun `cursorAtTap fails closed with no usable grid`() {
         assertNull(EditorViewportMath.cursorAtTap(0L, degenerateSpan))
         assertNull(EditorViewportMath.cursorAtTap(0L, sampleHeadSpan.copy(anchorFrame = 7_200_000L)))
+    }
+
+    // --- Story 8.3: snapshot extension (Effective Grid + committed ghost + owner badge) ---------
+
+    private val ownerGrid = BeatGrid(startFrame = 90_000L, intervalFrames = 22_500L)
+
+    @Test
+    fun `an owner-calibrated row opens on the owner grid with the committed grid as the ghost`() {
+        val snapshot = buildEditorSnapshot(
+            7L,
+            "T",
+            fullAnalysis(ownerDoc = OwnerGridCalibrationDoc.encode(OwnerGridCalibrationDoc(anchorFrame = 90_000L, intervalFrames = 22_500L))),
+        )!!
+        assertEquals("the Effective Grid is the owner calibration (trusted, AD-29)", ownerGrid, BeatGrid(snapshot.grid.anchorFrame, snapshot.grid.intervalFrames))
+        assertTrue(snapshot.ownerSet)
+        assertEquals("the ghost layer carries the committed engine grid", 0L, snapshot.committedGrid?.anchorFrame)
+        assertEquals(22_500L, snapshot.committedGrid?.intervalFrames)
+    }
+
+    @Test
+    fun `an uncalibrated row opens byte-identically on the committed grid`() {
+        val snapshot = buildEditorSnapshot(7L, "T", fullAnalysis())!!
+        assertFalse(snapshot.ownerSet)
+        assertEquals(0L, snapshot.grid.anchorFrame)
+        assertEquals("committed == effective on uncalibrated rows", snapshot.grid, snapshot.committedGrid)
+    }
+
+    @Test
+    fun `a hostile owner doc decodes fail-closed to the committed grid`() {
+        val snapshot = buildEditorSnapshot(7L, "T", fullAnalysis(ownerDoc = listOf<Byte>(1, 2, 3)))!!
+        assertFalse(snapshot.ownerSet)
+        assertEquals(0L, snapshot.grid.anchorFrame)
+        assertEquals(snapshot.grid, snapshot.committedGrid)
+    }
+
+    @Test
+    fun `an owner anchor outside the verified span fails the snapshot closed`() {
+        assertNull(
+            buildEditorSnapshot(
+                7L,
+                "T",
+                fullAnalysis(ownerDoc = OwnerGridCalibrationDoc.encode(OwnerGridCalibrationDoc(anchorFrame = 7_200_000L, intervalFrames = 22_500L))),
+            ),
+        )
+    }
+
+    // --- Story 8.3: the calibration edit state + primitive transforms ---------------------------
+
+    private fun cleanEdit(span: EditorGridSpan = sampleHeadSpan) = EditorEditState.of(span)
+
+    @Test
+    fun `set as bar 1 moves the candidate anchor to the selected bar line`() {
+        val moved = cleanEdit().setAnchorToBarLine(EditorGridElement(beatIndex = 16L, frame = 360_000L))
+        assertEquals(360_000L, moved.candidateAnchorFrame)
+        assertTrue(moved.dirty)
+        assertEquals(listOf(OwnerCalibrationPrimitive.BAR_INDEX_NUDGE), moved.primitivesApplied)
+    }
+
+    @Test
+    fun `set as bar 1 on the anchor's own bar line is a no-op`() {
+        val edit = cleanEdit()
+        assertEquals(edit, edit.setAnchorToBarLine(EditorGridElement(beatIndex = 0L, frame = 0L)))
+        assertFalse(edit.dirty)
+    }
+
+    @Test
+    fun `nudge -1 bar from the anchor is refused - the anchor never goes negative`() {
+        val edit = cleanEdit()
+        assertEquals(edit, edit.nudgeBars(-1L, sampleHeadSpan.totalFrames))
+        // ...and the anchor stays a real lattice position, never clamped into a negative frame.
+        assertEquals(0L, edit.candidateAnchorFrame)
+    }
+
+    @Test
+    fun `nudge +1 bar moves the anchor one bar later`() {
+        val moved = cleanEdit().nudgeBars(1L, sampleHeadSpan.totalFrames)
+        assertEquals(90_000L, moved.candidateAnchorFrame)
+        assertEquals(listOf(OwnerCalibrationPrimitive.BAR_INDEX_NUDGE), moved.primitivesApplied)
+    }
+
+    @Test
+    fun `nudge past the verified end is refused`() {
+        val edit = cleanEdit(sampleHeadSpan.copy(anchorFrame = 7_110_000L)) // bar 80 — the last bar
+        assertEquals(edit, edit.nudgeBars(1L, sampleHeadSpan.totalFrames))
+    }
+
+    @Test
+    fun `rotate shifts the anchor by one beat and half a beat`() {
+        assertEquals(22_500L, cleanEdit().rotateHalfBeats(2, sampleHeadSpan.totalFrames).candidateAnchorFrame)
+        assertEquals(11_250L, cleanEdit().rotateHalfBeats(1, sampleHeadSpan.totalFrames).candidateAnchorFrame)
+        assertEquals(7_199_000L - 22_500L, cleanEdit(sampleHeadSpan.copy(anchorFrame = 7_199_000L)).rotateHalfBeats(-2, sampleHeadSpan.totalFrames).candidateAnchorFrame)
+    }
+
+    @Test
+    fun `rotate floors the half-beat for an odd interval and keeps whole beats exact`() {
+        val odd = EditorGridSpan(0L, 22_501L, 7_200_000L)
+        assertEquals(11_250L, cleanEdit(odd).rotateHalfBeats(1, odd.totalFrames).candidateAnchorFrame)
+        assertEquals(22_501L, cleanEdit(odd).rotateHalfBeats(2, odd.totalFrames).candidateAnchorFrame)
+    }
+
+    @Test
+    fun `rotate is refused when the anchor would leave the audible track`() {
+        val edit = cleanEdit()
+        assertEquals(edit, edit.rotateHalfBeats(-1, sampleHeadSpan.totalFrames))
+        val nearEnd = cleanEdit(sampleHeadSpan.copy(anchorFrame = 7_199_000L))
+        assertEquals(nearEnd, nearEnd.rotateHalfBeats(1, sampleHeadSpan.totalFrames))
+    }
+
+    @Test
+    fun `stretch accumulates tenths of a BPM from the baseline and re-derives the interval`() {
+        val oneStep = cleanEdit().stretchInterval(1L)
+        assertEquals("round(2_880_000 / 128.1) = 22_482", 22_482L, oneStep.candidateIntervalFrames)
+        assertEquals(1L, oneStep.stretchDeltaTenths())
+        assertEquals("+0.1 BPM", oneStep.bpmDeltaReadout())
+
+        val twoSteps = oneStep.stretchInterval(1L)
+        assertEquals(22_465L, twoSteps.candidateIntervalFrames)
+        assertEquals(2L, twoSteps.stretchDeltaTenths())
+
+        // Stepping back down re-derives symmetrically and returns to the baseline...
+        val backToBaseline = twoSteps.stretchInterval(-1L).stretchInterval(-1L)
+        assertEquals(22_500L, backToBaseline.candidateIntervalFrames)
+        assertFalse("candidate == baseline again", backToBaseline.dirty)
+        assertEquals("+0.0 BPM", backToBaseline.bpmDeltaReadout())
+        // ...and one press further reaches the negative side.
+        val negative = backToBaseline.stretchInterval(-1L)
+        assertEquals(22_518L, negative.candidateIntervalFrames)
+        assertEquals("\u22120.1 BPM", negative.bpmDeltaReadout())
+    }
+
+    @Test
+    fun `stretch refuses a step outside the AD-29 two percent window of the baseline interval`() {
+        val edit = cleanEdit()
+        // +2.7 BPM at 128 BPM: candidate interval 22_034, delta 466 > 22_500/50 = 450 — refused.
+        assertEquals(edit, edit.stretchInterval(27L))
+        // +2.6 BPM sits exactly inside: candidate 22_052, delta 448 <= 450.
+        val stretched = edit.stretchInterval(26L)
+        assertEquals(22_052L, stretched.candidateIntervalFrames)
+        assertEquals("+2.6 BPM", stretched.bpmDeltaReadout())
+        assertEquals("the bound disables further presses in the same direction", stretched, stretched.stretchInterval(1L))
+        // The bound is symmetric: 25 presses down from the baseline reach it, the 26th is refused.
+        val down = edit.stretchInterval(-25L)
+        assertEquals(22_948L, down.candidateIntervalFrames)
+        assertEquals("\u22122.5 BPM", down.bpmDeltaReadout())
+        assertEquals("the bound disables further presses in the same direction", down, down.stretchInterval(-1L))
+    }
+
+    @Test
+    fun `combined primitives accumulate provenance in one edit (the 65 signature)`() {
+        val combined = cleanEdit()
+            .nudgeBars(1L, sampleHeadSpan.totalFrames)
+            .rotateHalfBeats(2, sampleHeadSpan.totalFrames)
+        assertEquals(112_500L, combined.candidateAnchorFrame)
+        assertEquals(
+            listOf(OwnerCalibrationPrimitive.BAR_INDEX_NUDGE, OwnerCalibrationPrimitive.BEAT_PHASE_ROTATE),
+            combined.primitivesApplied,
+        )
+        assertTrue(combined.dirty)
+    }
+
+    @Test
+    fun `revert restores the last saved state and clears the provenance`() {
+        val edit = cleanEdit()
+            .nudgeBars(1L, sampleHeadSpan.totalFrames)
+            .stretchInterval(3L)
+        assertTrue(edit.dirty)
+        assertEquals(cleanEdit(), edit.reverted())
+        assertFalse(edit.reverted().dirty)
+    }
+
+    @Test
+    fun `a round trip back to the baseline is not dirty even with provenance`() {
+        val edit = cleanEdit().nudgeBars(1L, sampleHeadSpan.totalFrames).nudgeBars(-1L, sampleHeadSpan.totalFrames)
+        assertFalse(edit.dirty)
+        assertEquals(2, edit.primitivesApplied.size)
+    }
+
+    @Test
+    fun `the anchor selection is the bar line the cursor grips`() {
+        assertEquals(
+            EditorGridElement(beatIndex = 16L, frame = 360_000L),
+            editorAnchorSelection(EditorCursor.OnGrid(EditorGridElement(beatIndex = 16L, frame = 360_000L))),
+        )
+        assertNull("a beat-tick cursor selects nothing", editorAnchorSelection(EditorCursor.OnGrid(EditorGridElement(beatIndex = 1L, frame = 22_500L))))
+        assertNull("a pre-anchor cursor selects nothing", editorAnchorSelection(EditorCursor.BeforeGrid(48_000L)))
+        assertNull("no cursor selects nothing", editorAnchorSelection(null))
+    }
+
+    // --- Story 8.3: the live preview re-base + cursor re-snap ----------------------------------
+
+    private val phraseBlocks = listOf(
+        EditorPhraseBlock(0L, 1_440_000L, "Intro", 16),
+        EditorPhraseBlock(1_440_000L, 2_880_000L, "Drop", 16),
+    )
+
+    @Test
+    fun `the preview re-base reproduces the stored geometry at the baseline`() {
+        assertEquals(phraseBlocks, editorPreviewBlocks(phraseBlocks, sampleHeadSpan, sampleHeadSpan))
+    }
+
+    @Test
+    fun `the preview re-base moves the block chain onto the candidate grid`() {
+        val candidate = EditorGridSpan(90_000L, 22_500L, 7_200_000L)
+        val preview = editorPreviewBlocks(phraseBlocks, candidate, sampleHeadSpan)
+        assertEquals(90_000L, preview[0].startFrame)
+        assertEquals(90_000L + 16L * 90_000L, preview[0].endFrame)
+        assertEquals(90_000L + 16L * 90_000L, preview[1].startFrame)
+        assertEquals("labels + barCounts are preserved; only the frames move", 16, preview[1].barCount)
+        assertEquals("Drop", preview[1].label)
+    }
+
+    @Test
+    fun `the preview re-base drops blocks the candidate grid pushes past the canvas extent`() {
+        val candidate = EditorGridSpan(7_110_000L, 22_500L, 7_200_000L) // bar 80 — the last bar
+        val preview = editorPreviewBlocks(phraseBlocks, candidate, sampleHeadSpan)
+        // The first block's chain position is the candidate anchor itself: it survives, clamped
+        // into the verified tail; the second block's start (anchor + 16 bars) sits past the end
+        // and is dropped — the same visibility rule the stored decode applies.
+        assertEquals(1, preview.size)
+        assertEquals(7_110_000L, preview[0].startFrame)
+        assertEquals(7_200_000L, preview[0].endFrame)
+    }
+
+    @Test
+    fun `a gap-doc's preview reproduces its stored geometry at the baseline and moves the gap with the anchor`() {
+        // Review 2026-11-11 (p): validSpans permits a LEAD-IN GAP — the first boundary sits
+        // k·bar past the anchor (here 2 bars). The chain's own start offset is preserved from
+        // the BASELINE geometry, so the preview never collapses the gap onto the anchor.
+        val gapBlocks = listOf(
+            EditorPhraseBlock(180_000L, 1_620_000L, "Up", 16),
+            EditorPhraseBlock(1_620_000L, 3_060_000L, "Drop", 16),
+        )
+        // candidate == baseline: the stored geometry is reproduced EXACTLY (gap included) —
+        // the pre-fix behavior (chain starting AT the anchor) shifted every block by -2 bars.
+        assertEquals(gapBlocks, editorPreviewBlocks(gapBlocks, sampleHeadSpan, sampleHeadSpan))
+        // The whole chain (gap included) moves with the anchor.
+        val candidate = EditorGridSpan(90_000L, 22_500L, 7_200_000L)
+        val preview = editorPreviewBlocks(gapBlocks, candidate, sampleHeadSpan)
+        assertEquals(90_000L + 2L * 90_000L, preview[0].startFrame)
+        assertEquals(90_000L + 18L * 90_000L, preview[0].endFrame)
+        assertEquals(preview[0].endFrame, preview[1].startFrame)
+        assertEquals("Up", preview[0].label)
+        assertEquals("Drop", preview[1].label)
+    }
+
+    @Test
+    fun `the cursor re-derives against the candidate grid`() {
+        // A stretched lattice re-snaps the frame to its nearest element.
+        val stretched = EditorGridSpan(0L, 22_465L, 7_200_000L)
+        val resnapped = editorRecursor(EditorCursor.OnGrid(EditorGridElement(beatIndex = 4L, frame = 90_000L)), stretched)
+        assertEquals(4L * 22_465L, (resnapped as EditorCursor.OnGrid).element.frame)
+        // A pre-anchor cursor lands on the new lattice when the anchor moves earlier.
+        val movedEarlier = EditorGridSpan(48_000L, 22_500L, 7_200_000L)
+        val onGrid = editorRecursor(EditorCursor.BeforeGrid(48_000L), movedEarlier) as EditorCursor.OnGrid
+        assertEquals(0L, onGrid.element.beatIndex)
+        assertNull("a null cursor stays null", editorRecursor(null, sampleHeadSpan))
+    }
+
+    // --- Story 8.3: the pure App-root decisions --------------------------------------------------
+
+    @Test
+    fun `a close request prompts while dirty and closes silently when clean`() {
+        assertEquals(EditorCloseOutcome.PromptUnsaved, editorCloseRequest(hasUnsavedEdits = true))
+        assertEquals(EditorCloseOutcome.CloseSilently, editorCloseRequest(hasUnsavedEdits = false))
+    }
+
+    // --- Review 2026-11-11 (t): the App-root SAVE outcome decision, pure ------------------------
+
+    /** The dirty edit state the save request was built from (candidate = baseline nudged +1 bar). */
+    private val savedEdit = cleanEdit().nudgeBars(1L, sampleHeadSpan.totalFrames)
+
+    @Test
+    fun `a dead session handles nothing - no status, no baseline, no close`() {
+        val adoption = editorSaveAdoption(
+            edit = savedEdit,
+            snapshotGridTotalFrames = sampleHeadSpan.totalFrames,
+            outcome = OwnerDocumentOutcome.Saved,
+            sessionUnchanged = false,
+            sameEditInstance = true,
+        )
+        assertEquals(EditorSaveAdoption(nextEdit = null, statusLine = null, closeEditor = false), adoption)
+        // The dead-session skip is total: it applies to every outcome shape, not just Saved.
+        assertEquals(
+            EditorSaveAdoption(null, null, false),
+            editorSaveAdoption(savedEdit, sampleHeadSpan.totalFrames, OwnerDocumentOutcome.Discarded, false, true),
+        )
+        assertEquals(
+            EditorSaveAdoption(null, null, false),
+            editorSaveAdoption(
+                savedEdit,
+                sampleHeadSpan.totalFrames,
+                OwnerDocumentOutcome.Rejected(OwnerDocumentOutcome.Rejected.Reason.INTERVAL_BOUND),
+                false,
+                false,
+            ),
+        )
+    }
+
+    @Test
+    fun `a Saved outcome adopts the candidate as the baseline and closes`() {
+        val adoption = editorSaveAdoption(
+            edit = savedEdit,
+            snapshotGridTotalFrames = sampleHeadSpan.totalFrames,
+            outcome = OwnerDocumentOutcome.Saved,
+            sessionUnchanged = true,
+            sameEditInstance = true,
+        )
+        // The adopted state is the CANDIDATE as the new baseline (dirty clears; provenance clear).
+        assertEquals(
+            EditorEditState.of(EditorGridSpan(savedEdit.candidateAnchorFrame, savedEdit.candidateIntervalFrames, sampleHeadSpan.totalFrames)),
+            adoption.nextEdit,
+        )
+        assertFalse(adoption.nextEdit!!.dirty)
+        assertEquals("Grid calibrated — applies on the track's next load.", adoption.statusLine)
+        assertTrue(adoption.closeEditor)
+    }
+
+    @Test
+    fun `a Saved outcome keeps interim newer edits and asks for a second save`() {
+        val adoption = editorSaveAdoption(
+            edit = savedEdit,
+            snapshotGridTotalFrames = sampleHeadSpan.totalFrames,
+            outcome = OwnerDocumentOutcome.Saved,
+            sessionUnchanged = true,
+            sameEditInstance = false,
+        )
+        assertNull("the newer edit state is kept — never adopted over", adoption.nextEdit)
+        assertEquals("Saved — newer edits kept, save again to include them.", adoption.statusLine)
+        assertFalse(adoption.closeEditor)
+    }
+
+    @Test
+    fun `every Rejected reason keeps the edits with its line and never closes`() {
+        val lines = mapOf(
+            OwnerDocumentOutcome.Rejected.Reason.INTERVAL_BOUND to
+                "That interval is outside the two percent stretch bound.",
+            OwnerDocumentOutcome.Rejected.Reason.NO_EFFECTIVE_GRID to
+                "This track's grid is gone — re-analyze it first.",
+            OwnerDocumentOutcome.Rejected.Reason.MALFORMED_REQUEST to
+                "That calibration can't be applied — adjust it and save again.",
+            OwnerDocumentOutcome.Rejected.Reason.PRE_ANCHOR to
+                "That calibration can't be applied — adjust it and save again.",
+        )
+        for ((reason, line) in lines) {
+            val adoption = editorSaveAdoption(
+                edit = savedEdit,
+                snapshotGridTotalFrames = sampleHeadSpan.totalFrames,
+                outcome = OwnerDocumentOutcome.Rejected(reason),
+                sessionUnchanged = true,
+                sameEditInstance = true,
+            )
+            assertEquals(EditorSaveAdoption(nextEdit = null, statusLine = line, closeEditor = false), adoption)
+        }
+    }
+
+    @Test
+    fun `a Discarded outcome keeps the edits with its retry line and never closes`() {
+        val adoption = editorSaveAdoption(
+            edit = savedEdit,
+            snapshotGridTotalFrames = sampleHeadSpan.totalFrames,
+            outcome = OwnerDocumentOutcome.Discarded,
+            sessionUnchanged = true,
+            sameEditInstance = true,
+        )
+        assertEquals(
+            EditorSaveAdoption(nextEdit = null, statusLine = "The track changed while saving — try again.", closeEditor = false),
+            adoption,
+        )
+    }
+
+    // --- Review 2026-11-11 (t): the audition transient grid, pure --------------------------------
+
+    @Test
+    fun `the audition transient grid exists only while edits are dirty`() {
+        val dirty = cleanEdit().nudgeBars(1L, sampleHeadSpan.totalFrames)
+        assertEquals(
+            BeatGrid(dirty.candidateAnchorFrame, dirty.candidateIntervalFrames),
+            editorTransientGrid(dirty, dirty = true),
+        )
+        // The DIRTY FLAG is the gate: any call that passes `false` passes no transient, so a
+        // clean editor's audition load stays byte-identical through the normal Effective-Grid
+        // resolution (App always passes `edit.dirty`, which is false on a clean state).
+        assertNull(editorTransientGrid(dirty, dirty = false))
+        assertNull(editorTransientGrid(cleanEdit(), dirty = false))
+    }
+
+    private fun playingDeck(id: DeckId, trackId: Long?) = DeckState(
+        id = id,
+        transportState = if (trackId == null) DeckTransportState.STOPPED else DeckTransportState.PLAYING,
+        nowPlayingTrackId = trackId,
+    )
+
+    @Test
+    fun `the audition prefers a free deck, then the holding deck, then Deck 1`() {
+        val free1 = DeckState(id = DeckId.DECK_1)
+        val free2 = DeckState(id = DeckId.DECK_2)
+        val playingOther1 = playingDeck(DeckId.DECK_1, 5L)
+        assertEquals(
+            "a free deck (DECK_1 first) auditions directly",
+            com.ocbpautomixer.app.ui.editor.EditorAuditionPlan.Direct(DeckId.DECK_1),
+            editorAuditionPlan(free1, playingOther1, 7L),
+        )
+        assertEquals(
+            "the second free deck is next",
+            com.ocbpautomixer.app.ui.editor.EditorAuditionPlan.Direct(DeckId.DECK_2),
+            editorAuditionPlan(playingOther1, free2, 7L),
+        )
+        val holdingStopped2 = DeckState(id = DeckId.DECK_2, nowPlayingTrackId = 7L)
+        assertEquals(
+            "no free deck - the deck holding the track, not playing",
+            com.ocbpautomixer.app.ui.editor.EditorAuditionPlan.Direct(DeckId.DECK_2),
+            editorAuditionPlan(playingOther1, holdingStopped2, 7L),
+        )
+    }
+
+    @Test
+    fun `a merely-playing audition target confirms first`() {
+        val playingHolder = playingDeck(DeckId.DECK_2, 7L)
+        val plan = editorAuditionPlan(playingDeck(DeckId.DECK_1, 5L), playingHolder, 7L)
+        assertEquals(
+            com.ocbpautomixer.app.ui.editor.EditorAuditionPlan.NeedsConfirm(DeckId.DECK_2, holdsThisTrack = true),
+            plan,
+        )
+        // Neither free nor holding: Deck 1 (playing another track) — the replace-confirm shape.
+        val bothPlaying = editorAuditionPlan(playingDeck(DeckId.DECK_1, 5L), playingDeck(DeckId.DECK_2, 9L), 7L)
+        assertEquals(
+            com.ocbpautomixer.app.ui.editor.EditorAuditionPlan.NeedsConfirm(DeckId.DECK_1, holdsThisTrack = false),
+            bothPlaying,
+        )
+        assertEquals("no decks at all degrades to Deck 1 direct", com.ocbpautomixer.app.ui.editor.EditorAuditionPlan.Direct(DeckId.DECK_1), editorAuditionPlan(null, null, 7L))
+    }
+
+    @Test
+    fun `the audition confirm copy is accurate about the restart`() {
+        assertEquals("Deck 2 will restart at the cursor.", editorAuditionConfirmCopy(DeckId.DECK_2, holdsThisTrack = true))
+        assertEquals("Auditioning replaces Deck 1's current track.", editorAuditionConfirmCopy(DeckId.DECK_1, holdsThisTrack = false))
     }
 }

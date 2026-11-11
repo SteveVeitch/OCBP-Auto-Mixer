@@ -6,11 +6,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,12 +21,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.Surface
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +55,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,6 +93,27 @@ private val EDITOR_PHRASE_LABEL_STYLE = UiType.Meta.copy(
     letterSpacing = 1.sp,
 )
 
+/** Primitive sub-cluster labels (mockup `.cluster-label`: 10px semibold uppercase, `ink-secondary`). */
+private val EDITOR_CLUSTER_LABEL_STYLE = UiType.Meta.copy(
+    fontSize = 10.sp,
+    fontWeight = FontWeight.SemiBold,
+    letterSpacing = 1.sp,
+)
+
+/** Primitive/audition/save pill buttons (mockup `.pbtn`: 12px semibold uppercase). */
+internal val EDITOR_PILL_BUTTON_STYLE = UiType.ControlLabel.copy(
+    fontSize = 12.sp,
+    fontWeight = FontWeight.SemiBold,
+)
+
+/** The interval micro-stretch readout (mockup `.ro-interval`: 14px semibold) — review 2026-11-11
+ *  (n): derived from the `display` role (the `tnum` font feature rides along) at 14px, per
+ *  UX-DR30 and the 8-1 position readout precedent. */
+private val EDITOR_INTERVAL_READOUT_STYLE = UiType.Display.copy(fontSize = 14.sp)
+
+/** The status micro line (mockup `.micro`: 12px `ink-secondary`). */
+private val EDITOR_MICRO_LINE_STYLE = UiType.ControlLabel.copy(fontSize = 12.sp)
+
 /** Marker lines start below the flag-cap band (the mockup's `.mline{top:24px}`). */
 private val EDITOR_FLAG_BAND = 24.dp
 
@@ -110,36 +136,64 @@ private val EDITOR_CANVAS_LABEL_INSET = 10.dp
 /**
  * Story 8.1 (UX-DR26 `editor-overlay`): the modal Editor Overlay — an unfolded-views-only
  * editing surface that owns input while open ("the surface beneath is not gesture-targetable",
- * UX-DR26/EXPERIENCE Foundation) and renders ONE track's committed documents over its waveform,
- * layered bottom→top per the approved mockup: phrase blocks → waveform body → beat ticks → bar
- * lines → ghost dashed lattice → snap highlight → marker lines (anchor `accent-brand`; Mix-Out
- * `warning`, bordered never filled) → audition cursor → flag caps.
+ * UX-DR26/EXPERIENCE Foundation) and renders ONE track's documents over its waveform, layered
+ * bottom→top per the approved mockup: phrase blocks → waveform body → beat ticks → bar lines →
+ * ghost dashed lattice → snap highlight → marker lines (anchor `accent-brand`; Mix-Out `warning`,
+ * bordered never filled) → audition cursor → flag caps.
  *
- * Read-only over the committed sidecar docs: it never writes sidecar/decks/tags and never
- * triggers analysis (AD-8); the [EditorSnapshot] is fetched once at open and never re-rendered
- * on deck state changes. Stories 8.2–8.5 add storage/primitives/cue/audition inside this
- * scaffold — the sheet's Column deliberately leaves their rows room without rendering them.
+ * Story 8.3 fills the mockup's bands 4 and 6 inside this scaffold (DESIGN.md Layout & Spacing:
+ * header / canvas / readout / **primitive cluster** / (cue+Suggest — 8.4/8.5's, reserved) /
+ * **audition+save-revert**): the three select-then-act primitive sub-clusters, the AUDITION +
+ * SAVE/REVERT row, and the OWNER SET badge with its live dirty dot. The [EditorEditState] is
+ * hoisted at the App composition root (it keys the save-or-discard prompt and the SAVE request);
+ * the overlay is a pure projection of it plus the tap-placed audition cursor, and every press
+ * routes back through the callbacks (the AD-3 pipeline — the UI never mutates state directly).
+ * The canvas renders the CANDIDATE grid + previewed phrase blocks live; the ghost layer draws
+ * the COMMITTED engine grid dashed beneath ([EditorSnapshot.committedGrid] — they coincide on
+ * uncalibrated rows).
  *
  * Layout per the mockup + increment DESIGN.md: header (title · owner badge · ghost toggle ·
- * CLOSE) → the dominant canvas → the position readout; full-bleed on the unfolded phone, large
- * centered sheet on the windowed desktop. The [MixerViewStateSelectable] platform seam is the
- * only honest desktop/Android discriminator — the desktop window is sized to the Fold7 AVD's
- * unfolded proportions (852dp), so a width breakpoint cannot separate the two targets.
+ * CLOSE) → the dominant canvas → the position readout → the primitive cluster → the audition +
+ * save/revert row; full-bleed on the unfolded phone, large centered sheet on the windowed
+ * desktop. The [MixerViewStateSelectable] platform seam is the only honest desktop/Android
+ * discriminator — the desktop window is sized to the Fold7 AVD's unfolded proportions (852dp),
+ * so a width breakpoint cannot separate the two targets.
  */
 @Composable
 internal fun EditorOverlay(
     snapshot: EditorSnapshot,
+    edit: EditorEditState = EditorEditState.of(snapshot.grid),
+    statusLine: String? = null,
+    auditionBlocked: Boolean = false,
+    /**
+     * Story 8.3: the badge's owner-doc presence — the row's at snapshot time ORed with "a save
+     * landed this editor session" (App flips it on a Saved outcome so the badge reads OWNER SET
+     * immediately, without refetching the row). Defaults to the snapshot's own decode.
+     */
+    ownerSet: Boolean = snapshot.ownerSet,
+    onSetAnchorFromCursor: (EditorCursor?) -> Unit = {},
+    onNudgeBars: (bars: Long) -> Unit = {},
+    onRotateHalfBeats: (halfBeats: Int) -> Unit = {},
+    onStretchInterval: (steps: Long) -> Unit = {},
+    onSave: () -> Unit = {},
+    onRevert: () -> Unit = {},
+    onAudition: (EditorCursor?) -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // Ghost comparison layer (UX-DR27's approved assumption): off until toggled. In 8.1 the
-    // effective grid IS the committed grid, so the dashed ghost lattice coincides with the
-    // drawn one; Story 8.2 owns owner docs and the meaningful divergence.
+    // Ghost comparison layer (UX-DR27's approved assumption): off until toggled. Story 8.3 makes
+    // it meaningful — the dashed layer draws the COMMITTED engine grid beneath the candidate.
     var ghostOn by remember(snapshot) { mutableStateOf(false) }
     // The tap-placed audition cursor — right of the anchor it is a snapped lattice element; in
     // the pre-anchor region (the off-grid intro) it holds the exact tapped frame (owner
-    // amendment 2026-11-11).
+    // amendment 2026-11-11). The RAW position is remembered; its classification re-derives
+    // against the candidate grid on every edit (editorRecursor — a moved anchor can pull a
+    // pre-anchor cursor onto the new lattice, a stretched lattice re-snaps the frame).
     var cursor by remember(snapshot) { mutableStateOf<EditorCursor?>(null) }
+    val totalFrames = snapshot.grid.totalFrames
+    val candidateSpan = edit.candidateSpan(totalFrames)
+    val previewBlocks = editorPreviewBlocks(snapshot.phraseBlocks, candidateSpan, snapshot.grid)
+    val liveCursor = editorRecursor(cursor, candidateSpan)
     Box(modifier = modifier.fillMaxSize()) {
         EditorInputBlocker(modifier = Modifier.fillMaxSize())
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -169,18 +223,45 @@ internal fun EditorOverlay(
                 ) {
                     EditorHeader(
                         snapshot = snapshot,
+                        dirty = edit.dirty,
+                        ownerSet = ownerSet,
                         ghostOn = ghostOn,
                         onGhostToggled = { ghostOn = it },
                         onClose = onClose,
                     )
                     EditorCanvas(
                         snapshot = snapshot,
+                        candidateSpan = candidateSpan,
+                        previewBlocks = previewBlocks,
+                        committedSpan = snapshot.committedGrid,
                         ghostOn = ghostOn,
-                        cursor = cursor,
+                        cursor = liveCursor,
                         onCursorPlaced = { cursor = it },
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
-                    EditorReadout(cursor = cursor)
+                    EditorReadout(cursor = liveCursor)
+                    // DESIGN.md band 4 — the three select-then-act primitive sub-clusters.
+                    EditorPrimitiveCluster(
+                        edit = edit,
+                        cursor = liveCursor,
+                        totalFrames = totalFrames,
+                        onSetAnchorFromCursor = onSetAnchorFromCursor,
+                        onNudgeBars = onNudgeBars,
+                        onRotateHalfBeats = onRotateHalfBeats,
+                        onStretchInterval = onStretchInterval,
+                    )
+                    // DESIGN.md band 5 (cue + Suggest strip) stays reserved for stories 8.4/8.5 —
+                    // the Column's spacing already carries the band gap without rendering it.
+                    // DESIGN.md band 6 — audition + save/revert with the status micro line.
+                    EditorAuditionSaveRow(
+                        edit = edit,
+                        cursor = liveCursor,
+                        auditionBlocked = auditionBlocked,
+                        statusLine = statusLine,
+                        onSave = onSave,
+                        onRevert = onRevert,
+                        onAudition = onAudition,
+                    )
                 }
             }
         }
@@ -210,6 +291,8 @@ internal fun EditorInputBlocker(modifier: Modifier = Modifier) {
 @Composable
 private fun EditorHeader(
     snapshot: EditorSnapshot,
+    dirty: Boolean,
+    ownerSet: Boolean,
     ghostOn: Boolean,
     onGhostToggled: (Boolean) -> Unit,
     onClose: () -> Unit,
@@ -227,27 +310,31 @@ private fun EditorHeader(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        OwnerBadge(dirty = false)
+        OwnerBadge(dirty = dirty, ownerSet = ownerSet)
         GhostToggle(checked = ghostOn, onCheckedChange = onGhostToggled)
         CloseButton(onClick = onClose)
     }
 }
 
 /**
- * UX-DR34 `owner-badge`: the header state chip. Story 8.1 always renders ENGINE (owner docs are
- * impossible before Story 8.2) and [dirty] is always false — the bordered-ring dot is styled per
- * the token spec (`warning` bordered ring, never a fill) but can never become visible in this
- * story; Story 8.2 owns flipping both. The badge is display-only (not a touch control), so it
- * keeps the mockup's compact 28px-scale footprint while its state is still announced to TalkBack.
+ * Story 8.3 (UX-DR34 `owner-badge`): the header state chip — OWNER SET when the row carries an
+ * owner grid calibration ([ownerSet], decoded from the same snapshot row as the grid), ENGINE
+ * when the grid shown is engine-derived. [dirty] lights the bordered-ring dot (a `warning` ring,
+ * never a fill) while unsaved edits exist. The badge is display-only (not a touch control), so
+ * it keeps the mockup's compact 28px-scale footprint while its state is still announced to
+ * TalkBack as one merged utterance.
  */
 @Composable
-private fun OwnerBadge(dirty: Boolean) {
+private fun OwnerBadge(dirty: Boolean, ownerSet: Boolean) {
+    val labelText = if (ownerSet) "OWNER SET" else "ENGINE"
+    val description = "Grid provenance, ${if (ownerSet) "owner set" else "engine grid"}" +
+        if (dirty) ", unsaved edits" else ""
     Surface(
         color = UiColors.SurfaceRaised,
         shape = UiShapes.Sm,
         // Review (UX-DR23): merged so badge + text read as one TalkBack utterance.
         modifier = Modifier.semantics(mergeDescendants = true) {
-            contentDescription = "Grid provenance, engine grid"
+            contentDescription = description
         },
     ) {
         Row(
@@ -263,7 +350,7 @@ private fun OwnerBadge(dirty: Boolean) {
                         .border(BorderStroke(2.dp, UiColors.Warning), UiShapes.Full),
                 )
             }
-            Text(text = "ENGINE", color = UiColors.InkPrimary, style = EDITOR_BADGE_STYLE)
+            Text(text = labelText, color = UiColors.InkPrimary, style = EDITOR_BADGE_STYLE)
         }
     }
 }
@@ -326,18 +413,27 @@ private fun CloseButton(onClick: () -> Unit) {
  * mouse wheel) and tap place the audition cursor — snapped to the nearest grid element right of
  * the anchor, held as a raw "before bar 1" position in the pre-anchor region (owner amendment
  * 2026-11-11) — [EditorViewportMath] owns every mapping. Presence-gated: only present layers
- * render, no placeholders for absent docs; the anchor marker is always present (the committed
- * grid is an opening precondition).
+ * render, no placeholders for absent docs; the anchor marker is always present (a usable grid is
+ * an opening precondition).
+ *
+ * Story 8.3: the canvas renders the CANDIDATE grid + the PREVIEWED phrase blocks live (every
+ * primitive press re-renders immediately), and the ghost layer draws the COMMITTED engine grid
+ * dashed beneath ([committedSpan] — it coincides with the candidate on uncalibrated rows). The
+ * Mix-Out ceiling keeps its source-frame position (it survives a re-base per AD-29); only its
+ * bar reading re-derives against the candidate lattice.
  */
 @Composable
 private fun EditorCanvas(
     snapshot: EditorSnapshot,
+    candidateSpan: EditorGridSpan,
+    previewBlocks: List<EditorPhraseBlock>,
+    committedSpan: EditorGridSpan?,
     ghostOn: Boolean,
     cursor: EditorCursor?,
     onCursorPlaced: (EditorCursor?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val span = snapshot.grid
+    val span = candidateSpan
     // Viewport-only state, reset per snapshot (the overlay is keyed to the track it opened for).
     var pxPerBar by remember(snapshot) { mutableStateOf(EditorViewportMath.DEFAULT_PX_PER_BAR) }
     var panPx by remember(snapshot) { mutableStateOf(0f) }
@@ -395,20 +491,33 @@ private fun EditorCanvas(
     val mixOutCap = remember(textMeasurer, density) { textMeasurer.measure("MIX-OUT", EDITOR_FLAG_CAP_STYLE) }
     val cursorCap = remember(textMeasurer, density) { textMeasurer.measure("AUDITION", EDITOR_FLAG_CAP_STYLE) }
     val phraseLabelLayouts = remember(textMeasurer, density, snapshot) {
-        snapshot.phraseBlocks.associate { it.label to textMeasurer.measure(it.label.uppercase(), EDITOR_PHRASE_LABEL_STYLE) }
+        previewBlocks.associate { it.label to textMeasurer.measure(it.label.uppercase(), EDITOR_PHRASE_LABEL_STYLE) }
     }
-    // Mix-out bar number for the canvas semantics (marker identity is never color-only).
+    // Mix-out bar number for the canvas semantics (marker identity is never color-only) — it
+    // re-derives against the CANDIDATE lattice as the preview moves. Review 2026-11-11 (q):
+    // when the candidate anchor moves PAST the marker's frame (`barNumberAt` returns null), the
+    // description keeps naming the marker with its honest new reading instead of dropping it.
     val mixOutBar = snapshot.mixOutPointFrame?.let { EditorViewportMath.barNumberAt(it, span) }
     val canvasDescription = buildString {
         append("Editor waveform canvas")
-        if (snapshot.phraseBlocks.isNotEmpty()) append(", ${snapshot.phraseBlocks.size} phrase blocks")
+        if (previewBlocks.isNotEmpty()) append(", ${previewBlocks.size} phrase blocks")
         append(". Bar 1 anchor marker")
-        if (mixOutBar != null) append(", mix-out ceiling marker at bar $mixOutBar")
+        when {
+            mixOutBar != null -> append(", mix-out ceiling marker at bar $mixOutBar")
+            snapshot.mixOutPointFrame != null ->
+                append(", mix-out ceiling marker before bar 1 on the candidate grid")
+        }
         cursor?.let {
             append(", audition cursor at ")
             append(EditorViewportMath.readout(it))
         }
-        if (ghostOn) append(", engine grid ghost shown")
+        // Review 2026-11-11 (r): the ghost layer's data source is observable — the committed
+        // lattice's own identity is named (the established position-naming idiom), so the
+        // description proves the dashed layer draws the COMMITTED grid, never the candidate.
+        if (ghostOn) {
+            append(", engine grid ghost shown")
+            committedSpan?.let { append(", its bar 1 at ${EditorViewportMath.formatTime(it.anchorFrame)}") }
+        }
     }
 
     Box(
@@ -481,6 +590,9 @@ private fun EditorCanvas(
             .drawBehind {
                 drawEditorCanvasLayers(
                     snapshot = snapshot,
+                    candidateSpan = candidateSpan,
+                    previewBlocks = previewBlocks,
+                    committedSpan = committedSpan,
                     ghostOn = ghostOn,
                     cursor = cursor,
                     pxPerBar = pxPerBar,
@@ -514,10 +626,14 @@ private fun EditorCanvas(
 /**
  * Story 8.1: draws the mockup's layer stack bottom→top inside the canvas's DrawScope. Split out
  * of [EditorCanvas] so the composable stays a gesture/semantics shell and every layer keeps its
- * own named section.
+ * own named section. Story 8.3: the layers render the CANDIDATE grid + PREVIEWED blocks; the
+ * ghost layer draws the COMMITTED engine grid's bar lines dashed beneath.
  */
 private fun DrawScope.drawEditorCanvasLayers(
     snapshot: EditorSnapshot,
+    candidateSpan: EditorGridSpan,
+    previewBlocks: List<EditorPhraseBlock>,
+    committedSpan: EditorGridSpan?,
     ghostOn: Boolean,
     cursor: EditorCursor?,
     pxPerBar: Float,
@@ -544,7 +660,8 @@ private fun DrawScope.drawEditorCanvasLayers(
     cursorCap: TextLayoutResult,
     phraseLabelLayouts: Map<String, TextLayoutResult>,
 ) {
-    val span = snapshot.grid
+    // Everything maps through the CANDIDATE grid — the canvas is the live preview (Story 8.3).
+    val span = candidateSpan
     val viewportWidth = size.width
     val viewportHeight = size.height
     if (viewportWidth <= 0f || viewportHeight <= 0f) return
@@ -557,7 +674,8 @@ private fun DrawScope.drawEditorCanvasLayers(
     // 1 · Phrase blocks — `surface-raised` panels behind the waveform with a `border-hairline`
     // LEFT border (none on the first block, the mockup's `.band.first`), `ink-secondary` meta
     // labels at each block's bottom-left. Presence-gated: absent phrase map → nothing drawn.
-    snapshot.phraseBlocks.forEachIndexed { blockIndex, block ->
+    // Story 8.3: the PREVIEWED blocks re-render live on every primitive press.
+    previewBlocks.forEachIndexed { blockIndex, block ->
         val left = xOf(block.startFrame)
         val right = xOf(block.endFrame)
         if (right <= 0f || left >= viewportWidth) return@forEachIndexed
@@ -640,23 +758,35 @@ private fun DrawScope.drawEditorCanvasLayers(
     }
 
     // 5 · Ghost engine lattice — dashed `control-tick` bar lines beneath (UX-DR27's approved
-    // assumption). In 8.1 the committed lattice coincides with the Effective Grid; Story 8.2's
-    // owner docs are what make the comparison meaningful.
-    if (ghostOn && drawLimit >= firstIndex) {
-        val pathEffect = PathEffect.dashPathEffect(
-            floatArrayOf(EDITOR_GHOST_DASH.toPx(), EDITOR_GHOST_GAP.toPx()),
-        )
-        var barIndex = ((firstIndex + EDITOR_BEATS_PER_BAR - 1) / EDITOR_BEATS_PER_BAR) * EDITOR_BEATS_PER_BAR
-        while (barIndex <= drawLimit) {
-            val x = xOf(span.anchorFrame + barIndex * span.intervalFrames)
-            drawLine(
-                color = controlTick,
-                start = Offset(x, 0f),
-                end = Offset(x, viewportHeight),
-                strokeWidth = 1.5f,
-                pathEffect = pathEffect,
+    // assumption). Story 8.3: the dashed lines draw the COMMITTED engine grid's bar lines, so an
+    // owner-calibrated (or mid-edit) candidate lattice can be compared against what the engine
+    // currently schedules on. They coincide on uncalibrated, unedited rows.
+    if (ghostOn && committedSpan != null) {
+        val ghostBar = committedSpan.intervalFrames * EDITOR_BEATS_PER_BAR
+        if (ghostBar > 0L && committedSpan.anchorFrame in 0 until committedSpan.totalFrames) {
+            val pathEffect = PathEffect.dashPathEffect(
+                floatArrayOf(EDITOR_GHOST_DASH.toPx(), EDITOR_GHOST_GAP.toPx()),
             )
-            barIndex += EDITOR_BEATS_PER_BAR
+            // Committed-lattice bar lines covering the visible window, bounded like the
+            // candidate lattice's own tick loop (MAX_CANVAS_TICKS spirit).
+            val firstBar = (((visibleStartFrame - committedSpan.anchorFrame) / ghostBar) - 1L)
+                .coerceAtLeast(0L)
+            var barIndex = firstBar
+            var drawn = 0
+            while (drawn < EditorViewportMath.MAX_CANVAS_TICKS) {
+                val frame = committedSpan.anchorFrame + barIndex * ghostBar
+                if (frame > visibleEndFrame || frame >= committedSpan.totalFrames) break
+                val x = xOf(frame)
+                drawLine(
+                    color = controlTick,
+                    start = Offset(x, 0f),
+                    end = Offset(x, viewportHeight),
+                    strokeWidth = 1.5f,
+                    pathEffect = pathEffect,
+                )
+                barIndex += 1
+                drawn += 1
+            }
         }
     }
 
@@ -814,11 +944,361 @@ private fun EditorReadout(cursor: EditorCursor?) {
 }
 
 /**
+ * Story 8.3: the mockup's `.pbtn` pill — ≥48dp, full-rounded, [containerColor] idle with
+ * [labelColor] text (SAVE wears `accent-brand` while edits are pending, UX-DR35); visibly
+ * disabled per this file's established idiom (gated tap, reason in the TalkBack description).
+ * Shared with App.kt's save-or-discard prompt and audition-confirm dialogs so the modal stack
+ * reads as one control family.
+ */
+@Composable
+internal fun EditorPillButton(
+    label: String,
+    contentDescription: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    labelColor: Color = UiColors.InkPrimary,
+    containerColor: Color = UiColors.SurfaceRaised,
+    modifier: Modifier = Modifier,
+) {
+    // The tap lambda must read the CURRENT callback: pointerInput restarts only on [enabled]
+    // (a disabled pill never fires), while rememberUpdatedState keeps a same-enabled callback
+    // change (e.g. AUDITION's cursor argument) live — the EditorEntryIconButton precedent's
+    // stale-capture hazard, closed for the pill family.
+    val currentOnClick by rememberUpdatedState(onClick)
+    Surface(
+        shape = UiShapes.Full,
+        color = containerColor,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                this.contentDescription = contentDescription
+            }
+            .pointerInput(enabled) {
+                detectTapGestures(onTap = { if (enabled) currentOnClick() })
+            },
+    ) {
+        Text(
+            text = label,
+            color = if (enabled) labelColor else UiColors.InkDisabled,
+            style = EDITOR_PILL_BUTTON_STYLE,
+            modifier = Modifier.padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S2),
+            maxLines = 2,
+        )
+    }
+}
+
+/** Story 8.3: one mockup sub-cluster — a 10px uppercase label over its control row (spacing.1 inside). */
+@Composable
+private fun EditorSubCluster(
+    label: String,
+    modifier: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(UiSpacing.S1)) {
+        Text(
+            text = label.uppercase(),
+            color = UiColors.InkSecondary,
+            style = EDITOR_CLUSTER_LABEL_STYLE,
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(UiSpacing.S1),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
+    }
+}
+
+/**
+ * Story 8.3 (UX-DR28/29/30, DESIGN.md band 4): the three select-then-act primitive sub-clusters —
+ * bar index (selected bar line · SET AS BAR 1 · ±1 BAR), beat phase (±1/±½ BEAT), and interval
+ * micro-stretch (− · `±N.N BPM` readout · +). Every button is ≥48dp; disabled buttons carry the
+ * reason in their TalkBack description; every press routes through the callbacks (App applies
+ * the pure [EditorEditState] transform — the overlay is a pure projection, AD-3).
+ *
+ * UX-DR28's select-then-act: the audition cursor doubles as the bar-line selection — tapping a
+ * bar line grips it (the mockup's `BAR 27` selected indicator), and SET AS BAR 1 acts on it; a
+ * beat-tick or pre-anchor cursor disables the button with microcopy (the I/O matrix row).
+ */
+@Composable
+private fun EditorPrimitiveCluster(
+    edit: EditorEditState,
+    cursor: EditorCursor?,
+    totalFrames: Long,
+    onSetAnchorFromCursor: (EditorCursor?) -> Unit,
+    onNudgeBars: (bars: Long) -> Unit,
+    onRotateHalfBeats: (halfBeats: Int) -> Unit,
+    onStretchInterval: (steps: Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val anchorSelection = editorAnchorSelection(cursor)
+    // Enablement = the pure transform changes the state (the same math App applies on press —
+    // one shared rule for the disabled visual and the refusal).
+    val nudgeDownEnabled = edit.nudgeBars(-1L, totalFrames) != edit
+    val nudgeUpEnabled = edit.nudgeBars(1L, totalFrames) != edit
+    val rotateDownEnabled = edit.rotateHalfBeats(-2, totalFrames) != edit
+    val rotateUpEnabled = edit.rotateHalfBeats(2, totalFrames) != edit
+    val rotateHalfDownEnabled = edit.rotateHalfBeats(-1, totalFrames) != edit
+    val rotateHalfUpEnabled = edit.rotateHalfBeats(1, totalFrames) != edit
+    val stretchDownEnabled = edit.stretchInterval(-1L) != edit
+    val stretchUpEnabled = edit.stretchInterval(1L) != edit
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            // The mockup's 1136px sheet fits all three sub-clusters; an unfolded Fold7 phone
+            // cannot at ≥48dp — the cluster scrolls horizontally rather than shrinking any
+            // control below the accessibility floor (UX-DR23).
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2),
+        verticalAlignment = Alignment.Top,
+    ) {
+        EditorSubCluster(label = "Bar index") {
+            if (anchorSelection != null) {
+                // The mockup's selected-bar-line indicator (`sel-ind`): identity is never
+                // color-only — the bar number is the state.
+                Surface(
+                    shape = UiShapes.Full,
+                    color = UiColors.AccentBrand,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "Selected bar line, bar ${anchorSelection.barNumber}"
+                        },
+                ) {
+                    Text(
+                        text = "BAR ${anchorSelection.barNumber}",
+                        color = UiColors.SurfaceBase,
+                        style = EDITOR_PILL_BUTTON_STYLE,
+                        modifier = Modifier.padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S2),
+                    )
+                }
+            }
+            EditorPillButton(
+                label = "SET AS BAR 1",
+                contentDescription = if (anchorSelection != null) {
+                    "Set selected bar line as bar 1"
+                } else {
+                    "Set selected bar line as bar 1, disabled, select a bar line first"
+                },
+                enabled = anchorSelection != null,
+                onClick = { onSetAnchorFromCursor(cursor) },
+            )
+            EditorPillButton(
+                label = "\u22121 BAR",
+                contentDescription = if (nudgeDownEnabled) {
+                    "Nudge anchor one bar earlier"
+                } else {
+                    "Nudge anchor one bar earlier, disabled, the anchor cannot move earlier"
+                },
+                enabled = nudgeDownEnabled,
+                onClick = { onNudgeBars(-1L) },
+            )
+            EditorPillButton(
+                label = "+1 BAR",
+                contentDescription = if (nudgeUpEnabled) {
+                    "Nudge anchor one bar later"
+                } else {
+                    "Nudge anchor one bar later, disabled, the anchor cannot move later"
+                },
+                enabled = nudgeUpEnabled,
+                onClick = { onNudgeBars(1L) },
+            )
+        }
+        EditorSubCluster(label = "Beat phase") {
+            EditorPillButton(
+                label = "\u22121 BEAT",
+                contentDescription = if (rotateDownEnabled) {
+                    "Rotate anchor one beat earlier"
+                } else {
+                    "Rotate anchor one beat earlier, disabled, the anchor cannot move earlier"
+                },
+                enabled = rotateDownEnabled,
+                onClick = { onRotateHalfBeats(-2) },
+            )
+            EditorPillButton(
+                label = "+1 BEAT",
+                contentDescription = if (rotateUpEnabled) {
+                    "Rotate anchor one beat later"
+                } else {
+                    "Rotate anchor one beat later, disabled, the anchor cannot move later"
+                },
+                enabled = rotateUpEnabled,
+                onClick = { onRotateHalfBeats(2) },
+            )
+            EditorPillButton(
+                label = "\u2212\u00BD BEAT",
+                contentDescription = if (rotateHalfDownEnabled) {
+                    "Rotate anchor half a beat earlier"
+                } else {
+                    "Rotate anchor half a beat earlier, disabled, the anchor cannot move earlier"
+                },
+                enabled = rotateHalfDownEnabled,
+                onClick = { onRotateHalfBeats(-1) },
+            )
+            EditorPillButton(
+                label = "+\u00BD BEAT",
+                contentDescription = if (rotateHalfUpEnabled) {
+                    "Rotate anchor half a beat later"
+                } else {
+                    "Rotate anchor half a beat later, disabled, the anchor cannot move later"
+                },
+                enabled = rotateHalfUpEnabled,
+                onClick = { onRotateHalfBeats(1) },
+            )
+        }
+        EditorSubCluster(label = "Interval") {
+            EditorPillButton(
+                label = "\u2212",
+                contentDescription = if (stretchDownEnabled) {
+                    "Stretch interval one step down"
+                } else {
+                    "Stretch interval one step down, disabled, interval at the two percent stretch bound"
+                },
+                enabled = stretchDownEnabled,
+                onClick = { onStretchInterval(-1L) },
+                modifier = Modifier.widthIn(min = 48.dp),
+            )
+            // The BPM-delta readout in `display` numerals (UX-DR30; the digits' tabular role).
+            Text(
+                text = edit.bpmDeltaReadout(),
+                color = UiColors.InkPrimary,
+                style = EDITOR_INTERVAL_READOUT_STYLE,
+                modifier = Modifier
+                    .widthIn(min = 86.dp)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "Interval delta, ${edit.bpmDeltaReadout()}"
+                    },
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
+            )
+            EditorPillButton(
+                label = "+",
+                contentDescription = if (stretchUpEnabled) {
+                    "Stretch interval one step up"
+                } else {
+                    "Stretch interval one step up, disabled, interval at the two percent stretch bound"
+                },
+                enabled = stretchUpEnabled,
+                onClick = { onStretchInterval(1L) },
+                modifier = Modifier.widthIn(min = 48.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Story 8.3 (UX-DR33/DR35, DESIGN.md band 6): the audition + save/revert row — AUDITION (fresh
+ * deck load from the audition cursor; disabled with its microcopy while there is no cursor yet or
+ * the track anchors an armed/in-flight mix cycle), the status micro line (the most recent action's
+ * booth-voice line, else the audition-disabled reason, else empty), and SAVE/REVERT (enabled only
+ * with unsaved edits; SAVE wears `accent-brand` while edits are pending per UX-DR35).
+ */
+@Composable
+private fun EditorAuditionSaveRow(
+    edit: EditorEditState,
+    cursor: EditorCursor?,
+    auditionBlocked: Boolean,
+    statusLine: String?,
+    onSave: () -> Unit,
+    onRevert: () -> Unit,
+    onAudition: (EditorCursor?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val auditionEnabled = cursor != null && !auditionBlocked
+    val auditionDescription = when {
+        auditionBlocked -> "Audition, disabled, track mid-transition"
+        cursor == null -> "Audition, disabled, no audition cursor yet"
+        else -> "Audition, plays the track from the audition cursor"
+    }
+    val microLine = statusLine
+        ?: if (!auditionEnabled) {
+            if (auditionBlocked) "Track is mid-transition — audition unavailable." else "No audition cursor yet."
+        } else {
+            ""
+        }
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        EditorPillButton(
+            label = "AUDITION",
+            contentDescription = auditionDescription,
+            enabled = auditionEnabled,
+            onClick = { onAudition(cursor) },
+        )
+        Text(
+            text = microLine,
+            color = UiColors.InkSecondary,
+            style = EDITOR_MICRO_LINE_STYLE,
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+        )
+        EditorPillButton(
+            label = "SAVE",
+            contentDescription = if (edit.dirty) {
+                "Save calibration, edits pending"
+            } else {
+                "Save calibration, disabled, no unsaved edits"
+            },
+            enabled = edit.dirty,
+            labelColor = UiColors.SurfaceBase,
+            // UX-DR35: SAVE wears `accent-brand` while edits are pending.
+            containerColor = UiColors.AccentBrand,
+            onClick = onSave,
+        )
+        EditorPillButton(
+            label = "REVERT",
+            contentDescription = if (edit.dirty) {
+                "Revert to last saved state"
+            } else {
+                "Revert to last saved state, disabled, no unsaved edits"
+            },
+            enabled = edit.dirty,
+            labelColor = UiColors.InkSecondary,
+            onClick = onRevert,
+        )
+    }
+}
+
+/**
+ * Story 8.3 (OGC FR-2): the entry icon's token assignment, extracted pure so the owner decision
+ * (2026-11-11 — the disabled entry brightens: a hairline outline with the glyph in `control-tick`
+ * so the entry reads on the dark strip while staying visibly disabled) is assertable without
+ * pixel access. The enabled state is unchanged (transparent cap — the waveform under the deck
+ * strip's trailing 48dp stays visible — hairline outline, `ink-primary` glyph).
+ */
+internal data class EditorEntryColors(
+    val glyph: Color,
+    val accent: Color,
+    val cap: Color,
+    val border: Color,
+)
+
+internal fun editorEntryColors(
+    enabled: Boolean,
+    inkPrimary: Color,
+    accentBrand: Color,
+    controlTick: Color,
+    controlTrack: Color,
+    borderHairline: Color,
+): EditorEntryColors =
+    if (enabled) {
+        EditorEntryColors(glyph = inkPrimary, accent = accentBrand, cap = Color.Transparent, border = borderHairline)
+    } else {
+        // Owner decision 2026-11-11: the disabled glyph lifts from `ink-disabled` to
+        // `control-tick` — visibly disabled, but readable on the dark strip.
+        EditorEntryColors(glyph = controlTick, accent = controlTick, cap = controlTrack, border = borderHairline)
+    }
+
+/**
  * Story 8.1 (UX-DR26/OGC FR-2): the 48dp edit-grid icon button BOTH editor entries share — the
  * deck waveform strip's end and the library row's trailing slot. Visible-but-disabled while
- * incomplete (this file's established idiom): the ink drops to `InkDisabled`, the cap to
- * `ControlTrack`, taps are ignored, and [contentDescription] carries the reason (UX-DR23 role +
- * state). Flat tonal layering; never the automation glow (the editor never wears it).
+ * incomplete (this file's established idiom): the ink drops per [editorEntryColors]' owner
+ * decision, the cap to `ControlTrack`, taps are ignored, and [contentDescription] carries the
+ * reason (UX-DR23 role + state). Flat tonal layering; never the automation glow (the editor
+ * never wears it).
  */
 @Composable
 internal fun EditorEntryIconButton(
@@ -827,16 +1307,22 @@ internal fun EditorEntryIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val glyphColor = if (enabled) UiColors.InkPrimary else UiColors.InkDisabled
-    val accentColor = if (enabled) UiColors.AccentBrand else UiColors.InkDisabled
+    val colors = editorEntryColors(
+        enabled = enabled,
+        inkPrimary = UiColors.InkPrimary,
+        accentBrand = UiColors.AccentBrand,
+        controlTick = UiColors.ControlTick,
+        controlTrack = UiColors.ControlTrack,
+        borderHairline = UiColors.BorderHairline,
+    )
     Box(
         modifier = modifier
             .size(48.dp)
             // Review: no opaque fill while ENABLED — the strip's trailing 48dp (including the
             // mix-end marker) stays visible under the entry; the hairline border + glyph carry
             // the affordance. Disabled keeps the ControlTrack cap (the established idiom).
-            .background(if (enabled) Color.Transparent else UiColors.ControlTrack, UiShapes.Sm)
-            .border(BorderStroke(1.dp, UiColors.BorderHairline), UiShapes.Sm)
+            .background(colors.cap, UiShapes.Sm)
+            .border(BorderStroke(1.dp, colors.border), UiShapes.Sm)
             .semantics {
                 role = Role.Button
                 this.contentDescription = contentDescription
@@ -844,7 +1330,7 @@ internal fun EditorEntryIconButton(
             .pointerInput(enabled) {
                 detectTapGestures(onTap = { if (enabled) onClick() })
             }
-            .drawBehind { drawEditorGridGlyph(glyphColor, accentColor) },
+            .drawBehind { drawEditorGridGlyph(colors.glyph, colors.accent) },
     )
 }
 

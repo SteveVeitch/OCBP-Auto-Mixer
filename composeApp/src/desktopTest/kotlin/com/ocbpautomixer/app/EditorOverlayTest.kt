@@ -6,8 +6,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -26,14 +29,20 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.percentOffset
 import androidx.compose.ui.test.pinch
 import androidx.compose.ui.unit.dp
+import com.ocbpautomixer.app.ui.UiColors
 import com.ocbpautomixer.app.ui.UiTheme
 import com.ocbpautomixer.app.ui.editor.EditorCursor
+import com.ocbpautomixer.app.ui.editor.EditorEditState
+import com.ocbpautomixer.app.ui.editor.EditorGridSpan
 import com.ocbpautomixer.app.ui.editor.EditorOverlay
 import com.ocbpautomixer.app.ui.editor.EditorViewportMath
 import com.ocbpautomixer.app.ui.editor.buildEditorSnapshot
+import com.ocbpautomixer.app.ui.editor.editorAnchorSelection
+import com.ocbpautomixer.app.ui.editor.editorEntryColors
 import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
+import com.ocbpautomixer.core.analysis.OwnerGridCalibrationDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
 import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.core.DeckId
@@ -68,6 +77,7 @@ class EditorOverlayTest {
         phrase: Boolean = true,
         outro: Boolean = true,
         anchorFrame: Long = 0L,
+        owner: Boolean = false,
     ): com.ocbpautomixer.app.ui.editor.EditorSnapshot {
         val analysis = AnalysisResult(
             analysisVersion = AnalysisResult.CURRENT_VERSION,
@@ -102,6 +112,12 @@ class EditorOverlayTest {
             } else {
                 null
             },
+            ownerGridCalibrationDoc = if (owner) {
+                // Story 8.3: an owner calibration anchored one bar later than the committed grid.
+                OwnerGridCalibrationDoc.encode(OwnerGridCalibrationDoc(anchorFrame = 90_000L, intervalFrames = 22_500L))
+            } else {
+                null
+            },
         )
         return buildEditorSnapshot(trackId = 7L, title = "Neon Meridian", analysis = analysis)!!
     }
@@ -114,6 +130,59 @@ class EditorOverlayTest {
                 }
             }
         }
+    }
+
+    // --- Story 8.3: the editable harness ---------------------------------------------------------
+
+    /** The audition presses the harness observed (the overlay hands the live cursor up). */
+    private val auditionedCursors = mutableListOf<EditorCursor?>()
+
+    /**
+     * Renders the overlay wired the way App.kt wires it: a hoisted [EditorEditState] the
+     * callbacks mutate through the same pure transforms, plus the reactive owner-badge presence
+     * App ORs with its own save-landed flag. Wide enough that all three primitive sub-clusters
+     * fit without the horizontal scroll (the mockup's sheet proportions).
+     */
+    private class EditableHarness(
+        val edit: MutableState<EditorEditState>,
+        val ownerSet: MutableState<Boolean>,
+    )
+
+    private fun renderEditableEditor(
+        snapshot: com.ocbpautomixer.app.ui.editor.EditorSnapshot,
+        auditionBlocked: Boolean = false,
+        statusLine: String? = null,
+        onClose: () -> Unit = {},
+    ): EditableHarness {
+        auditionedCursors.clear()
+        val edit = mutableStateOf(EditorEditState.of(snapshot.grid))
+        val ownerSet = mutableStateOf(snapshot.ownerSet)
+        rule.setContent {
+            UiTheme {
+                Box(Modifier.width(1220.dp).height(800.dp)) {
+                    EditorOverlay(
+                        snapshot = snapshot,
+                        edit = edit.value,
+                        statusLine = statusLine,
+                        auditionBlocked = auditionBlocked,
+                        ownerSet = ownerSet.value,
+                        onSetAnchorFromCursor = { cursor ->
+                            editorAnchorSelection(cursor)?.let { edit.value = edit.value.setAnchorToBarLine(it) }
+                        },
+                        onNudgeBars = { bars -> edit.value = edit.value.nudgeBars(bars, snapshot.grid.totalFrames) },
+                        onRotateHalfBeats = { halfBeats ->
+                            edit.value = edit.value.rotateHalfBeats(halfBeats, snapshot.grid.totalFrames)
+                        },
+                        onStretchInterval = { steps -> edit.value = edit.value.stretchInterval(steps) },
+                        onSave = {},
+                        onRevert = { edit.value = edit.value.reverted() },
+                        onAudition = { auditionedCursors += it },
+                        onClose = onClose,
+                    )
+                }
+            }
+        }
+        return EditableHarness(edit, ownerSet)
     }
 
     // --- header + readout + layered canvas semantics -----------------------------------------
@@ -133,7 +202,7 @@ class EditorOverlayTest {
         rule.onNodeWithContentDescription("2 phrase blocks", substring = true).assertExists()
         // No cursor yet: the readout hint shows and no audition cursor is announced.
         rule.onNodeWithText("Tap the waveform to set the audition cursor.").assertExists()
-        rule.onAllNodesWithContentDescription("audition cursor", substring = true).assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("audition cursor at", substring = true).assertCountEquals(0)
         // The dirty dot can never become visible in 8.1 (badge carries no unsaved-edits state).
         rule.onAllNodesWithContentDescription("unsaved").assertCountEquals(0)
     }
@@ -153,6 +222,26 @@ class EditorOverlayTest {
         rule.onNodeWithContentDescription("Engine grid ghost, hidden").performClick()
         rule.onNodeWithContentDescription("Engine grid ghost, shown").assertExists()
         rule.onNodeWithContentDescription("engine grid ghost shown", substring = true).assertExists()
+    }
+
+    @Test
+    fun `the ghost description names the COMMITTED lattice's own identity on an owner row`() {
+        // Review 2026-11-11 (r): the ghost layer's data source is unobservable otherwise. The
+        // OWNER fixture's committed grid anchors at 0:00.0 while the Effective/candidate grid
+        // anchors one bar later (0:01.9) — asserting the COMMITTED identity in the description
+        // would fail if the ghost block were handed the candidate span instead.
+        renderEditor(snapshot(owner = true))
+        rule.onNodeWithContentDescription("Engine grid ghost, hidden").performClick()
+        rule.onNodeWithContentDescription(
+            "engine grid ghost shown, its bar 1 at 0:00.0",
+            substring = true,
+        ).assertExists()
+        // And the candidate's own anchor identity is NOT what the ghost names (the
+        // passing-candidateSpan regression this test pins against; formatTime(90_000) = 0:01.8).
+        rule.onAllNodesWithContentDescription(
+            "engine grid ghost shown, its bar 1 at 0:01.8",
+            substring = true,
+        ).assertCountEquals(0)
     }
 
     @Test
@@ -680,5 +769,217 @@ class EditorOverlayTest {
         rule.onNodeWithText("Present Track").performClick()
         assertEquals(listOf(present), loaded)
         assertEquals(0, opened.size)
+    }
+
+    // --- Story 8.3: owner badge + dirty dot ------------------------------------------------------
+
+    @Test
+    fun `an owner-calibrated row opens with the OWNER SET badge and no dirty dot`() {
+        renderEditor(snapshot(owner = true))
+        rule.onNodeWithText("OWNER SET").assertExists()
+        rule.onNodeWithContentDescription("Grid provenance, owner set").assertExists()
+        rule.onAllNodesWithContentDescription("Grid provenance, owner set, unsaved edits").assertCountEquals(0)
+    }
+
+    @Test
+    fun `an edit lights the dirty dot on the badge`() {
+        val snapshot = snapshot()
+        renderEditableEditor(snapshot)
+        rule.onNodeWithText("ENGINE").assertExists()
+        rule.onAllNodesWithContentDescription("Grid provenance, engine grid, unsaved edits").assertCountEquals(0)
+        // One primitive press is enough: the candidate leaves the baseline and the dot appears.
+        rule.onNodeWithContentDescription("Nudge anchor one bar later").performTouchInput { click() }
+        rule.onNodeWithContentDescription("Grid provenance, engine grid, unsaved edits").assertExists()
+    }
+
+    // --- Story 8.3: SET AS BAR 1 (select-then-act) ------------------------------------------------
+
+    @Test
+    fun `a bar-line tap selects the line and set-as-bar-1 previews the new anchor`() {
+        val snapshot = snapshot()
+        renderEditableEditor(snapshot)
+        // Tap exactly on the bar-2 line (frame 90_000 at the opening zoom, pan 0): the fraction
+        // maps through the same model the canvas uses, so the cursor grips that bar line.
+        val canvasWidth = rule.onNodeWithTag("editor canvas").fetchSemanticsNode().boundsInRoot.width
+        val barX = EditorViewportMath.frameToPx(90_000L, snapshot.grid, EditorViewportMath.DEFAULT_PX_PER_BAR)
+        rule.onNodeWithTag("editor canvas").performTouchInput { click(percentOffset(barX / canvasWidth, 0.5f)) }
+        rule.onNodeWithContentDescription("Selected bar line, bar 2").assertExists()
+        rule.onNodeWithContentDescription("Set selected bar line as bar 1").performTouchInput { click() }
+
+        // The candidate anchor is the selected line: the cursor re-derives onto the new lattice
+        // as bar 1, the edit is dirty (badge + SAVE), and the audition row shows the audition
+        // start ready.
+        // Review 2026-11-11 (s): the weak `onNodeWithText("BAR")`/`("1")` reads (they bind to
+        // the readout's nodes, not the edit) are gone — the selected indicator's OWN semantics
+        // node is the assert.
+        rule.onNodeWithContentDescription("Grid provenance, engine grid, unsaved edits").assertExists()
+        rule.onNodeWithContentDescription("Save calibration, edits pending").assertExists()
+        rule.onAllNodesWithContentDescription("Save calibration, disabled, no unsaved edits").assertCountEquals(0)
+    }
+
+    @Test
+    fun `set-as-bar-1 is disabled for a beat-tick cursor`() {
+        val snapshot = snapshot()
+        renderEditableEditor(snapshot)
+        // Tap mid-bar (the beat-1 tick at frame 22_500): a tick, not a bar line.
+        val canvasWidth = rule.onNodeWithTag("editor canvas").fetchSemanticsNode().boundsInRoot.width
+        val tickX = EditorViewportMath.frameToPx(22_500L, snapshot.grid, EditorViewportMath.DEFAULT_PX_PER_BAR)
+        rule.onNodeWithTag("editor canvas").performTouchInput { click(percentOffset(tickX / canvasWidth, 0.5f)) }
+        rule.onNodeWithContentDescription("Set selected bar line as bar 1, disabled, select a bar line first")
+            .assertExists()
+        rule.onAllNodesWithContentDescription("Selected bar line", substring = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun `set-as-bar-1 is disabled before any cursor exists`() {
+        renderEditableEditor(snapshot())
+        rule.onNodeWithContentDescription("Set selected bar line as bar 1, disabled, select a bar line first")
+            .assertExists()
+    }
+
+    // --- Story 8.3: the primitive cluster's presence + bounds --------------------------------------
+
+    @Test
+    fun `the three primitive sub-clusters render with mockup labels and talkback roles`() {
+        renderEditableEditor(snapshot())
+        rule.onNodeWithText("BAR INDEX").assertExists()
+        rule.onNodeWithText("BEAT PHASE").assertExists()
+        rule.onNodeWithText("INTERVAL").assertExists()
+        // At the opening state (anchor 0, baseline interval): the earlier-direction buttons are
+        // disabled with their reasons; the later-direction ones are live.
+        rule.onNodeWithContentDescription("Nudge anchor one bar earlier, disabled, the anchor cannot move earlier")
+            .assertExists()
+        rule.onNodeWithContentDescription("Nudge anchor one bar later").assertExists()
+        rule.onNodeWithContentDescription("Rotate anchor one beat earlier, disabled, the anchor cannot move earlier")
+            .assertExists()
+        rule.onNodeWithContentDescription("Rotate anchor half a beat later").assertExists()
+        rule.onNodeWithContentDescription("Stretch interval one step up").assertExists()
+        rule.onNodeWithContentDescription("Interval delta, +0.0 BPM").assertExists()
+    }
+
+    @Test
+    fun `interval stretch accumulates and clamps at the two percent bound with its readout`() {
+        renderEditableEditor(snapshot())
+        val stretchUp = rule.onNodeWithContentDescription("Stretch interval one step up")
+        // 26 presses land exactly on the bound (128 + 2.6 BPM => interval 22_052); the 27th is
+        // refused, so the button disables with its bound reason and the readout stops at +2.6.
+        repeat(26) { stretchUp.performTouchInput { click() } }
+        rule.onNodeWithText("+2.6 BPM").assertExists()
+        rule.onNodeWithContentDescription("Stretch interval one step up, disabled, interval at the two percent stretch bound")
+            .assertExists()
+        // 27 presses down from the bound re-derives symmetrically past the baseline.
+        val stretchDown = rule.onNodeWithContentDescription("Stretch interval one step down")
+        repeat(27) { stretchDown.performTouchInput { click() } }
+        rule.onNodeWithText("\u22120.1 BPM").assertExists()
+        rule.onNodeWithContentDescription("Stretch interval one step up").assertExists()
+    }
+
+    @Test
+    fun `save and revert enable only with unsaved edits and revert restores the baseline`() {
+        val snapshot = snapshot()
+        val harness = renderEditableEditor(snapshot)
+        rule.onNodeWithContentDescription("Save calibration, disabled, no unsaved edits").assertExists()
+        rule.onNodeWithContentDescription("Revert to last saved state, disabled, no unsaved edits").assertExists()
+        rule.onNodeWithContentDescription("Nudge anchor one bar later").performTouchInput { click() }
+        rule.onNodeWithContentDescription("Save calibration, edits pending").assertExists()
+        rule.onNodeWithContentDescription("Revert to last saved state").assertExists()
+        // REVERT restores the last saved state: the dirty dot clears and both actions disable.
+        rule.onNodeWithContentDescription("Revert to last saved state").performTouchInput { click() }
+        rule.onNodeWithContentDescription("Save calibration, disabled, no unsaved edits").assertExists()
+        rule.onAllNodesWithContentDescription("Grid provenance, engine grid, unsaved edits").assertCountEquals(0)
+        assertTrue(!harness.edit.value.dirty)
+    }
+
+    // --- Story 8.3: the audition row ---------------------------------------------------------------
+
+    @Test
+    fun `audition is disabled with its microcopy while the track anchors an armed mix cycle`() {
+        renderEditableEditor(snapshot(), auditionBlocked = true)
+        rule.onNodeWithContentDescription("Audition, disabled, track mid-transition").assertExists()
+        rule.onNodeWithText("Track is mid-transition — audition unavailable.").assertExists()
+    }
+
+    @Test
+    fun `audition is disabled without a cursor and plays from it once one is placed`() {
+        val snapshot = snapshot()
+        renderEditableEditor(snapshot)
+        rule.onNodeWithContentDescription("Audition, disabled, no audition cursor yet").assertExists()
+        rule.onNodeWithText("No audition cursor yet.").assertExists()
+
+        // Tap the canvas mid-bar (a snapped element — any position works for the audition).
+        val canvasWidth = rule.onNodeWithTag("editor canvas").fetchSemanticsNode().boundsInRoot.width
+        val tapX = canvasWidth / 2f
+        rule.onNodeWithTag("editor canvas").performTouchInput { click(percentOffset(0.5f, 0.5f)) }
+        val expectedFrame = EditorViewportMath.snapToGridElement(
+            EditorViewportMath.pxToFrame(tapX, snapshot.grid, EditorViewportMath.DEFAULT_PX_PER_BAR),
+            snapshot.grid,
+        )!!.frame
+        rule.onNodeWithContentDescription("Audition, plays the track from the audition cursor").assertExists()
+        rule.onNodeWithContentDescription("Audition, plays the track from the audition cursor")
+            .performTouchInput { click() }
+        assertEquals(1, auditionedCursors.size)
+        assertEquals(expectedFrame, auditionedCursors.first()!!.frame)
+    }
+
+    @Test
+    fun `the status line surfaces in the audition row`() {
+        renderEditableEditor(snapshot(), statusLine = "Grid calibrated — applies on the track's next load.")
+        rule.onNodeWithText("Grid calibrated — applies on the track's next load.").assertExists()
+    }
+
+    @Test
+    fun `a successful save adopts the baseline - further edits stay possible and revert targets the owner grid`() {
+        val snapshot = snapshot()
+        val harness = renderEditableEditor(snapshot)
+        // App's save closure adopts the candidate as the new baseline on a Saved outcome and
+        // flips its own ownerSaved flag; the overlay's projection of that adoption is: dirty
+        // clears and the badge reads OWNER SET.
+        harness.edit.value = EditorEditState.of(EditorGridSpan(90_000L, 22_500L, snapshot.grid.totalFrames))
+        harness.ownerSet.value = true
+        rule.onNodeWithText("OWNER SET").assertExists()
+        rule.onAllNodesWithContentDescription("Save calibration, edits pending").assertCountEquals(0)
+        // The adopted grid is the baseline further edits stretch/nudge FROM.
+        rule.onNodeWithContentDescription("Nudge anchor one bar earlier").assertExists()
+        rule.onNodeWithContentDescription("Nudge anchor one bar later").assertExists()
+    }
+
+    // --- Story 8.3: the brightened disabled editor entry (owner decision 2026-11-11) ---------------
+
+    @Test
+    fun `the disabled editor entry keeps its hairline outline with a control-tick glyph`() {
+        // The pure token assignment the shared entry composable consumes — the owner decision is
+        // pinned here with distinct stand-in colors because a drawn color is not assertable
+        // through semantics. The composable wires the real tokens through the same parameters.
+        val inkPrimary = Color(0xFFAAAAAA)
+        val accentBrand = Color(0xFFBBBBBB)
+        val controlTick = Color(0xFFCCCCCC)
+        val controlTrack = Color(0xFFDDDDDD)
+        val borderHairline = Color(0xFFEEEEEE)
+
+        val enabled = editorEntryColors(
+            enabled = true,
+            inkPrimary = inkPrimary,
+            accentBrand = accentBrand,
+            controlTick = controlTick,
+            controlTrack = controlTrack,
+            borderHairline = borderHairline,
+        )
+        assertEquals(inkPrimary, enabled.glyph)
+        assertEquals(accentBrand, enabled.accent)
+        assertEquals("the enabled cap stays transparent — the waveform under the strip stays visible", Color.Transparent, enabled.cap)
+        assertEquals(borderHairline, enabled.border)
+
+        val disabled = editorEntryColors(
+            enabled = false,
+            inkPrimary = inkPrimary,
+            accentBrand = accentBrand,
+            controlTick = controlTick,
+            controlTrack = controlTrack,
+            borderHairline = borderHairline,
+        )
+        assertEquals("the glyph lifts to control-tick — readable on the dark strip", controlTick, disabled.glyph)
+        assertEquals(controlTick, disabled.accent)
+        assertEquals(controlTrack, disabled.cap)
+        assertEquals(borderHairline, disabled.border)
     }
 }

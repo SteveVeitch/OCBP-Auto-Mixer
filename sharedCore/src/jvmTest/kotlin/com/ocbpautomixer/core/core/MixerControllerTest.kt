@@ -6595,4 +6595,358 @@ class MixerControllerTest {
             fx.controller.state.value.decks.getValue(DeckId.DECK_2).automationEngaged.getValue(ControlId.EQ_BASS),
         )
     }
+
+    // ---- Story 8.3 (UX-DR33/OGC FR-9, AD-29): the audition entry point — the normal engine path
+    // ---- (fresh load stopped + the one-generation transient grid + seek + play), the armed/
+    // ---- in-flight press-time refusal, and the transient never reaching the sidecar.
+
+    @Test
+    fun `Story 8_3 - the audition loads stopped with the transient grid and lands playing at the cursor`() {
+        // Analyzed row (the Instant cache lane — never a long detection on the shared analysis
+        // lane), transient grid ≠ the row's committed grid: only the transient could land it.
+        val fx = newMixCycleController()
+        val trackId = insertTrack(fx.database, "file:///a.wav")
+        saveAnalysisRow(fx, trackId, bpm = 128f, key = "8A", grid = BeatGrid(0L, 22_500L), decodedTotalFrames = 5_000_000L)
+        val transient = BeatGrid(90_000L, 22_500L)
+        val startFrame = 240_000L
+        try {
+            val outcome = kotlinx.coroutines.runBlocking {
+                fx.controller.onAuditionTrack(
+                    deckId = DeckId.DECK_2,
+                    trackId = trackId,
+                    title = "Auditioned",
+                    source = source("a"),
+                    transientGrid = transient,
+                    startFrame = startFrame,
+                )
+            }
+            assertEquals(AuditionOutcome.Started, outcome)
+            waitUntil(timeoutMs = 8_000) {
+                val deck = fx.controller.state.value.decks.getValue(DeckId.DECK_2)
+                deck.nowPlayingTrackId == trackId && deck.transportState == DeckTransportState.PLAYING
+            }
+            waitUntil(timeoutMs = 8_000) {
+                fx.controller.state.value.decks.getValue(DeckId.DECK_2).beatGrid == transient
+            }
+            // The in-editor grid rode the load — the row's committed grid is (0, 22_500), so only
+            // the transient could have landed this one on the deck (AD-29, one generation only).
+            assertEquals(
+                transient,
+                fx.controller.state.value.decks.getValue(DeckId.DECK_2).beatGrid,
+                "the audition's transient grid dispatches for this deck generation (AD-29)",
+            )
+            // The seek landed at the cursor through the normal seek core (tempo 1f: the audible
+            // target equals the clamped source frame), and the deck is unpaused + playing.
+            assertTrue(
+                fx.audioEnginePort.recordedCalls().contains("seekResetDeckPosition(${DeckId.DECK_2}, $startFrame)"),
+                "the audition seeks to the cursor",
+            )
+            assertTrue(fx.audioEnginePort.recordedCalls().contains("setDecodedSourcePaused(${DeckId.DECK_2}, false)"))
+            // The loaded deck is engine-engaged, never through onTrackTap's play/pause toggle.
+            assertTrue(fx.audioEnginePort.activeDecks().contains(DeckId.DECK_2))
+        } finally {
+            fx.controller.onStop(DeckId.DECK_2)
+            fx.deck1.stop()
+            fx.deck2.stop()
+        }
+    }
+
+    @Test
+    fun `Story 8_3 - the audition refuses a track anchoring an armed mix cycle and leaves the decks untouched`() {
+        // A generous stalled-poll budget (the natural-cycle test's trick): the arm's boundary
+        // await must genuinely HOLD for this test's duration — the candidate stays the armed
+        // anchor the refusal keys on.
+        val fx = newMixCycleController(transitionMaxStalledPolls = 10_000)
+        val playing = insertTrack(fx.database, "file:///playing.wav")
+        val candidate = insertTrack(fx.database, "file:///candidate.wav")
+        saveAnalysisRow(fx, playing, bpm = 128f, key = "8A", grid = BeatGrid(0L, 24_000L), decodedTotalFrames = 5_000_000L)
+        saveAnalysisRow(fx, candidate, bpm = 127f, key = "8A", grid = BeatGrid(0L, 24_000L), decodedTotalFrames = 5_000_000L)
+        try {
+            tapAndPlay(fx.controller, DeckId.DECK_1, playing, "Playing", source("playing"))
+            waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
+            // Park the playing deck mid-track so the planned start boundary sits AHEAD of the
+            // audible position — the arm's boundary await genuinely holds (the candidate stays
+            // the armed anchor the refusal keys on).
+            fx.audioEnginePort.setAudiblePosition(DeckId.DECK_1, 2_000_000L)
+            fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+            waitUntil(timeoutMs = 8_000) {
+                fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.isNotEmpty() == true &&
+                    fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId == candidate
+            }
+            // The committed candidate anchors the armed cycle (the boundary await holds it
+            // loaded-STOPPED — the commit path primes nothing; HELD belongs to the engaged
+            // manual-load arm, not the mix-cycle commit).
+            assertTrue(
+                fx.controller.isTrackAnchoringMixCycle(candidate),
+                "the committed candidate anchors the armed cycle",
+            )
+            assertFalse(fx.controller.isTrackAnchoringMixCycle(playing), "the playing track is not an armed anchor")
+            assertEquals(
+                DeckTransportState.STOPPED,
+                fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState,
+                "the armed candidate sits loaded-stopped behind the boundary await",
+            )
+            val outcome = kotlinx.coroutines.runBlocking {
+                fx.controller.onAuditionTrack(
+                    deckId = DeckId.DECK_2,
+                    trackId = candidate,
+                    title = "Candidate",
+                    source = source("candidate"),
+                    transientGrid = null,
+                    startFrame = 90_000L,
+                )
+            }
+            assertEquals(
+                AuditionOutcome.Refused(AuditionOutcome.Refused.Reason.ARMED_IN_FLIGHT),
+                outcome,
+            )
+            // Nothing was disturbed: the armed candidate stays loaded-stopped exactly as before.
+            assertEquals(DeckTransportState.STOPPED, fx.controller.state.value.decks.getValue(DeckId.DECK_2).transportState)
+            assertEquals(candidate, fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId)
+            assertTrue(
+                fx.audioEnginePort.recordedCalls().none { it.contains("seekResetDeckPosition") && it.contains(DeckId.DECK_2.toString()) },
+                "no seek touched the armed deck",
+            )
+        } finally {
+            fx.controller.onStop(DeckId.DECK_1)
+            fx.deck1.stop()
+            fx.deck2.stop()
+        }
+    }
+
+    /**
+     * Review 2026-11-11 (f): the held-open commit-walk guard. A mix-cycle commit walk whose
+     * `Deck.load` is held OPEN (a DecodePort whose `openDecoder` blocks on a gate) keeps
+     * [MixerController.isTrackAnchoringMixCycle] true for its candidate (the second disjunct —
+     * [MixCycleEngine.inFlightCandidateTrackId]) and makes the audition refuse with
+     * ARMED_IN_FLIGHT for ANY track while the walk is in flight (the strengthened guard): the
+     * walk is loading the freed deck, and a concurrent audition load on that deck races it.
+     */
+    @Test
+    fun `Story 8_3 - an audition refuses while ANY mix-cycle commit walk is in flight`() {
+        val walkGate = java.util.concurrent.CountDownLatch(1)
+        val firstOpen = java.util.concurrent.atomic.AtomicBoolean(true)
+        val holdingPort = object : DecodePort {
+            override fun canDecode(source: AudioSource): Boolean = true
+            override fun openDecoder(source: AudioSource): TrackDecoder {
+                // The playing deck's tap load passes through; every later open (the commit
+                // walk's candidate load) holds the walk OPEN on the gate.
+                if (firstOpen.compareAndSet(true, false)) return FakeTrackDecoder(5_000_000)
+                walkGate.await()
+                return FakeTrackDecoder(5_000_000)
+            }
+        }
+        val fx = newMixCycleController(decodePort = holdingPort)
+        val playing = insertTrack(fx.database, "file:///playing.wav")
+        val candidate = insertTrack(fx.database, "file:///candidate.wav")
+        // A third library track that is NOT the walk's candidate (eligible but non-harmonic —
+        // ranked below every harmonic match): auditioning it is only refusable by the
+        // strengthened any-walk-in-flight guard, never by the candidate-equality disjunct.
+        val third = insertTrack(fx.database, "file:///third.wav")
+        saveAnalysisRow(fx, playing, bpm = 128f, key = "8A", grid = BeatGrid(0L, 24_000L), decodedTotalFrames = 5_000_000L)
+        saveAnalysisRow(fx, candidate, bpm = 127f, key = "8A", grid = BeatGrid(0L, 24_000L), decodedTotalFrames = 5_000_000L)
+        saveAnalysisRow(fx, third, bpm = 128f, key = "1A", grid = BeatGrid(0L, 24_000L), decodedTotalFrames = 5_000_000L)
+        try {
+            tapAndPlay(fx.controller, DeckId.DECK_1, playing, "Playing", source("playing"))
+            waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm != null }
+            fx.controller.requestMixCycle(activeFilter = LibraryFilter(), playingDeckId = DeckId.DECK_1, freedDeckId = DeckId.DECK_2)
+            // The commit walk is in flight with the candidate loaded-never-yet (its openDecoder
+            // is blocked on the gate) — the walk's candidate anchors the cycle.
+            waitUntil(timeoutMs = 8_000) { fx.controller.isTrackAnchoringMixCycle(candidate) }
+            assertTrue(
+                fx.controller.isTrackAnchoringMixCycle(candidate),
+                "the walk's in-flight candidate anchors the cycle while its load is held open",
+            )
+            val candidateOutcome = kotlinx.coroutines.runBlocking {
+                fx.controller.onAuditionTrack(
+                    deckId = DeckId.DECK_2,
+                    trackId = candidate,
+                    title = "Candidate",
+                    source = source("candidate"),
+                    transientGrid = null,
+                    startFrame = 0L,
+                )
+            }
+            assertEquals(
+                AuditionOutcome.Refused(AuditionOutcome.Refused.Reason.ARMED_IN_FLIGHT),
+                candidateOutcome,
+            )
+            // The strengthened guard: a DIFFERENT track is refused too — no audition load may
+            // race the walk's own load of the freed deck.
+            val thirdOutcome = kotlinx.coroutines.runBlocking {
+                fx.controller.onAuditionTrack(
+                    deckId = DeckId.DECK_2,
+                    trackId = third,
+                    title = "Third",
+                    source = source("third"),
+                    transientGrid = null,
+                    startFrame = 0L,
+                )
+            }
+            assertEquals(
+                AuditionOutcome.Refused(AuditionOutcome.Refused.Reason.ARMED_IN_FLIGHT),
+                thirdOutcome,
+            )
+            // Neither audition touched the freed deck: its still-OPEN commit walk holds it.
+            assertNull(fx.controller.state.value.decks.getValue(DeckId.DECK_2).nowPlayingTrackId)
+        } finally {
+            walkGate.countDown()
+            fx.controller.onStop(DeckId.DECK_1)
+            fx.deck1.stop()
+            fx.deck2.stop()
+        }
+    }
+
+    @Test
+    fun `Story 8_3 - the audition transient never reaches the analysis row and uncalibrated rows stay byte-identical`() {
+        val fx = newScheduleController()
+        val committed = BeatGrid.fromBpm(128f, 48_000)
+        val transient = BeatGrid(90_000L, committed.intervalFrames)
+        fx.analysisRepository.saveAnalysis(
+            1L,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 128f,
+                musicalKey = "8A",
+                beatGrid = committed,
+                decodedTotalFrames = 4_800_000L,
+                waveformOverview = listOf(0.25f, 0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+                beatGridDoc = BeatGridDoc.encode(BeatGridDoc(committed.startFrame, committed.intervalFrames, 1f, BeatGridDoc.GridSource.BPM_FALLBACK)),
+            ),
+        )
+        try {
+            val outcome = kotlinx.coroutines.runBlocking {
+                fx.controller.onAuditionTrack(
+                    deckId = DeckId.DECK_1,
+                    trackId = 1L,
+                    title = "T",
+                    source = source("a"),
+                    transientGrid = transient,
+                    startFrame = 90_000L,
+                )
+            }
+            assertEquals(AuditionOutcome.Started, outcome)
+            waitUntil(timeoutMs = 8_000) {
+                fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING
+            }
+            assertEquals(
+                transient,
+                fx.controller.state.value.decks.getValue(DeckId.DECK_1).beatGrid,
+                "the deck shows the in-editor grid",
+            )
+            // The sidecar is untouched: no owner document was written and the committed grid
+            // column is exactly what it was (the transient is one deck generation, AD-29).
+            val row = fx.analysisRepository.loadAnalysis(1L)!!
+            assertNull(row.ownerGridCalibrationDoc)
+            assertNull(row.ownerCueDoc)
+            assertEquals(committed, row.beatGrid)
+        } finally {
+            fx.deck.stop()
+        }
+    }
+
+    @Test
+    fun `Story 8_3 - auditioning the deck's own track restarts it at the cursor, never a play-pause toggle`() {
+        val fx = newScheduleController()
+        val committed = BeatGrid.fromBpm(128f, 48_000)
+        fx.analysisRepository.saveAnalysis(
+            1L,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 128f,
+                musicalKey = "8A",
+                beatGrid = committed,
+                decodedTotalFrames = 4_800_000L,
+                waveformOverview = listOf(0.25f, 0.5f),
+                structureFingerprint = StructureSignals.FINGERPRINT,
+                beatGridDoc = BeatGridDoc.encode(BeatGridDoc(committed.startFrame, committed.intervalFrames, 1f, BeatGridDoc.GridSource.BPM_FALLBACK)),
+            ),
+        )
+        try {
+            fx.controller.onTrackTap(DeckId.DECK_1, 1L, "T", source("a"))
+            waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId == 1L }
+            // The deck holds the track, STOPPED. A play/pause toggle (onTrackTap's first branch)
+            // would start it from frame 0 with no seek; the audition is a fresh load + seek.
+            assertEquals(DeckTransportState.STOPPED, fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState)
+            fx.audioEnginePort.resetRecording()
+
+            val outcome = kotlinx.coroutines.runBlocking {
+                fx.controller.onAuditionTrack(
+                    deckId = DeckId.DECK_1,
+                    trackId = 1L,
+                    title = "T",
+                    source = source("a"),
+                    transientGrid = null,
+                    startFrame = 180_000L,
+                )
+            }
+            assertEquals(AuditionOutcome.Started, outcome)
+            waitUntil(timeoutMs = 8_000) {
+                fx.controller.state.value.decks.getValue(DeckId.DECK_1).transportState == DeckTransportState.PLAYING
+            }
+            assertTrue(
+                fx.audioEnginePort.recordedCalls().contains("seekResetDeckPosition(${DeckId.DECK_1}, 180000)"),
+                "the restart seeks to the cursor",
+            )
+        } finally {
+            fx.deck.stop()
+        }
+    }
+
+    @Test
+    fun `Story 8_3 - the audition refuses an undecodable source without touching the deck`() {
+        val fx = newMixCycleController(decodePort = FakeDecodePort(decodable = false))
+        try {
+            val outcome = kotlinx.coroutines.runBlocking {
+                fx.controller.onAuditionTrack(
+                    deckId = DeckId.DECK_1,
+                    trackId = 1L,
+                    title = "T",
+                    source = source("a"),
+                    transientGrid = null,
+                    startFrame = 0L,
+                )
+            }
+            assertEquals(
+                AuditionOutcome.Refused(AuditionOutcome.Refused.Reason.UNDECODABLE),
+                outcome,
+            )
+            assertNull(fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId)
+            assertTrue(fx.audioEnginePort.recordedCalls().none { it.contains("useDecodedTrackSource") })
+        } finally {
+            fx.deck1.stop()
+            fx.deck2.stop()
+        }
+    }
+
+    @Test
+    fun `Story 8_3 - an audition load that never lands surfaces LOAD_FAILED`() {
+        val failingPort = object : DecodePort {
+            override fun canDecode(source: AudioSource): Boolean = true
+            override fun openDecoder(source: AudioSource): TrackDecoder = throw IllegalStateException("open failed")
+        }
+        val fx = newMixCycleController(decodePort = failingPort)
+        try {
+            val outcome = kotlinx.coroutines.runBlocking {
+                fx.controller.onAuditionTrack(
+                    deckId = DeckId.DECK_1,
+                    trackId = 1L,
+                    title = "T",
+                    source = source("a"),
+                    transientGrid = null,
+                    startFrame = 0L,
+                )
+            }
+            assertEquals(
+                AuditionOutcome.Refused(AuditionOutcome.Refused.Reason.LOAD_FAILED),
+                outcome,
+                "a load whose decoder never opens refuses with a reason, never hangs",
+            )
+            assertNull(fx.controller.state.value.decks.getValue(DeckId.DECK_1).nowPlayingTrackId)
+        } finally {
+            fx.deck1.stop()
+            fx.deck2.stop()
+        }
+    }
 }

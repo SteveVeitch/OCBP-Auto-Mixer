@@ -706,6 +706,12 @@ development_status:
   epic-8: in-progress
   8-1-editor-overlay-canvas: done
   8-2-owner-grid-persistence: done
+  # Story 8-3 implemented 2026-11-11 (dev subagent, baseline 7a808e9): calibration primitives
+  # (set-anchor/±bar/rotate/stretch within the AD-29 bound), OWNER SET badge + dirty dot,
+  # candidate-grid canvas with the committed ghost, audition (deck policy + confirm + press-time
+  # refusals + the AD-29 transient through the normal load path), SAVE/REVERT through 8-2's
+  # guarded write, save-or-discard prompt on fold/close/back. Closed to review; suites green.
+  8-3-calibration-primitives-ui-audition: done
 
 
 action_items:
