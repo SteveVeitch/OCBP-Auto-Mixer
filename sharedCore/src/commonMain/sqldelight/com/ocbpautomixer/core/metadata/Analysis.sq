@@ -89,3 +89,17 @@ selectByTrackId:
 SELECT track_id, bpm, musical_key, beat_grid_start_frame, beat_grid_interval_frames, waveform_overview, analysis_version, raw_bpm, decoded_total_frames, beat_grid_doc, outro_anatomy_doc, phrase_map_doc, structure_fingerprint
 FROM analysis
 WHERE track_id = ?;
+
+-- Story 8.1 (OGC FR-2/FR-13): additive, READ-ONLY bulk presence query for the owner grid/cue
+-- editor's entries — the track IDs whose committed row carries BOTH a waveform overview AND a
+-- committed grid AND a verified decoded length. The length is part of the gate because it is the
+-- canvas extent the editor renders against (a legacy row with waveform+grid but no verified
+-- length would show an enabled entry whose tap fails closed). The editor entries gate on this
+-- set (entries disabled while any piece is absent); opening or browsing never triggers analysis
+-- (AD-8) and the editor path never writes.
+selectTrackIdsWithWaveformAndGrid:
+SELECT track_id FROM analysis
+WHERE waveform_overview IS NOT NULL
+  AND beat_grid_start_frame IS NOT NULL
+  AND beat_grid_interval_frames IS NOT NULL
+  AND decoded_total_frames IS NOT NULL;

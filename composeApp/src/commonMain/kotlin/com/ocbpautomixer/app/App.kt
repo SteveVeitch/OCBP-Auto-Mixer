@@ -36,6 +36,15 @@ import com.ocbpautomixer.app.ui.UiShapes
 import com.ocbpautomixer.app.ui.UiSpacing
 import com.ocbpautomixer.app.ui.UiTheme
 import com.ocbpautomixer.app.ui.UiType
+import com.ocbpautomixer.app.ui.editor.EditorBackHandler
+import com.ocbpautomixer.app.ui.editor.EditorInputBlocker
+import com.ocbpautomixer.app.ui.editor.EditorOverlay
+import com.ocbpautomixer.app.ui.editor.EditorPresentation
+import com.ocbpautomixer.app.ui.editor.EditorSnapshot
+import com.ocbpautomixer.app.ui.editor.buildEditorSnapshot
+import com.ocbpautomixer.app.ui.editor.editorClosesOn
+import com.ocbpautomixer.app.ui.editor.editorPresentation
+import com.ocbpautomixer.app.ui.editor.editorClosesOn
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.EqBand
 import com.ocbpautomixer.core.core.MixerController
@@ -84,7 +93,16 @@ private enum class AppScreen {
  * deck-related state directly. Replaces Story 2.3's `audioEngine`/`decodePort` params and Story
  * 2.4's `trackAnalysisResolver` param — all three are now constructed once, alongside `Deck`, by
  * the composition root (`MainActivity.kt`/`main.kt`) and wired into a single `MixerController`.
+ *
+ * Story 8.1 (UX-DR26/OGC FR-2): the Owner Grid/Cue Editor's Editor Overlay is managed HERE —
+ * Settings-style root state (a trackId-keyed open record + one-shot snapshot) rendered as an
+ * in-place modal sheet over whichever screen is active, per the folded-crossfader overlay
+ * precedent.
  */
+
+/** Story 8.1: what the composition root remembers about an open editor — the track it opened for. */
+private data class EditorTrackRef(val trackId: Long, val title: String)
+
 @Composable
 fun App(
     libraryPicker: LibraryPicker,
@@ -195,6 +213,35 @@ fun App(
             }
         }
     }
+    // Story 8.1 (UX-DR26/OGC FR-2): the Editor Overlay's open state — trackId-keyed
+    // (Settings-style root state) plus the one-shot snapshot it renders. Snapshot-at-open: ONE
+    // `loadAnalysis` call keyed on the opened trackId, mirroring the per-deck fetch above
+    // (null-first fail-closed, `Dispatchers.Default` + runCatching, re-key pattern) — the
+    // overlay never re-renders on deck state changes (no live-follow; deck transitions neither
+    // repaint nor close it) and never triggers analysis (AD-8).
+    var editorTrack by remember { mutableStateOf<EditorTrackRef?>(null) }
+    var editorSnapshot by remember { mutableStateOf<EditorSnapshot?>(null) }
+    LaunchedEffect(editorTrack?.trackId) {
+        val ref = editorTrack
+        if (ref == null) {
+            editorSnapshot = null
+            return@LaunchedEffect
+        }
+        editorSnapshot = null
+        val snapshot = withContext(Dispatchers.Default) {
+            runCatching { analysisRepository.loadAnalysis(ref.trackId) }
+                .getOrNull()
+                ?.let { analysis -> buildEditorSnapshot(ref.trackId, ref.title, analysis) }
+        }
+        editorSnapshot = snapshot
+        if (editorPresentation(ref.trackId, snapshot) == EditorPresentation.Loading) {
+            // Fail-closed: the row cannot render an editor (presence drifted between the entry
+            // gate and the fetch, a degenerate grid, a missing verified length) — never a stuck
+            // invisible blocker, never a broken overlay. Nothing was written; the owner simply
+            // stays where they were.
+            editorTrack = null
+        }
+    }
     // Story 2.10 (AC-1): which deck the Library load flow targets — set by the deck's own Load
     // button before navigating to the Library screen, consumed by onTrackTap (dispatch + new-load
     // check) and LibraryScreen's now-playing highlight. Defaults to Deck 1 (the pre-2.10 behavior).
@@ -203,6 +250,20 @@ fun App(
     // deck's "Load" affordance and returned from either automatically (after a track loads) or
     // via LibraryScreen's own "Back to Mixer" button.
     var screen by remember { mutableStateOf(AppScreen.MIXER) }
+    // Story 8.1: bulk presence for the library rows' editor entries — re-fetched whenever the
+    // rendered library view changes (filter, ingest, reload tick) AND on every library
+    // re-entry, so a row whose analysis completes in the background picks up its entry the
+    // next time the library view is shown (review: the deck entry re-keys on (trackId, bpm)
+    // and enables promptly; the library rows re-key on the view instead). Fail-closed: a
+    // failed query leaves the set empty (every entry disabled) — decode/row failures never
+    // enable an entry.
+    var editorPresentTrackIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    LaunchedEffect(listByFilter, tracksLoaded, screen) {
+        if (!tracksLoaded) return@LaunchedEffect
+        editorPresentTrackIds = withContext(Dispatchers.Default) {
+            runCatching { analysisRepository.trackIdsWithWaveformAndGrid() }.getOrDefault(emptySet())
+        }
+    }
     var userSelectedViewState by remember { mutableStateOf(MixerViewState.UNFOLDED) }
     val viewState = rememberMixerViewState(userSelectedViewState)
     // Story 2.22 (AC-5): surface the resolved view state to the composition root so the desktop
@@ -210,11 +271,34 @@ fun App(
     LaunchedEffect(viewState) {
         onViewStateChanged?.invoke(viewState)
     }
+    // Story 8.1 (I/O matrix): a view-state change to folded closes the overlay cleanly — no
+    // prompt, because 8.1 has no unsaved edits to lose (Story 8.2 owns save-or-discard). The
+    // FOLDED decision lives in the model's [editorClosesOn] so it stays unit-tested (the
+    // windowSizeFor precedent — App itself has no composable harness).
+    LaunchedEffect(viewState) {
+        if (editorClosesOn(viewState) && editorTrack != null) {
+            editorTrack = null
+            editorSnapshot = null
+        }
+    }
     LaunchedEffect(Unit) {
         // review, code review 2026-08-15: restores the pre-Story-2.5 user-visible feedback for an
         // audio-engine start failure (previously `message = "Could not start the audio engine."`
         // was lost when the LaunchedEffect poller was replaced by mixerController.start()).
         mixerController.start(onEngineStartFailed = { message = "Could not start the audio engine." })
+    }
+
+    /**
+     * Story 8.1 (UX-DR26/OGC FR-2): opens the Editor Overlay for a track — the composition
+     * root's trackId-keyed open record; the one-shot snapshot fetch is the LaunchedEffect above.
+     */
+    fun openEditor(trackId: Long, title: String) {
+        editorTrack = EditorTrackRef(trackId = trackId, title = title)
+    }
+
+    fun closeEditor() {
+        editorTrack = null
+        editorSnapshot = null
     }
 
     fun onTrackTap(track: LibraryTrack) {
@@ -469,247 +553,297 @@ fun App(
         // self-inset the TOP edge (statusBarsPadding in MixerScreen/LibraryScreen) - the matching
         // bottom inset belongs here, once, so every screen clears the system icon bar by exactly
         // its own height and nothing has to be nudged by hand. Zero on desktop (no insets).
-        Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
-            // Re-grant flag (AC-1, UX-DR24): failure-token border + glyph, no fills — visible above
-            // both the browse list and the empty state, never silently dropped. Tapping it re-runs
-            // the existing grant flow; a successful grant clears the flag (persistConfig).
-            // review, Story 1.6 code review: suppressed while Settings is open — the `when` block
-            // below checks `showSettings` first, so a staged grant from tapping this banner would
-            // otherwise never visibly render (GrantProposal's branch is unreachable behind Settings).
-            if (grantBroken && pendingGrant == null && !showSettings) {
-                ReGrantBanner(
-                    onClick = ::pickAndStage,
-                    modifier = Modifier.padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S3),
-                )
-            }
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                when {
-                    // Story 2.6 (AD-19): Mixer is the default/root screen — checked first so every
-                    // other branch below (unchanged from Story 1.x/2.x) only ever evaluates while
-                    // screen == AppScreen.LIBRARY.
-                    screen == AppScreen.MIXER -> {
-                        // Story 2.20 (AC-5): resolves which deck the shared Play/Pause/Stop
-                        // control acts on (unfolded only - the folded branch inside MixerScreen
-                        // itself always targets Deck 1 directly, never this resolution).
-                        val sharedTransportDeckId = mixerState.resolveSharedTransportDeck()
-                        MixerScreen(
-                            viewState = viewState,
-                            viewStateSelectable = MixerViewStateSelectable,
-                            onViewStateSelect = { userSelectedViewState = it },
-                            deck1 = deck1State,
-                            deck2 = deck2State,
-                            // Story 2.20 review (deck-switch affordance): the tapped deck's header aims
-                            // the shared transport at that deck via MixerState.transportTargetDeckId
-                            // (memoized per deck id; DeckId is a stable enum so equality is fine). The
-                            // same deck's header shows the target state through its own true-state flag
-                            // (isTransportTargeted), keeping the target selection a pure projection.
-                            sharedTransportTargetDeckId = mixerState.transportTargetDeckId,
-                            onSelectTransportDeck1 = { mixerController.onSelectTransportDeck(DeckId.DECK_1) },
-                            onSelectTransportDeck2 = { mixerController.onSelectTransportDeck(DeckId.DECK_2) },
-                            // Story 2.30 (request 12): manual click-to-sync — a thin dispatch, the
-                            // reducer owns the no-op guards (target-is-playing / missing BPM) and
-                            // the lockedTempo math.
-                            onSyncToPlayingDeck1 = { mixerController.onSyncToPlaying(DeckId.DECK_1) },
-                            onSyncToPlayingDeck2 = { mixerController.onSyncToPlaying(DeckId.DECK_2) },
-                            onLoadDeck1 = {
-                                if (tracksLoaded) {
-                                    loadTargetDeck = DeckId.DECK_1
-                                    screen = AppScreen.LIBRARY
-                                }
-                            },
-                            onLoadDeck2 = {
-                                if (tracksLoaded) {
-                                    loadTargetDeck = DeckId.DECK_2
-                                    screen = AppScreen.LIBRARY
-                                }
-                            },
-                            // Story 2.20: Deck 1's own direct Play/Stop wiring survives — still needed
-                            // by MixerScreen's folded branch, which always targets Deck 1 directly.
-                            onPlayPauseDeck1 = { mixerController.onPlayPause(DeckId.DECK_1) },
-                            onStopDeck1 = { mixerController.onStop(DeckId.DECK_1) },
-                            onEqChangedDeck1 = { band, value -> mixerController.onEqChanged(DeckId.DECK_1, band, value) },
-                            onGainChangedDeck1 = { value -> mixerController.onGainChanged(DeckId.DECK_1, value) },
-                            onTempoChangedDeck1 = { value -> mixerController.onTempoChanged(DeckId.DECK_1, value) },
-                            onSpeedBumpDeck1 = { delta -> mixerController.onSpeedBump(DeckId.DECK_1, delta) },
-                            onJogNudgeDeck1 = { delta -> mixerController.onJogNudge(DeckId.DECK_1, delta) },
-                            onSeekRequestedDeck1 = { frame -> mixerController.onSeekRequested(DeckId.DECK_1, frame) },
-                            onEqChangedDeck2 = { band, value -> mixerController.onEqChanged(DeckId.DECK_2, band, value) },
-                            onGainChangedDeck2 = { value -> mixerController.onGainChanged(DeckId.DECK_2, value) },
-                            onTempoChangedDeck2 = { value -> mixerController.onTempoChanged(DeckId.DECK_2, value) },
-                            onSpeedBumpDeck2 = { delta -> mixerController.onSpeedBump(DeckId.DECK_2, delta) },
-                            onJogNudgeDeck2 = { delta -> mixerController.onJogNudge(DeckId.DECK_2, delta) },
-                            onSeekRequestedDeck2 = { frame -> mixerController.onSeekRequested(DeckId.DECK_2, frame) },
-                            masterVolume = mixerState.masterVolume,
-                            onMasterVolumeChanged = mixerController::onMasterVolumeChanged,
-                            crossfader = mixerState.crossfader,
-                            onCrossfaderChanged = mixerController::onCrossfaderChanged,
-                            // Story 3.4 Task 7: fade-length chips — pure projection + command dispatch.
-                            mixWindowBars = mixerState.mixWindowBars,
-                            onMixWindowChanged = mixerController::onMixWindowChanged,
-                            // Story 2.20 (AC-4/AC-5): the one shared transport cluster (unfolded) — a
-                            // null sharedTransportDeckId is a genuine no-op (AC-6), never an undefined
-                            // dispatch. Skip is the single shared callback for BOTH view states -
-                            // onSkip() was already deck-agnostic since Story 3.6.
-                            sharedTransportState = sharedTransportDeckId?.let { mixerState.decks[it] },
-                            onSharedPlayPause = { sharedTransportDeckId?.let { mixerController.onPlayPause(it) } },
-                            onSharedStop = { sharedTransportDeckId?.let { mixerController.onStop(it) } },
-                            onSkip = mixerController::onSkip,
-                            libraryScanning = scanningLibrary,
-                            libraryScanProcessed = libraryScanProcessed,
-                            libraryScanTotal = libraryScanTotal,
-                            onScanLibrary = ::onScanLibrary,
-                            // Story 5-4: waveform bins for both decks (sidecar display data).
-                            deck1Waveform = deck1Waveform,
-                            deck2Waveform = deck2Waveform,
-                            // Story 7.5 (AD-35): the committed blend-timing projections —
-                            // source-frame S/A/E per deck, side-band from the controller.
-                            deck1BlendMarkers = blendTimingMarkers[DeckId.DECK_1],
-                            deck2BlendMarkers = blendTimingMarkers[DeckId.DECK_2],
-                            // Story 2.27: one-touch Reset Decks — the controller interrupts any
-                            // armed transition, tears down both decks, and dispatches
-                            // Command.ResetDecks (master volume / mix window survive; auto-DJ is
-                            // deterministically disengaged by the reducer, review decision 2026-09-15).
-                            onResetDecks = { mixerController.onResetDecks() },
-                            // Story 5.10: AUTO MIX toggle — pure projection of the engaged flag
-                            // plus the single toggle entry point (onToggleAutoDj). Disabling lets a
-                            // windowed transition finish but starts no new cycle; enabling re-arms
-                            // immediately from the playing deck (AC-2/AC-3).
-                            autoDjEngaged = mixerState.autoDjEngaged,
-                            onToggleAutoDj = mixerController::onToggleAutoDj,
-                            // Story 5.10 review (decision 2026-10-10): pure projection of the
-                            // transient engaged-but-waiting flag (HELD / both decks PLAYING on a
-                            // fresh enable) — surfaces a visible wait on the toggle.
-                            autoDjWaiting = mixerState.autoDjPendingFreeDeck,
-                            // Story 5.11 (FR-2.6): per-deck START/STOP + CUE — visible while auto-DJ is
-                            // DISENGAGED (control-mode gate, D3/D4). Deck-scoped callbacks: the
-                            // controller already resolves the deck id, so the gate inside each
-                            // DeckColumn just needs these three.
-                            onStartStopDeck1 = { mixerController.onStartStop(DeckId.DECK_1) },
-                            onCuePressedDeck1 = { mixerController.onCuePressed(DeckId.DECK_1) },
-                            onCueReleasedDeck1 = { mixerController.onCueReleased(DeckId.DECK_1) },
-                            onStartStopDeck2 = { mixerController.onStartStop(DeckId.DECK_2) },
-                            onCuePressedDeck2 = { mixerController.onCuePressed(DeckId.DECK_2) },
-                            onCueReleasedDeck2 = { mixerController.onCueReleased(DeckId.DECK_2) },
-                        )
-                    }
+        // Story 8.1: a Box wraps this Column so the Editor Overlay (below) can cover the whole
+        // app root — banner and message rows included — while it owns input.
+        Box(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Re-grant flag (AC-1, UX-DR24): failure-token border + glyph, no fills — visible above
+                // both the browse list and the empty state, never silently dropped. Tapping it re-runs
+                // the existing grant flow; a successful grant clears the flag (persistConfig).
+                // review, Story 1.6 code review: suppressed while Settings is open — the `when` block
+                // below checks `showSettings` first, so a staged grant from tapping this banner would
+                // otherwise never visibly render (GrantProposal's branch is unreachable behind Settings).
+                if (grantBroken && pendingGrant == null && !showSettings) {
+                    ReGrantBanner(
+                        onClick = ::pickAndStage,
+                        modifier = Modifier.padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S3),
+                    )
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when {
+                        // Story 2.6 (AD-19): Mixer is the default/root screen — checked first so every
+                        // other branch below (unchanged from Story 1.x/2.x) only ever evaluates while
+                        // screen == AppScreen.LIBRARY.
+                        screen == AppScreen.MIXER -> {
+                            // Story 2.20 (AC-5): resolves which deck the shared Play/Pause/Stop
+                            // control acts on (unfolded only - the folded branch inside MixerScreen
+                            // itself always targets Deck 1 directly, never this resolution).
+                            val sharedTransportDeckId = mixerState.resolveSharedTransportDeck()
+                            MixerScreen(
+                                viewState = viewState,
+                                viewStateSelectable = MixerViewStateSelectable,
+                                onViewStateSelect = { userSelectedViewState = it },
+                                deck1 = deck1State,
+                                deck2 = deck2State,
+                                // Story 2.20 review (deck-switch affordance): the tapped deck's header aims
+                                // the shared transport at that deck via MixerState.transportTargetDeckId
+                                // (memoized per deck id; DeckId is a stable enum so equality is fine). The
+                                // same deck's header shows the target state through its own true-state flag
+                                // (isTransportTargeted), keeping the target selection a pure projection.
+                                sharedTransportTargetDeckId = mixerState.transportTargetDeckId,
+                                onSelectTransportDeck1 = { mixerController.onSelectTransportDeck(DeckId.DECK_1) },
+                                onSelectTransportDeck2 = { mixerController.onSelectTransportDeck(DeckId.DECK_2) },
+                                // Story 2.30 (request 12): manual click-to-sync — a thin dispatch, the
+                                // reducer owns the no-op guards (target-is-playing / missing BPM) and
+                                // the lockedTempo math.
+                                onSyncToPlayingDeck1 = { mixerController.onSyncToPlaying(DeckId.DECK_1) },
+                                onSyncToPlayingDeck2 = { mixerController.onSyncToPlaying(DeckId.DECK_2) },
+                                onLoadDeck1 = {
+                                    if (tracksLoaded) {
+                                        loadTargetDeck = DeckId.DECK_1
+                                        screen = AppScreen.LIBRARY
+                                    }
+                                },
+                                onLoadDeck2 = {
+                                    if (tracksLoaded) {
+                                        loadTargetDeck = DeckId.DECK_2
+                                        screen = AppScreen.LIBRARY
+                                    }
+                                },
+                                // Story 2.20: Deck 1's own direct Play/Stop wiring survives — still needed
+                                // by MixerScreen's folded branch, which always targets Deck 1 directly.
+                                onPlayPauseDeck1 = { mixerController.onPlayPause(DeckId.DECK_1) },
+                                onStopDeck1 = { mixerController.onStop(DeckId.DECK_1) },
+                                onEqChangedDeck1 = { band, value -> mixerController.onEqChanged(DeckId.DECK_1, band, value) },
+                                onGainChangedDeck1 = { value -> mixerController.onGainChanged(DeckId.DECK_1, value) },
+                                onTempoChangedDeck1 = { value -> mixerController.onTempoChanged(DeckId.DECK_1, value) },
+                                onSpeedBumpDeck1 = { delta -> mixerController.onSpeedBump(DeckId.DECK_1, delta) },
+                                onJogNudgeDeck1 = { delta -> mixerController.onJogNudge(DeckId.DECK_1, delta) },
+                                onSeekRequestedDeck1 = { frame -> mixerController.onSeekRequested(DeckId.DECK_1, frame) },
+                                onEqChangedDeck2 = { band, value -> mixerController.onEqChanged(DeckId.DECK_2, band, value) },
+                                onGainChangedDeck2 = { value -> mixerController.onGainChanged(DeckId.DECK_2, value) },
+                                onTempoChangedDeck2 = { value -> mixerController.onTempoChanged(DeckId.DECK_2, value) },
+                                onSpeedBumpDeck2 = { delta -> mixerController.onSpeedBump(DeckId.DECK_2, delta) },
+                                onJogNudgeDeck2 = { delta -> mixerController.onJogNudge(DeckId.DECK_2, delta) },
+                                onSeekRequestedDeck2 = { frame -> mixerController.onSeekRequested(DeckId.DECK_2, frame) },
+                                masterVolume = mixerState.masterVolume,
+                                onMasterVolumeChanged = mixerController::onMasterVolumeChanged,
+                                crossfader = mixerState.crossfader,
+                                onCrossfaderChanged = mixerController::onCrossfaderChanged,
+                                // Story 3.4 Task 7: fade-length chips — pure projection + command dispatch.
+                                mixWindowBars = mixerState.mixWindowBars,
+                                onMixWindowChanged = mixerController::onMixWindowChanged,
+                                // Story 2.20 (AC-4/AC-5): the one shared transport cluster (unfolded) — a
+                                // null sharedTransportDeckId is a genuine no-op (AC-6), never an undefined
+                                // dispatch. Skip is the single shared callback for BOTH view states -
+                                // onSkip() was already deck-agnostic since Story 3.6.
+                                sharedTransportState = sharedTransportDeckId?.let { mixerState.decks[it] },
+                                onSharedPlayPause = { sharedTransportDeckId?.let { mixerController.onPlayPause(it) } },
+                                onSharedStop = { sharedTransportDeckId?.let { mixerController.onStop(it) } },
+                                onSkip = mixerController::onSkip,
+                                libraryScanning = scanningLibrary,
+                                libraryScanProcessed = libraryScanProcessed,
+                                libraryScanTotal = libraryScanTotal,
+                                onScanLibrary = ::onScanLibrary,
+                                // Story 5-4: waveform bins for both decks (sidecar display data).
+                                deck1Waveform = deck1Waveform,
+                                deck2Waveform = deck2Waveform,
+                                // Story 7.5 (AD-35): the committed blend-timing projections —
+                                // source-frame S/A/E per deck, side-band from the controller.
+                                deck1BlendMarkers = blendTimingMarkers[DeckId.DECK_1],
+                                deck2BlendMarkers = blendTimingMarkers[DeckId.DECK_2],
+                                // Story 2.27: one-touch Reset Decks — the controller interrupts any
+                                // armed transition, tears down both decks, and dispatches
+                                // Command.ResetDecks (master volume / mix window survive; auto-DJ is
+                                // deterministically disengaged by the reducer, review decision 2026-09-15).
+                                onResetDecks = { mixerController.onResetDecks() },
+                                // Story 5.10: AUTO MIX toggle — pure projection of the engaged flag
+                                // plus the single toggle entry point (onToggleAutoDj). Disabling lets a
+                                // windowed transition finish but starts no new cycle; enabling re-arms
+                                // immediately from the playing deck (AC-2/AC-3).
+                                autoDjEngaged = mixerState.autoDjEngaged,
+                                onToggleAutoDj = mixerController::onToggleAutoDj,
+                                // Story 5.10 review (decision 2026-10-10): pure projection of the
+                                // transient engaged-but-waiting flag (HELD / both decks PLAYING on a
+                                // fresh enable) — surfaces a visible wait on the toggle.
+                                autoDjWaiting = mixerState.autoDjPendingFreeDeck,
+                                // Story 5.11 (FR-2.6): per-deck START/STOP + CUE — visible while auto-DJ is
+                                // DISENGAGED (control-mode gate, D3/D4). Deck-scoped callbacks: the
+                                // controller already resolves the deck id, so the gate inside each
+                                // DeckColumn just needs these three.
+                                onStartStopDeck1 = { mixerController.onStartStop(DeckId.DECK_1) },
+                                onCuePressedDeck1 = { mixerController.onCuePressed(DeckId.DECK_1) },
+                                onCueReleasedDeck1 = { mixerController.onCueReleased(DeckId.DECK_1) },
+                                onStartStopDeck2 = { mixerController.onStartStop(DeckId.DECK_2) },
+                                onCuePressedDeck2 = { mixerController.onCuePressed(DeckId.DECK_2) },
+                                onCueReleasedDeck2 = { mixerController.onCueReleased(DeckId.DECK_2) },
+                                // Story 8.1 (UX-DR26/OGC FR-2): the decks' editor entries open the
+                                // overlay on the loaded track (snapshot at open carries its title).
+                                onOpenEditorDeck1 = {
+                                    deck1State.nowPlayingTrackId?.let { trackId ->
+                                        openEditor(trackId, deck1State.nowPlayingTitle ?: "")
+                                    }
+                                },
+                                onOpenEditorDeck2 = {
+                                    deck2State.nowPlayingTrackId?.let { trackId ->
+                                        openEditor(trackId, deck2State.nowPlayingTitle ?: "")
+                                    }
+                                },
+                            )
+                        }
 
-                    !tracksLoaded -> Unit
+                        !tracksLoaded -> Unit
 
-                    // Story 1.6: Settings takes priority over everything except the loading gate —
-                    // reachable from LibraryScreen's app-bar entry point.
-                    showSettings -> SettingsScreen(
-                        libraryLocation = libraryLocation,
-                        managedFolderName = managedFolderName,
-                        saving = renaming,
-                        errorMessage = settingsError,
-                        analysisRange = analysisRange,
-                        onAnalysisRangeSelected = { range ->
-                            analysisRange = range
-                            // Code review 2026-09-02 (Blind Hunter): mirrors onSave's own
-                            // failure-surfacing convention below - a bare runCatching previously
-                            // swallowed a save failure silently, leaving the UI showing a selection
-                            // that would revert with no indication anything went wrong on restart.
-                            val saved = runCatching { configStore.save(configStore.load().copy(analysisRange = range)) }
-                            settingsError = if (saved.isFailure) "Couldn't save the analysis range. Try again." else ""
-                        },
-                        onSave = { raw ->
-                            when (val validation = validateManagedFolderName(raw)) {
-                                is NameValidationResult.Invalid -> settingsError = validation.reason
-                                is NameValidationResult.Valid -> {
-                                    val newName = validation.trimmed
-                                    when {
-                                        newName == managedFolderName -> {
-                                            showSettings = false
-                                            settingsError = ""
-                                        }
-                                        // Edge case (AC-3): a dead grant has no live root to rename
-                                        // against — Settings stays honest but Save requires a live root.
-                                        grantBroken -> settingsError =
-                                            "This folder was unlinked — tap to re-grant access before renaming."
-                                        libraryLocation.isNullOrBlank() -> settingsError =
-                                            "Grant a library folder first."
-                                        else -> {
-                                            settingsError = ""
-                                            renaming = true
-                                            applyManagedFolderRename(newName) { success, error ->
-                                                renaming = false
-                                                if (success) {
-                                                    showSettings = false
-                                                } else {
-                                                    settingsError = error
+                        // Story 1.6: Settings takes priority over everything except the loading gate —
+                        // reachable from LibraryScreen's app-bar entry point.
+                        showSettings -> SettingsScreen(
+                            libraryLocation = libraryLocation,
+                            managedFolderName = managedFolderName,
+                            saving = renaming,
+                            errorMessage = settingsError,
+                            analysisRange = analysisRange,
+                            onAnalysisRangeSelected = { range ->
+                                analysisRange = range
+                                // Code review 2026-09-02 (Blind Hunter): mirrors onSave's own
+                                // failure-surfacing convention below - a bare runCatching previously
+                                // swallowed a save failure silently, leaving the UI showing a selection
+                                // that would revert with no indication anything went wrong on restart.
+                                val saved = runCatching { configStore.save(configStore.load().copy(analysisRange = range)) }
+                                settingsError = if (saved.isFailure) "Couldn't save the analysis range. Try again." else ""
+                            },
+                            onSave = { raw ->
+                                when (val validation = validateManagedFolderName(raw)) {
+                                    is NameValidationResult.Invalid -> settingsError = validation.reason
+                                    is NameValidationResult.Valid -> {
+                                        val newName = validation.trimmed
+                                        when {
+                                            newName == managedFolderName -> {
+                                                showSettings = false
+                                                settingsError = ""
+                                            }
+                                            // Edge case (AC-3): a dead grant has no live root to rename
+                                            // against — Settings stays honest but Save requires a live root.
+                                            grantBroken -> settingsError =
+                                                "This folder was unlinked — tap to re-grant access before renaming."
+                                            libraryLocation.isNullOrBlank() -> settingsError =
+                                                "Grant a library folder first."
+                                            else -> {
+                                                settingsError = ""
+                                                renaming = true
+                                                applyManagedFolderRename(newName) { success, error ->
+                                                    renaming = false
+                                                    if (success) {
+                                                        showSettings = false
+                                                    } else {
+                                                        settingsError = error
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
+                            },
+                            onBack = {
+                                showSettings = false
+                                settingsError = ""
+                            },
+                            // Story 5.9 (AC-5): theme selector — immediate apply + persist, matching
+                            // the analysisRange pattern above (no separate Save step).
+                            themePreference = themePreference,
+                            onThemeSelected = { pref ->
+                                themePreference = pref
+                                // Review patch 2: mirror analysisRange's else-"" pattern so a stale
+                                // folder-rename error is cleared on a successful theme tap, and a
+                                // theme-save failure surfaces immediately (same error slot, consistent
+                                // with the rest of this screen's single-error-slot convention).
+                                val saved = runCatching { configStore.save(configStore.load().copy(themePreference = pref)) }
+                                settingsError = if (saved.isFailure) "Couldn't save the theme. Try again." else ""
+                            },
+                        )
+
+                        pendingGrant != null -> {
+                            // User requested: stop creating the managed "OCBP Auto Mixer Files" folder.
+                            // Index the granted folder as-is immediately (treat grant like "keep existing structure").
+                            val grant = pendingGrant
+                            if (grant != null) {
+                                stageGrant(null)
+                                startIngest(grant.audioSources)
+                                persistConfig(configStore, grant, managedFolderName)
+                                libraryLocation = grant.identifier
                             }
-                        },
-                        onBack = {
-                            showSettings = false
-                            settingsError = ""
-                        },
-                        // Story 5.9 (AC-5): theme selector — immediate apply + persist, matching
-                        // the analysisRange pattern above (no separate Save step).
-                        themePreference = themePreference,
-                        onThemeSelected = { pref ->
-                            themePreference = pref
-                            // Review patch 2: mirror analysisRange's else-"" pattern so a stale
-                            // folder-rename error is cleared on a successful theme tap, and a
-                            // theme-save failure surfaces immediately (same error slot, consistent
-                            // with the rest of this screen's single-error-slot convention).
-                            val saved = runCatching { configStore.save(configStore.load().copy(themePreference = pref)) }
-                            settingsError = if (saved.isFailure) "Couldn't save the theme. Try again." else ""
-                        },
-                    )
-
-                    pendingGrant != null -> {
-                        // User requested: stop creating the managed "OCBP Auto Mixer Files" folder.
-                        // Index the granted folder as-is immediately (treat grant like "keep existing structure").
-                        val grant = pendingGrant
-                        if (grant != null) {
-                            stageGrant(null)
-                            startIngest(grant.audioSources)
-                            persistConfig(configStore, grant, managedFolderName)
-                            libraryLocation = grant.identifier
                         }
+
+                        librarySize == 0L -> EmptyLibraryState(onAddLibrary = ::pickAndStage)
+
+                        filter.isActive && listByFilter.first == filter && listByFilter.second.isEmpty() -> FilterEmptyState(
+                            filter = filter,
+                            onIncludeAll = { setFilter(filter.cleared()) },
+                        )
+
+                        // Re-query in flight for the selected filter: show a loading placeholder rather
+                        // than the previous filter's rows (review P2) — never a stale list, never blank.
+                        listByFilter.first != filter -> LibraryLoading()
+
+                        else -> LibraryScreen(
+                            tracks = listByFilter.second,
+                            options = filterOptions,
+                            filter = filter,
+                            onFilterChange = ::setFilter,
+                            onAddLibrary = ::pickAndStage,
+                            onOpenSettings = { showSettings = true },
+                            onBackToMixer = { screen = AppScreen.MIXER },
+                            // Story 2.10 (AC-1): the now-playing highlight follows the deck the load
+                            // flow is targeting — not a hardcoded Deck 1.
+                            nowPlayingTrackId = when (loadTargetDeck) {
+                                DeckId.DECK_1 -> deck1State.nowPlayingTrackId
+                                DeckId.DECK_2 -> deck2State.nowPlayingTrackId
+                            },
+                            onTrackTap = ::onTrackTap,
+                            // Story 8.1 (UX-DR26/OGC FR-2): the library rows' editor entries gate
+                            // on the bulk presence set; opening carries the row's own title.
+                            // Review: both the entries and the open callback are gated on the
+                            // view state — the folded view hosts no editor entry anywhere
+                            // (UX-DR19/20), and an open must not start from a fold (one pure
+                            // rule in [editorClosesOn]).
+                            editorPresentTrackIds = editorPresentTrackIds,
+                            onOpenEditor = { track ->
+                                if (!editorClosesOn(viewState)) openEditor(track.id, track.title)
+                            },
+                            editorEntriesVisible = !editorClosesOn(viewState),
+                        )
                     }
-
-                    librarySize == 0L -> EmptyLibraryState(onAddLibrary = ::pickAndStage)
-
-                    filter.isActive && listByFilter.first == filter && listByFilter.second.isEmpty() -> FilterEmptyState(
-                        filter = filter,
-                        onIncludeAll = { setFilter(filter.cleared()) },
-                    )
-
-                    // Re-query in flight for the selected filter: show a loading placeholder rather
-                    // than the previous filter's rows (review P2) — never a stale list, never blank.
-                    listByFilter.first != filter -> LibraryLoading()
-
-                    else -> LibraryScreen(
-                        tracks = listByFilter.second,
-                        options = filterOptions,
-                        filter = filter,
-                        onFilterChange = ::setFilter,
-                        onAddLibrary = ::pickAndStage,
-                        onOpenSettings = { showSettings = true },
-                        onBackToMixer = { screen = AppScreen.MIXER },
-                        // Story 2.10 (AC-1): the now-playing highlight follows the deck the load
-                        // flow is targeting — not a hardcoded Deck 1.
-                        nowPlayingTrackId = when (loadTargetDeck) {
-                            DeckId.DECK_1 -> deck1State.nowPlayingTrackId
-                            DeckId.DECK_2 -> deck2State.nowPlayingTrackId
-                        },
-                        onTrackTap = ::onTrackTap,
+                }
+                if (message.isNotEmpty()) {
+                    Text(
+                        text = message,
+                        color = UiColors.InkSecondary,
+                        style = UiType.Meta,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S2),
                     )
                 }
             }
-            if (message.isNotEmpty()) {
-                Text(
-                    text = message,
-                    color = UiColors.InkSecondary,
-                    style = UiType.Meta,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S2),
-                )
+            // Story 8.1 (UX-DR26): the Editor Overlay — an in-place modal sheet over the whole app
+            // root (banner and message rows included), per the folded-crossfader overlay precedent.
+            // While open it owns input (the surface beneath is not gesture-targetable, UX-DR26) and
+            // the live set continues unimpeded underneath; it is keyed to the track it opened for
+            // (the snapshot never re-renders on deck state changes). The render decision is the
+            // model's [editorPresentation] — Closed renders nothing, Loading renders the
+            // transparent blocker (a fetch in flight, or a snapshot about to auto-close), Open
+            // renders the overlay — reviewed so the fail-closed pairing stays unit-tested.
+            // Review: Android system back while open dismisses the modal instead of
+            // backgrounding/exiting the app (the EditorBackHandler expect/actual seam — enabled
+            // only while a request exists; desktop has no back affordance and CLOSE owns it).
+            EditorBackHandler(enabled = editorTrack != null, onBack = ::closeEditor)
+            when (val presentation = editorPresentation(editorTrack?.trackId, editorSnapshot)) {
+                EditorPresentation.Closed -> Unit
+                EditorPresentation.Loading -> {
+                    // The one-shot snapshot fetch is in flight — a transparent blocker keeps the
+                    // "overlay opening" moment atomic (the surface beneath is already not
+                    // gesture-targetable). A snapshot that cannot render auto-closes in the
+                    // fetch effect instead of leaving a permanent invisible blocker.
+                    EditorInputBlocker(modifier = Modifier.fillMaxSize())
+                }
+                is EditorPresentation.Open -> EditorOverlay(snapshot = presentation.snapshot, onClose = ::closeEditor)
             }
         }
     }

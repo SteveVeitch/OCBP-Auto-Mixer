@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -23,12 +24,14 @@ import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ocbpautomixer.app.ui.UiColors
 import com.ocbpautomixer.app.ui.UiShapes
 import com.ocbpautomixer.app.ui.UiSpacing
 import com.ocbpautomixer.app.ui.UiType
+import com.ocbpautomixer.app.ui.editor.EditorEntryIconButton
 import com.ocbpautomixer.core.metadata.FilterDimension
 import com.ocbpautomixer.core.metadata.LibraryFilter
 import com.ocbpautomixer.core.metadata.LibraryFilterOptions
@@ -55,6 +58,18 @@ fun LibraryScreen(
     onBackToMixer: () -> Unit,
     nowPlayingTrackId: Long? = null,
     onTrackTap: (LibraryTrack) -> Unit = {},
+    // Story 8.1 (UX-DR26/OGC FR-2): the trailing per-row edit-grid entry. Enabled only while the
+    // row's track is in [editorPresentTrackIds] (the bulk presence query: waveform AND committed
+    // grid present); a row absent from the set renders the entry visibly disabled — decode/row
+    // failures fail closed (an empty set disables every entry). Defaulted so pre-existing call
+    // sites compile unchanged.
+    editorPresentTrackIds: Set<Long> = emptySet(),
+    onOpenEditor: (LibraryTrack) -> Unit = {},
+    // Review (UX-DR19/20 frozen AC): the folded view hosts no editor entry anywhere — the caller
+    // removes the entries entirely when false (folding while the library is on screen must leave
+    // no entry that could open the overlay inside a folded view). Defaulted true so pre-existing
+    // call sites compile unchanged.
+    editorEntriesVisible: Boolean = true,
 ) {
     // review, code review 2026-08-15 (on-device finding): statusBarsPadding() - this project
     // targets API 36, which enforces edge-to-edge display; without this, the top app-bar row
@@ -84,7 +99,14 @@ fun LibraryScreen(
         Box(modifier = Modifier.weight(1f).fillMaxWidth().background(UiColors.SurfaceRaised)) {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
                 items(tracks, key = { it.id }) { track ->
-                    LibraryRow(track, isNowPlaying = track.id == nowPlayingTrackId, onTap = { onTrackTap(track) })
+                    LibraryRow(
+                        track = track,
+                        isNowPlaying = track.id == nowPlayingTrackId,
+                        onTap = { onTrackTap(track) },
+                        editorEnabled = track.id in editorPresentTrackIds,
+                        onOpenEditor = { onOpenEditor(track) },
+                        editorEntryVisible = editorEntriesVisible,
+                    )
                 }
             }
         }
@@ -164,33 +186,68 @@ private fun FilterChip(
     }
 }
 
+/**
+ * Story 8.1 (UX-DR26/OGC FR-2): restructured into a Row with a trailing ≥48dp edit-grid icon
+ * slot. The row's tap-to-load behavior (UX-DR18) is unchanged — the load tap stays a plain
+ * `clickable` on the row's text region (kept out of the entry icon's own tap area, and kept out
+ * of a merged-semantics wrapper so the entry's independent TalkBack stop survives), the
+ * now-playing background and hairline divider are untouched, and the editor entry is
+ * visible-but-disabled while the track's waveform/grid is absent (analysis never triggered,
+ * AD-8; reason carried in the TalkBack label).
+ */
 @Composable
-private fun LibraryRow(track: LibraryTrack, isNowPlaying: Boolean, onTap: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .background(if (isNowPlaying) UiColors.SurfaceBase else UiColors.SurfaceRaised)
-            .clickable(onClick = onTap)
-            .padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S2),
-        verticalArrangement = Arrangement.spacedBy(UiSpacing.S1),
-    ) {
-        Text(
-            text = track.title,
-            color = UiColors.InkPrimary,
-            style = MaterialTheme.typography.body1,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = track.metaLabel(),
-            color = UiColors.InkSecondary,
-            style = UiType.Meta,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+private fun LibraryRow(
+    track: LibraryTrack,
+    isNowPlaying: Boolean,
+    onTap: () -> Unit,
+    editorEnabled: Boolean,
+    onOpenEditor: () -> Unit,
+    editorEntryVisible: Boolean,
+) {
+    Column(modifier = Modifier.fillMaxWidth().background(if (isNowPlaying) UiColors.SurfaceBase else UiColors.SurfaceRaised)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .padding(horizontal = UiSpacing.S4, vertical = UiSpacing.S2),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clickable(onClick = onTap),
+                verticalArrangement = Arrangement.spacedBy(UiSpacing.S1),
+            ) {
+                Text(
+                    text = track.title,
+                    color = UiColors.InkPrimary,
+                    style = MaterialTheme.typography.body1,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = track.metaLabel(),
+                    color = UiColors.InkSecondary,
+                    style = UiType.Meta,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (editorEntryVisible) {
+                EditorEntryIconButton(
+                    contentDescription = when {
+                        editorEnabled -> "Edit grid, ${track.title}"
+                        else -> "Edit grid, ${track.title}, analysis incomplete"
+                    },
+                    enabled = editorEnabled,
+                    onClick = onOpenEditor,
+                    modifier = Modifier.testTag("library edit grid"),
+                )
+            }
+        }
+        Divider(color = UiColors.BorderHairline)
     }
-    Divider(color = UiColors.BorderHairline)
 }
 
 /** Meta line: "artist · album", falling back to the file name when neither tag is present. */

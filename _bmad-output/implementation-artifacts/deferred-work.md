@@ -832,3 +832,7 @@ Review of the Task 7.1 tempo-reset patch (`DeckTrackLoaded` writes `tempo = 1.0f
   evidence: CAP-3 review findings; the 5s bounded re-check convergence IS covered (`CAP-3 - a verified length backfilled after the load is adopted via the bounded re-check`), but the remaining three need an extraction seam (`AnalysisRepository` is a concrete non-open class - no wrapping fake is possible) and an invalidation-observable harness (hook outcomes are unobservable on a shared fake decode port whose header and decoded counts agree). Decide the seam before further display-side work.
 
 
+
+- source_spec: `8-1-editor-overlay-canvas.md`
+  summary: Pre-existing default-locale time formatting in the deck readout (`DeckColumn.kt` displayMmSs, `"%d:%02d".format(...)`) localizes digits on non-Latin-digit locales, the same class Story 8-1's review patched in the editor's own `EditorViewportMath.formatTime`.
+  evidence: Story 8-1 review (Edge Case Hunter, verified 2026-11-11): the editor readout was patched to locale-independent manual digit composition, but the identical pre-existing pattern at DeckColumn.kt:1732 (deck progress `mm:ss`) predates this story and is not its change; a non-Latin-digit device locale would localize the deck time readout the same way.

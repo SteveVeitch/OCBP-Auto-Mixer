@@ -175,6 +175,13 @@ fun MixerScreen(
     onStartStopDeck2: () -> Unit = {},
     onCuePressedDeck2: () -> Unit = {},
     onCueReleasedDeck2: () -> Unit = {},
+    // Story 8.1 (UX-DR26/OGC FR-2): the deck editor entries — UNFOLDED ONLY (the folded view
+    // hosts no editor entry, UX-DR19/20; this branch's DeckColumns pass `showEditorEntry = true`
+    // while the folded branch passes nothing). Defaulted `{}` so pre-existing MixerScreen call
+    // sites compile unchanged (the Story 5.10/5.11 param precedent); App wires them to the
+    // composition root's trackId-keyed editor state.
+    onOpenEditorDeck1: () -> Unit = {},
+    onOpenEditorDeck2: () -> Unit = {},
     // Story 5-4 (AC: waveform strip on both states): the sidecar waveform-overview bins for each
     // deck, threaded to every DeckColumn call site (unfolded deck 1 + deck 2, folded deck 1).
     // Nullable with `null` defaults so pre-existing MixerScreen call sites compile unchanged.
@@ -265,6 +272,9 @@ fun MixerScreen(
                         onStartStop = onStartStopDeck1,
                         onCuePressed = onCuePressedDeck1,
                         onCueReleased = onCueReleasedDeck1,
+                        // Story 8.1 (UX-DR26): the deck's editor entry — unfolded views only.
+                        showEditorEntry = true,
+                        onOpenEditor = onOpenEditorDeck1,
                         modifier = Modifier.weight(1f),
                     )
                     DeckColumn(
@@ -292,6 +302,9 @@ fun MixerScreen(
                         onStartStop = onStartStopDeck2,
                         onCuePressed = onCuePressedDeck2,
                         onCueReleased = onCueReleasedDeck2,
+                        // Story 8.1 (UX-DR26): the deck's editor entry — unfolded views only.
+                        showEditorEntry = true,
+                        onOpenEditor = onOpenEditorDeck2,
                         modifier = Modifier.weight(1f).drawWithContent {
                             drawContent()
                             drawLine(hairlineColor, Offset.Zero, Offset(0f, size.height), strokeWidth = 1.dp.toPx())

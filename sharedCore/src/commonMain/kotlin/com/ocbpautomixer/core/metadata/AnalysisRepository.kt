@@ -165,6 +165,18 @@ class AnalysisRepository(private val database: AppDatabase) {
     }
 
     /**
+     * Story 8.1 (OGC FR-2/FR-13): the track IDs whose committed analysis row carries a waveform
+     * overview, a committed grid, AND a verified decoded length — the owner grid/cue editor
+     * entries' bulk presence set. The verified length is part of the gate because it is the
+     * canvas extent the editor renders against (a row without it would open on an entry whose
+     * snapshot then fails closed). Strictly read-only: the editor path never triggers analysis
+     * (AD-8) and never writes; a caller wraps this in runCatching and fails closed to an empty
+     * set (every entry disabled) rather than enabling on a broken read.
+     */
+    fun trackIdsWithWaveformAndGrid(): Set<Long> =
+        database.analysisQueries.selectTrackIdsWithWaveformAndGrid().executeAsList().toHashSet()
+
+    /**
      * Story 5-3 codec: a fixed-bin [List] of floats as a raw 4-byte-LE float-bits BLOB (the
      * "floats as compact primitives" spirit of AD-12; kotlinx.serialization is overkill for a
      * flat primitive array and this stays pure-JVM-safe via explicit byte math — commonMain has

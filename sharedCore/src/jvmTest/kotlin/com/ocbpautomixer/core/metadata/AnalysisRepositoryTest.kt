@@ -50,6 +50,77 @@ class AnalysisRepositoryTest {
     }
 
     @Test
+    fun `presence query returns only tracks with waveform, committed grid AND verified length (Story 8_1)`() {
+        val database = inMemoryDatabase()
+        val repository = AnalysisRepository(database)
+        val withBoth = insertTrack(database, "content://p1")
+        val waveformOnly = insertTrack(database, "content://p2")
+        val gridOnly = insertTrack(database, "content://p3")
+        val noVerifiedLength = insertTrack(database, "content://p5")
+        insertTrack(database, "content://p4") // no analysis row at all
+
+        repository.saveAnalysis(
+            withBoth,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 128f,
+                musicalKey = "8A",
+                beatGrid = BeatGrid(startFrame = 0L, intervalFrames = 22_500L),
+                decodedTotalFrames = 7_200_000L,
+                waveformOverview = listOf(0.5f, 1f),
+            ),
+        )
+        // Waveform but no committed grid (grid columns null).
+        repository.saveAnalysis(
+            waveformOnly,
+            AnalysisResult(analysisVersion = AnalysisResult.CURRENT_VERSION, bpm = 128f, musicalKey = "8A", beatGrid = null, waveformOverview = listOf(0.5f)),
+        )
+        // Committed grid but no waveform (the tag/sidecar fast-path shape).
+        repository.saveAnalysis(
+            gridOnly,
+            AnalysisResult(analysisVersion = AnalysisResult.CURRENT_VERSION, bpm = 128f, musicalKey = "8A", beatGrid = BeatGrid(startFrame = 0L, intervalFrames = 22_500L)),
+        )
+        // Waveform + grid but no VERIFIED length (a legacy pre-length-verification v3 row): the
+        // editor's canvas extent is the verified length, so the row is not present — the entry
+        // stays disabled instead of opening on a tap that would fail closed.
+        repository.saveAnalysis(
+            noVerifiedLength,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 128f,
+                musicalKey = "8A",
+                beatGrid = BeatGrid(startFrame = 0L, intervalFrames = 22_500L),
+                waveformOverview = listOf(0.5f, 1f),
+            ),
+        )
+
+        assertEquals(setOf(withBoth), repository.trackIdsWithWaveformAndGrid())
+    }
+
+    @Test
+    fun `presence query is read-only - saving between calls is reflected, writes never disturb rows (Story 8_1)`() {
+        val database = inMemoryDatabase()
+        val repository = AnalysisRepository(database)
+        val trackId = insertTrack(database, "content://p5")
+
+        assertEquals(emptySet<Long>(), repository.trackIdsWithWaveformAndGrid())
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION,
+                bpm = 174f,
+                musicalKey = "11A",
+                beatGrid = BeatGrid(startFrame = 0L, intervalFrames = 16_552L),
+                decodedTotalFrames = 15_129_210L,
+                waveformOverview = listOf(0.1f),
+            ),
+        )
+        assertEquals(setOf(trackId), repository.trackIdsWithWaveformAndGrid())
+        // The row's stored waveform/grid are untouched by repeated reads.
+        assertEquals(setOf(trackId), repository.trackIdsWithWaveformAndGrid())
+    }
+
+    @Test
     fun `save is idempotent - a re-save replaces the previous result`() {
         val database = inMemoryDatabase()
         val trackId = insertTrack(database, "content://c")

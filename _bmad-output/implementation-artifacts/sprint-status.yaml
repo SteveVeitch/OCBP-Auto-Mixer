@@ -688,6 +688,24 @@ development_status:
       # UI-plus-timing-fix APK gate. Prerequisite 7.4 done + reviewed contract satisfied 2026-11-07.
   epic-7-retrospective: optional
 
+  # Owner Grid/Cue Editor Increment (2026-11-10/11 planning; epics.md Epic 8): the owner's ear is
+  # the ground truth for each track's Effective Grid + transition-start cue. Timing-only — picker,
+  # no-repeat pool, AD-8 commit gate untouched; uncalibrated tracks schedule byte-identically.
+  # Governed by AD-29/AD-30 (2026-11-11 amendment); specified by UX-DR26–35 (ux-2026-11-10).
+  # Story 8-1 spec approved 2026-11-11 via bmad-build (8-1-editor-overlay-canvas.md, baseline
+  # bed0081); implemented + self-reviewed in-session. Closed done 2026-11-11 (bmad-build step-04
+  # review: Blind Hunter + Edge Case Hunter + Verification Gap on the story-scoped diff — 23 raw
+  # findings triaged to 13 patch groups (ALL applied + re-verified) / 6 rejected-with-refutation /
+  # 2 low-rejects / 1 defer (pre-existing locale-format class, deferred-work.md) / 1 out-of-scope
+  # reject (Android full-bleed coverage → Story 8.7's parity run); matrix-test audit closed 3
+  # coverage gaps before review. Final gate: fresh :composeApp:desktopTest (--rerun-tasks) green,
+  # :sharedCore:jvmTest green (one documented MixerControllerTest CUE flake in the full run, green
+  # on the isolated re-run per the standing gate), :composeApp:compileDebugKotlinAndroid green.
+  # Manual checks (pan/zoom feel, entries, fold-close, live-set-underneath) open for the owner.
+  # No commit (repo policy: explicit request only).
+  epic-8: in-progress
+  8-1-editor-overlay-canvas: done
+
 
 action_items:
   - epic: 1

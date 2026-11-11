@@ -64,6 +64,7 @@ import com.ocbpautomixer.app.ui.UiColors
 import com.ocbpautomixer.app.ui.UiShapes
 import com.ocbpautomixer.app.ui.UiSpacing
 import com.ocbpautomixer.app.ui.UiType
+import com.ocbpautomixer.app.ui.editor.EditorEntryIconButton
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.core.Command
 import com.ocbpautomixer.core.core.BlendTimingMarkers
@@ -319,6 +320,13 @@ fun DeckColumn(
     onStartStop: () -> Unit = {},
     onCuePressed: () -> Unit = {},
     onCueReleased: () -> Unit = {},
+    // Story 8.1 (UX-DR26/OGC FR-2): the deck waveform strip's editor entry — rendered only where
+    // the caller shows it (the unfolded views; the folded view hosts no editor entry, UX-DR19/20
+    // — Story 5-11 gating style: boolean/threaded params, {}-defaulted for test call sites).
+    // Disabled with microcopy while no track is loaded or the track's waveform/committed grid
+    // has not landed; opening or browsing never triggers analysis (AD-8).
+    showEditorEntry: Boolean = false,
+    onOpenEditor: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // review, code review 2026-08-15: exhaustive `when` (not if/else) - a future third DeckId
@@ -345,7 +353,12 @@ fun DeckColumn(
         val textHeights = deckTextHeights(state, contentWidthPx)
         val eqHeight = footprint.travel + footprint.s1 + textHeights.control
         val tempoHeight = eqHeight + footprint.s1 + textHeights.tempoReadout
-        val progressHeight = footprint.hit + if (waveform == null) 0 else with(density) { WAVEFORM_STRIP_HEIGHT.roundToPx() } + footprint.s1
+        // Story 8.1: the strip row exists whenever the waveform is drawn OR the editor entry is
+        // shown — the entry renders visibly-but-disabled even before analysis lands (I/O matrix:
+        // "waveform or committed grid missing → disabled with microcopy"), so the layout math
+        // reserves its height whenever either is present.
+        val stripRowVisible = waveform != null || showEditorEntry
+        val progressHeight = footprint.hit + if (!stripRowVisible) 0 else with(density) { WAVEFORM_STRIP_HEIGHT.roundToPx() } + footprint.s1
         val standardNarrowFits = contentWidthPx >= footprint.narrowBand
         val separatingGapPx = if (standardNarrowFits) footprint.s4 else footprint.s2
         val gainEqWidthPx = if (standardNarrowFits) footprint.gainEq else footprint.compactGainEq
@@ -391,6 +404,8 @@ fun DeckColumn(
                 mixWindowBars = mixWindowBars,
                 waveform = waveform,
                 blendMarkers = blendMarkers,
+                showEditorEntry = showEditorEntry,
+                onOpenEditor = onOpenEditor,
             )
         }
         val jogTransport: @Composable () -> Unit = {
@@ -1377,6 +1392,9 @@ private fun ProgressLine(
     mixWindowBars: Int,
     waveform: List<Float>? = null,
     blendMarkers: BlendTimingMarkers? = null,
+    // Story 8.1 (UX-DR26/OGC FR-2): the deck editor entry rendered at the waveform strip's end.
+    showEditorEntry: Boolean = false,
+    onOpenEditor: () -> Unit = {},
 ) {
     val totalFrames = state.totalFrames
     val seekable = totalFrames > 0
@@ -1435,17 +1453,46 @@ private fun ProgressLine(
         // Story 5-4 (AC: waveform strip): the track's waveform + beat-grid ticks + mix start/end
         // marker lines, drawn as a glanceable strip directly ABOVE the progress line (same full
         // width, same fraction space, so the markers delimit the green mix-zone band below them).
-        WaveformStrip(
-            deckLabel = deckLabel,
-            waveform = waveform,
-            grid = grid,
-            tempo = state.tempo,
-            totalFrames = totalFrames,
-            mixStartFraction = mixStart,
-            mixEndFraction = mixEnd,
-            alignmentFraction = committedAlignment,
-            committed = hasCommittedMarkers,
-        )
+        // Story 8.1 (UX-DR26/OGC FR-2): the editor entry icon overlays the strip's trailing end
+        // — overlaying (rather than shrinking the strip into a Row) keeps the strip and the
+        // progress line in the SAME fraction space, so every marker stays aligned with the
+        // mix-zone band. The 48dp icon is vertically centered on the 24dp strip and overflows
+        // evenly into the surrounding gaps (parents don't clip input by default).
+        if (waveform != null || showEditorEntry) {
+            Box(modifier = Modifier.fillMaxWidth().height(WAVEFORM_STRIP_HEIGHT)) {
+                if (waveform != null) {
+                    WaveformStrip(
+                        deckLabel = deckLabel,
+                        waveform = waveform,
+                        grid = grid,
+                        tempo = state.tempo,
+                        totalFrames = totalFrames,
+                        mixStartFraction = mixStart,
+                        mixEndFraction = mixEnd,
+                        alignmentFraction = committedAlignment,
+                        committed = hasCommittedMarkers,
+                    )
+                }
+                if (showEditorEntry) {
+                    // Story 8.1 (I/O matrix): visible-but-disabled while no track is loaded or
+                    // the waveform/committed grid has not landed — microcopy carries the reason,
+                    // and opening/browsing never triggers analysis (AD-8).
+                    val editorEntryEnabled = state.nowPlayingTrackId != null && waveform != null && state.beatGrid != null
+                    EditorEntryIconButton(
+                        contentDescription = when {
+                            editorEntryEnabled -> "Edit grid, $deckLabel"
+                            state.nowPlayingTrackId == null -> "Edit grid, $deckLabel, no track loaded"
+                            else -> "Edit grid, $deckLabel, analysis incomplete"
+                        },
+                        enabled = editorEntryEnabled,
+                        onClick = onOpenEditor,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .testTag("$deckLabel edit grid"),
+                    )
+                }
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
