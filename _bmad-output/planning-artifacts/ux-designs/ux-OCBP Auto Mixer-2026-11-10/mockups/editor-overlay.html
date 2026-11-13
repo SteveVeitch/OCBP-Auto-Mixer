@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Key screen — Editor Overlay (Owner Grid/Cue Editor)</title>
+<style>
+/* ================================================================================
+   KEY SCREEN MOCK — EDITOR OVERLAY (Owner Grid/Cue Editor), Windows desktop,
+   windowed: large centered sheet, rounded.lg (16px), per increment DESIGN.md.
+
+   Governing spine sections (ux-OCBP Auto Mixer-2026-11-10):
+     DESIGN.md
+       - Brand & Style (editor never wears the automation glow; flat tonal layering)
+       - Colors (editor role assignments of the 13 MVP tokens — zero new hex)
+       - Typography (display tabular readout; control-label buttons; meta labels)
+       - Layout & Spacing (composition 1 Header / 2 Waveform canvas / 3 Position
+         readout / 4 Primitive cluster / 5 Cue + Suggest strip / 6 Audition +
+         Save-Revert; margins spacing.4, gaps spacing.5, cluster spacing.1/.2)
+       - Elevation & Depth (flat, no shadows); Shapes (lg sheet, sm chips,
+         full-rounded buttons, 1–2px marker lines with flag caps)
+       - Components: UX-DR26 editor-overlay · UX-DR27 waveform-canvas (waveform
+         body ink-secondary, beat ticks control-tick, bar lines ink-disabled,
+         phrase blocks surface-raised + hairline + meta labels, anchor accent-brand,
+         cue accent-active, Mix-Out ceiling warning bordered, audition cursor
+         control-cap with grab handle, ghost engine grid dashed control-tick) ·
+         UX-DR28 bar-index-nudge · UX-DR29 beat-phase-rotate ·
+         UX-DR30 interval-micro-stretch · UX-DR31 suggest-strip ·
+         UX-DR32 cue-author · UX-DR33 audition-control · UX-DR34 owner-badge
+         (warning bordered-ring dirty dot, never a fill) · UX-DR35 save-revert
+         (SAVE accent-brand while edits pending)
+     EXPERIENCE.md
+       - Voice and Tone table (booth-engineer microcopy, no exclamation marks)
+       - Component Patterns rows: waveform-canvas, bar-index-nudge,
+         beat-phase-rotate, interval-micro-stretch, suggest-strip, cue-author,
+         audition-control, owner-badge, save-revert
+       - State Patterns rows: Owner docs present (ghost toggle state shown on);
+         Unsaved in-editor edits (dirty dot, SAVE/REVERT enabled); Track loaded
+         and playing (audition allowed, save applies next load); Track armed /
+         in-flight mix cycle (audition disabled with microcopy — second sheet);
+         No Suggest candidates persisted (disabled chip treatment shown inline)
+       - Interaction Primitives (select-then-act; discrete buttons; no glow)
+       - Accessibility Floor (aria labels carry role + state; ≥48dp targets)
+
+   Mock-only annotations (state labels between the two sheets) are the only
+   non-product text. Canvas geometry: 16px per bar, 4px per beat, view spans
+   grid bars 1–70; ghost engine lattice phase-offset 5px from the effective grid.
+   ================================================================================ */
+
+:root{
+  --surface-base:#0E0F12;
+  --surface-raised:#17191E;
+  --ink-primary:#F2F0EB;
+  --ink-secondary:#8A8F98;
+  --ink-disabled:#4A4E55;
+  --accent-brand:#FF2E63;
+  --accent-active:#00E5A0;
+  --border-hairline:#23262D;
+  --control-track:#20242B;
+  --control-tick:#3A3F47;
+  --control-cap:#E8E6DF;
+  --warning:#FFB020;
+  --failure:#FF5A5F;
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:24px; --sp-6:32px;
+  --r-sm:6px; --r-md:12px; --r-lg:16px;
+}
+*{box-sizing:border-box; margin:0; padding:0;}
+html,body{background:var(--surface-base);}
+body{
+  font-family:"Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+  color:var(--ink-primary);
+  padding:40px 24px 64px;
+}
+.tnum{font-variant-numeric:tabular-nums; font-feature-settings:"tnum" 1;}
+
+/* mock-only annotation labels (not product UI) */
+.mock-label{
+  width:1170px; margin:0 auto 12px;
+  font-size:11px; font-weight:600; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--ink-secondary);
+}
+.mock-gap{height:48px;}
+
+/* ---------- UX-DR26 editor-overlay: windowed desktop = centered sheet, rounded lg ---------- */
+.sheet{
+  width:1170px; margin:0 auto;
+  background:var(--surface-base);
+  border:1px solid var(--border-hairline);
+  border-radius:var(--r-lg);
+  padding:var(--sp-4);
+}
+
+/* ---------- 1. Header: title · owner badge (+ bordered-ring dirty dot) · close ---------- */
+.ed-header{display:flex; align-items:center; gap:var(--sp-2); margin-bottom:var(--sp-5);}
+.ed-title{font-size:17px; font-weight:600; color:var(--ink-primary);}
+.badge{
+  display:inline-flex; align-items:center; gap:var(--sp-2);
+  height:28px; padding:0 12px;
+  background:var(--surface-raised); border-radius:var(--r-sm);
+  font-size:11px; font-weight:600; letter-spacing:.08em; color:var(--ink-primary);
+}
+/* UX-DR34: dirty dot is a bordered warning ring — never a fill */
+.dirty-dot{width:9px; height:9px; border-radius:50%; border:2px solid var(--warning); background:transparent;}
+.badge-note{font-size:11px; color:var(--ink-secondary); letter-spacing:.02em;}
+.close-btn{margin-left:auto;}
+
+/* ---------- shared button (≥48dp, full-rounded, surface-raised idle / accent-brand pressed) ---------- */
+.pbtn{
+  height:48px; min-width:48px; padding:0 16px;
+  border:none; border-radius:24px;
+  background:var(--surface-raised); color:var(--ink-primary);
+  font-family:inherit; font-size:12px; font-weight:600; letter-spacing:.06em; text-transform:uppercase;
+  white-space:nowrap;
+}
+.pbtn:active{background:var(--accent-brand); color:var(--surface-base);}
+.pbtn[aria-disabled="true"], .pbtn.disabled{background:var(--surface-raised); color:var(--ink-disabled); cursor:not-allowed;}
+.pbtn-save{background:var(--accent-brand); color:var(--surface-base);} /* UX-DR35: accent-brand while edits pending */
+.pbtn-revert{color:var(--ink-secondary);} /* UX-DR35 revert-text */
+
+/* ---------- 2. UX-DR27 waveform-canvas (dominant share of height) ---------- */
+.canvas{
+  position:relative; width:1136px; height:300px;
+  overflow:hidden; border-radius:var(--r-md);
+  background:var(--surface-base);
+}
+.band{position:absolute; top:0; bottom:0; background:var(--surface-raised); border-left:1px solid var(--border-hairline); z-index:1;}
+.band.first{border-left:none;}
+.band-label{
+  position:absolute; bottom:8px; left:10px;
+  font-size:10px; font-weight:600; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--ink-secondary);
+}
+.wave{position:absolute; top:0; bottom:0; left:0; display:flex; align-items:center; padding-left:8px; z-index:2;}
+.wave i{display:block; width:6px; margin-right:10px; background:var(--ink-secondary);}
+.layer-ticks{
+  position:absolute; inset:0; z-index:3;
+  background-image:linear-gradient(90deg, var(--control-tick) 0 1px, transparent 1px 4px);
+  background-size:4px 100%; background-position:8px 0;
+}
+.layer-bars{
+  position:absolute; inset:0; z-index:4;
+  background-image:linear-gradient(90deg, var(--ink-disabled) 0 1.5px, transparent 1.5px 16px);
+  background-size:16px 100%; background-position:8px 0;
+}
+/* ghost engine grid: dashed control-tick lattice, phase-offset from the effective grid */
+.layer-ghost{
+  position:absolute; inset:0; z-index:5;
+  background-image:linear-gradient(90deg, var(--control-tick) 0 1.5px, transparent 1.5px 16px);
+  background-size:16px 100%; background-position:13px 0;
+  -webkit-mask-image:repeating-linear-gradient(180deg, #000 0 8px, transparent 8px 16px);
+          mask-image:repeating-linear-gradient(180deg, #000 0 8px, transparent 8px 16px);
+}
+.mline{position:absolute; top:24px; bottom:0; z-index:7;}
+.sel-line{position:absolute; top:24px; bottom:0; left:423px; width:2px; background:var(--accent-brand); z-index:6;}
+.ml-anchor{left:8px; width:2px; background:var(--accent-brand);}
+.ml-cue{left:775px; width:2px; background:var(--accent-active);}
+.ml-mixout{left:1044px; width:6px; background:transparent; border-left:1.5px solid var(--warning); border-right:1.5px solid var(--warning);}
+.ml-cursor{left:428px; width:2px; background:var(--control-cap); z-index:8;}
+.flag{
+  position:absolute; top:4px; height:20px; line-height:20px; padding:0 9px; z-index:9;
+  border-radius:10px; font-size:10px; font-weight:600; letter-spacing:.08em; text-transform:uppercase;
+  white-space:nowrap;
+}
+.flag-anchor{left:2px; background:var(--accent-brand); color:var(--surface-base);}
+.flag-cursor{left:428px; background:var(--control-cap); color:var(--surface-base);}
+.flag-cue{left:776px; background:var(--accent-active); color:var(--surface-base);}
+.flag-mixout{left:1048px; transform:translateX(-100%); background:transparent; border:1.5px solid var(--warning); color:var(--warning);}
+
+/* ---------- 3. Position readout: display tabular numerals ---------- */
+.readout{margin:var(--sp-5) 0; font-size:20px; font-weight:600; letter-spacing:.02em;}
+.readout .ro-label, .readout .ro-sep{color:var(--ink-secondary); font-size:14px; font-weight:600; letter-spacing:.1em;}
+.readout .ro-label{margin-right:6px;}
+.readout .ro-sep{margin:0 10px;}
+
+/* ---------- 4. Primitive cluster: three labeled sub-clusters ---------- */
+.clusters{display:flex; align-items:flex-start; gap:var(--sp-2);}
+.cluster{display:flex; flex-direction:column; gap:var(--sp-1);}
+.cluster-label{font-size:10px; font-weight:600; letter-spacing:.14em; text-transform:uppercase; color:var(--ink-secondary); padding-left:2px;}
+.cluster-row{display:flex; align-items:center; gap:var(--sp-1);}
+.sel-ind{
+  display:inline-flex; align-items:center; height:48px; padding:0 16px;
+  background:var(--accent-brand); color:var(--surface-base); border-radius:24px;
+  font-size:12px; font-weight:600; letter-spacing:.06em; text-transform:uppercase;
+}
+.ro-interval{
+  min-width:86px; text-align:center; font-size:14px; font-weight:600; color:var(--ink-primary);
+}
+.sq{width:48px; padding:0;}
+
+/* ---------- 5. Cue + Suggest strip ---------- */
+.strip{display:flex; align-items:center; gap:var(--sp-2); margin-top:var(--sp-5);}
+.strip-label{font-size:10px; font-weight:600; letter-spacing:.14em; text-transform:uppercase; color:var(--ink-secondary); margin-left:var(--sp-3);}
+.chip{
+  display:inline-flex; align-items:center; height:48px; padding:0 16px;
+  background:var(--surface-raised); color:var(--ink-primary);
+  border:none; border-radius:var(--r-sm);
+  font-family:inherit; font-size:12px; font-weight:500; letter-spacing:.02em; white-space:nowrap;
+}
+.chip.selected{background:var(--accent-brand); color:var(--surface-base);}
+.chip[aria-disabled="true"]{color:var(--ink-disabled); cursor:not-allowed;}
+
+/* ---------- 6. Bottom row: audition + save/revert ---------- */
+.bottom{display:flex; align-items:center; gap:var(--sp-2); margin-top:var(--sp-5);}
+.micro{font-size:12px; color:var(--ink-secondary); letter-spacing:.02em;}
+.spacer{flex:1;}
+</style>
+</head>
+<body>
+
+<p class="mock-label">Key screen · Editor Overlay — Windows desktop, windowed sheet · canonical: which-bar calibration in progress (bar 27 selected · engine grid ghosted · unsaved edits)</p>
+
+<!-- ================================ SHEET 1 · CANONICAL ================================ -->
+<section class="sheet" aria-label="Editor overlay, canonical state">
+
+  <!-- 1 · Header -->
+  <header class="ed-header">
+    <span class="ed-title">Neon Meridian — Signal Fade</span>
+    <span class="badge" aria-label="Grid provenance, owner set"><span class="dirty-dot" aria-hidden="true"></span>OWNER SET</span>
+    <span class="badge-note">unsaved edits</span>
+    <button class="pbtn close-btn" type="button" aria-label="Close editor">CLOSE</button>
+  </header>
+
+  <!-- 2 · Waveform canvas (UX-DR27) -->
+  <div class="canvas" role="img"
+       aria-label="Waveform with the effective grid: bar 1 anchor marker, owner cue at bar 49, mix-out ceiling at bar 66, audition cursor at bar 27 with bar 27 selected, engine grid ghosted dashed beneath">
+
+    <!-- phrase blocks: surface-raised panels, hairline boundaries, meta labels -->
+    <div class="band first" style="left:0; width:264px;"><span class="band-label">Intro</span></div>
+    <div class="band" style="left:264px; width:256px;"><span class="band-label">Up</span></div>
+    <div class="band" style="left:520px; width:256px;"><span class="band-label">Down</span></div>
+    <div class="band" style="left:776px; width:256px;"><span class="band-label">Drop</span></div>
+    <div class="band" style="left:1032px; width:104px;"><span class="band-label">Outro</span></div>
+
+    <!-- waveform body: ink-secondary -->
+    <div class="wave" aria-hidden="true"><i style="height:14%"></i><i style="height:18%"></i><i style="height:12%"></i><i style="height:22%"></i><i style="height:16%"></i><i style="height:24%"></i><i style="height:18%"></i><i style="height:28%"></i><i style="height:20%"></i><i style="height:26%"></i><i style="height:22%"></i><i style="height:30%"></i><i style="height:24%"></i><i style="height:32%"></i><i style="height:28%"></i><i style="height:34%"></i><i style="height:38%"></i><i style="height:34%"></i><i style="height:42%"></i><i style="height:40%"></i><i style="height:46%"></i><i style="height:44%"></i><i style="height:50%"></i><i style="height:48%"></i><i style="height:54%"></i><i style="height:52%"></i><i style="height:58%"></i><i style="height:56%"></i><i style="height:62%"></i><i style="height:60%"></i><i style="height:66%"></i><i style="height:64%"></i><i style="height:46%"></i><i style="height:50%"></i><i style="height:44%"></i><i style="height:52%"></i><i style="height:48%"></i><i style="height:54%"></i><i style="height:46%"></i><i style="height:50%"></i><i style="height:44%"></i><i style="height:52%"></i><i style="height:48%"></i><i style="height:44%"></i><i style="height:40%"></i><i style="height:46%"></i><i style="height:42%"></i><i style="height:38%"></i><i style="height:56%"></i><i style="height:62%"></i><i style="height:60%"></i><i style="height:64%"></i><i style="height:62%"></i><i style="height:68%"></i><i style="height:66%"></i><i style="height:72%"></i><i style="height:68%"></i><i style="height:72%"></i><i style="height:70%"></i><i style="height:72%"></i><i style="height:68%"></i><i style="height:70%"></i><i style="height:66%"></i><i style="height:68%"></i><i style="height:40%"></i><i style="height:36%"></i><i style="height:30%"></i><i style="height:26%"></i><i style="height:22%"></i><i style="height:18%"></i></div>
+
+    <!-- grid layers -->
+    <div class="layer-ticks" aria-hidden="true"></div>
+    <div class="layer-bars" aria-hidden="true"></div>
+    <div class="layer-ghost" aria-hidden="true"></div>
+
+    <!-- selected bar line (UX-DR28 select-then-act) + audition cursor + markers -->
+    <div class="sel-line" aria-hidden="true"></div>
+    <div class="mline ml-anchor" aria-hidden="true"></div>
+    <div class="mline ml-cue" aria-hidden="true"></div>
+    <div class="mline ml-mixout" aria-hidden="true"></div>
+    <div class="mline ml-cursor" aria-hidden="true"></div>
+
+    <span class="flag flag-anchor" aria-label="Bar 1 marker, owner set">BAR 1</span>
+    <span class="flag flag-cursor" aria-label="Audition cursor, bar 27, grab handle">AUDITION</span>
+    <span class="flag flag-cue" aria-label="Cue marker, bar 49, owner set">CUE · BAR 49</span>
+    <span class="flag flag-mixout" aria-label="Mix-out ceiling, bar 66">MIX-OUT</span>
+  </div>
+
+  <!-- 3 · Position readout (display tabular numerals) -->
+  <p class="readout tnum"><span class="ro-label">BAR</span><span>27</span><span class="ro-sep">·</span><span>0:35.9</span></p>
+
+  <!-- 4 · Primitive cluster (UX-DR28 / 29 / 30) -->
+  <div class="clusters">
+    <div class="cluster">
+      <span class="cluster-label" id="lbl-bar">Bar index</span>
+      <div class="cluster-row" role="group" aria-labelledby="lbl-bar">
+        <span class="sel-ind tnum" aria-label="Selected bar line, bar 27">BAR 27</span>
+        <button class="pbtn" type="button" aria-label="Set selected bar line as bar 1">SET AS BAR 1</button>
+        <button class="pbtn" type="button" aria-label="Nudge anchor one bar earlier">−1 BAR</button>
+        <button class="pbtn" type="button" aria-label="Nudge anchor one bar later">+1 BAR</button>
+      </div>
+    </div>
+    <div class="cluster">
+      <span class="cluster-label" id="lbl-phase">Beat phase</span>
+      <div class="cluster-row" role="group" aria-labelledby="lbl-phase">
+        <button class="pbtn" type="button" aria-label="Rotate anchor one beat earlier">−1 BEAT</button>
+        <button class="pbtn" type="button" aria-label="Rotate anchor one beat later">+1 BEAT</button>
+        <button class="pbtn" type="button" aria-label="Rotate anchor half a beat earlier">−½ BEAT</button>
+        <button class="pbtn" type="button" aria-label="Rotate anchor half a beat later">+½ BEAT</button>
+      </div>
+    </div>
+    <div class="cluster">
+      <span class="cluster-label" id="lbl-interval">Interval</span>
+      <div class="cluster-row" role="group" aria-labelledby="lbl-interval">
+        <button class="pbtn sq" type="button" aria-label="Stretch interval one step down">−</button>
+        <span class="ro-interval tnum" aria-label="Interval delta, zero beats per minute">+0.0 BPM</span>
+        <button class="pbtn sq" type="button" aria-label="Stretch interval one step up">+</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5 · Cue + Suggest strip (UX-DR32 / UX-DR31) -->
+  <div class="strip">
+    <button class="pbtn" type="button" aria-label="Set cue at the audition cursor">SET CUE</button>
+    <button class="pbtn" type="button" aria-label="Clear cue, cue set at bar 49">CLEAR CUE</button>
+    <span class="strip-label">Suggest</span>
+    <button class="chip selected tnum" type="button" aria-label="Suggest candidate bar 27, mass rise 54 percent, button">bar 27 · +54%</button>
+    <button class="chip tnum" type="button" aria-label="Suggest candidate bar 25, mass rise 38 percent, button">bar 25 · +38%</button>
+    <button class="chip tnum" type="button" aria-label="Suggest candidate bar 31, mass rise 29 percent, button">bar 31 · +29%</button>
+    <span class="chip" aria-disabled="true" aria-label="No suggestions yet">No suggestions yet…</span>
+  </div>
+
+  <!-- 6 · Audition + Save/Revert (UX-DR33 / UX-DR35) -->
+  <div class="bottom">
+    <button class="pbtn" type="button" aria-label="Audition, plays the track from the audition cursor, button">AUDITION</button>
+    <span class="micro">Applies on the track&rsquo;s next load.</span>
+    <span class="spacer"></span>
+    <button class="pbtn pbtn-save" type="button" aria-label="Save calibration and cue, edits pending">SAVE</button>
+    <button class="pbtn pbtn-revert" type="button" aria-label="Revert to last saved state">REVERT</button>
+  </div>
+
+</section>
+
+<div class="mock-gap"></div>
+<p class="mock-label">Alternate state · track armed in an in-flight mix cycle — audition disabled with microcopy (grid edits still save; they apply on the track&rsquo;s next load)</p>
+
+<!-- ================================ SHEET 2 · ALTERNATE ================================ -->
+<section class="sheet" aria-label="Editor overlay, alternate state — track mid-transition">
+
+  <!-- 1 · Header -->
+  <header class="ed-header">
+    <span class="ed-title">Neon Meridian — Signal Fade</span>
+    <span class="badge" aria-label="Grid provenance, owner set"><span class="dirty-dot" aria-hidden="true"></span>OWNER SET</span>
+    <span class="badge-note">unsaved edits</span>
+    <button class="pbtn close-btn" type="button" aria-label="Close editor">CLOSE</button>
+  </header>
+
+  <!-- 2 · Waveform canvas -->
+  <div class="canvas" role="img"
+       aria-label="Waveform with the effective grid: bar 1 anchor marker, owner cue at bar 49, mix-out ceiling at bar 66, audition cursor at bar 27 with bar 27 selected, engine grid ghosted dashed beneath">
+
+    <div class="band first" style="left:0; width:264px;"><span class="band-label">Intro</span></div>
+    <div class="band" style="left:264px; width:256px;"><span class="band-label">Up</span></div>
+    <div class="band" style="left:520px; width:256px;"><span class="band-label">Down</span></div>
+    <div class="band" style="left:776px; width:256px;"><span class="band-label">Drop</span></div>
+    <div class="band" style="left:1032px; width:104px;"><span class="band-label">Outro</span></div>
+
+    <div class="wave" aria-hidden="true"><i style="height:14%"></i><i style="height:18%"></i><i style="height:12%"></i><i style="height:22%"></i><i style="height:16%"></i><i style="height:24%"></i><i style="height:18%"></i><i style="height:28%"></i><i style="height:20%"></i><i style="height:26%"></i><i style="height:22%"></i><i style="height:30%"></i><i style="height:24%"></i><i style="height:32%"></i><i style="height:28%"></i><i style="height:34%"></i><i style="height:38%"></i><i style="height:34%"></i><i style="height:42%"></i><i style="height:40%"></i><i style="height:46%"></i><i style="height:44%"></i><i style="height:50%"></i><i style="height:48%"></i><i style="height:54%"></i><i style="height:52%"></i><i style="height:58%"></i><i style="height:56%"></i><i style="height:62%"></i><i style="height:60%"></i><i style="height:66%"></i><i style="height:64%"></i><i style="height:46%"></i><i style="height:50%"></i><i style="height:44%"></i><i style="height:52%"></i><i style="height:48%"></i><i style="height:54%"></i><i style="height:46%"></i><i style="height:50%"></i><i style="height:44%"></i><i style="height:52%"></i><i style="height:48%"></i><i style="height:44%"></i><i style="height:40%"></i><i style="height:46%"></i><i style="height:42%"></i><i style="height:38%"></i><i style="height:56%"></i><i style="height:62%"></i><i style="height:60%"></i><i style="height:64%"></i><i style="height:62%"></i><i style="height:68%"></i><i style="height:66%"></i><i style="height:72%"></i><i style="height:68%"></i><i style="height:72%"></i><i style="height:70%"></i><i style="height:72%"></i><i style="height:68%"></i><i style="height:70%"></i><i style="height:66%"></i><i style="height:68%"></i><i style="height:40%"></i><i style="height:36%"></i><i style="height:30%"></i><i style="height:26%"></i><i style="height:22%"></i><i style="height:18%"></i></div>
+
+    <div class="layer-ticks" aria-hidden="true"></div>
+    <div class="layer-bars" aria-hidden="true"></div>
+    <div class="layer-ghost" aria-hidden="true"></div>
+
+    <div class="sel-line" aria-hidden="true"></div>
+    <div class="mline ml-anchor" aria-hidden="true"></div>
+    <div class="mline ml-cue" aria-hidden="true"></div>
+    <div class="mline ml-mixout" aria-hidden="true"></div>
+    <div class="mline ml-cursor" aria-hidden="true"></div>
+
+    <span class="flag flag-anchor" aria-label="Bar 1 marker, owner set">BAR 1</span>
+    <span class="flag flag-cursor" aria-label="Audition cursor, bar 27, grab handle">AUDITION</span>
+    <span class="flag flag-cue" aria-label="Cue marker, bar 49, owner set">CUE · BAR 49</span>
+    <span class="flag flag-mixout" aria-label="Mix-out ceiling, bar 66">MIX-OUT</span>
+  </div>
+
+  <!-- 3 · Position readout -->
+  <p class="readout tnum"><span class="ro-label">BAR</span><span>27</span><span class="ro-sep">·</span><span>0:35.9</span></p>
+
+  <!-- 4 · Primitive cluster -->
+  <div class="clusters">
+    <div class="cluster">
+      <span class="cluster-label" id="lbl-bar-2">Bar index</span>
+      <div class="cluster-row" role="group" aria-labelledby="lbl-bar-2">
+        <span class="sel-ind tnum" aria-label="Selected bar line, bar 27">BAR 27</span>
+        <button class="pbtn" type="button" aria-label="Set selected bar line as bar 1">SET AS BAR 1</button>
+        <button class="pbtn" type="button" aria-label="Nudge anchor one bar earlier">−1 BAR</button>
+        <button class="pbtn" type="button" aria-label="Nudge anchor one bar later">+1 BAR</button>
+      </div>
+    </div>
+    <div class="cluster">
+      <span class="cluster-label" id="lbl-phase-2">Beat phase</span>
+      <div class="cluster-row" role="group" aria-labelledby="lbl-phase-2">
+        <button class="pbtn" type="button" aria-label="Rotate anchor one beat earlier">−1 BEAT</button>
+        <button class="pbtn" type="button" aria-label="Rotate anchor one beat later">+1 BEAT</button>
+        <button class="pbtn" type="button" aria-label="Rotate anchor half a beat earlier">−½ BEAT</button>
+        <button class="pbtn" type="button" aria-label="Rotate anchor half a beat later">+½ BEAT</button>
+      </div>
+    </div>
+    <div class="cluster">
+      <span class="cluster-label" id="lbl-interval-2">Interval</span>
+      <div class="cluster-row" role="group" aria-labelledby="lbl-interval-2">
+        <button class="pbtn sq" type="button" aria-label="Stretch interval one step down">−</button>
+        <span class="ro-interval tnum" aria-label="Interval delta, zero beats per minute">+0.0 BPM</span>
+        <button class="pbtn sq" type="button" aria-label="Stretch interval one step up">+</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5 · Cue + Suggest strip -->
+  <div class="strip">
+    <button class="pbtn" type="button" aria-label="Set cue at the audition cursor">SET CUE</button>
+    <button class="pbtn" type="button" aria-label="Clear cue, cue set at bar 49">CLEAR CUE</button>
+    <span class="strip-label">Suggest</span>
+    <button class="chip selected tnum" type="button" aria-label="Suggest candidate bar 27, mass rise 54 percent, button">bar 27 · +54%</button>
+    <button class="chip tnum" type="button" aria-label="Suggest candidate bar 25, mass rise 38 percent, button">bar 25 · +38%</button>
+    <button class="chip tnum" type="button" aria-label="Suggest candidate bar 31, mass rise 29 percent, button">bar 31 · +29%</button>
+    <span class="chip" aria-disabled="true" aria-label="No suggestions yet">No suggestions yet…</span>
+  </div>
+
+  <!-- 6 · Audition (disabled: track anchors an in-flight mix cycle) + Save/Revert -->
+  <div class="bottom">
+    <button class="pbtn disabled" type="button" aria-disabled="true"
+            aria-label="Audition, disabled, track mid-transition">AUDITION</button>
+    <span class="micro">Track is mid-transition — audition unavailable.</span>
+    <span class="spacer"></span>
+    <button class="pbtn pbtn-save" type="button" aria-label="Save calibration and cue, edits pending">SAVE</button>
+    <button class="pbtn pbtn-revert" type="button" aria-label="Revert to last saved state">REVERT</button>
+  </div>
+
+</section>
+
+</body>
+</html>

@@ -4,16 +4,18 @@ type: architecture-spine
 purpose: build-substrate
 altitude: initiative
 paradigm: 'layered with a pure decision core (control thread) + lock-free real-time render layer (pull-based DSP graph)'
-scope: Android Fold7 + Windows 11 auto-DJ mixer — local-file auto-mix engine, decks & control surface, sessions & persistence, Android Auto projection, functional parity across targets; structure-aware audible run-up blends with phrase-aligned steady-beat points and safe exits
+scope: Android Fold7 + Windows 11 auto-DJ mixer — local-file auto-mix engine, decks & control surface, sessions & persistence, Android Auto projection, functional parity across targets; structure-aware audible run-up blends with phrase-aligned steady-beat points and safe exits; per-track owner grid/cue calibration
 status: final
 created: 2026-08-13
-updated: 2026-10-31
+updated: 2026-11-11
 binds: [product-wide]
 sources:
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-08-13/prd.md
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-08-13/addendum.md
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-10-18/prd.md
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-10-18/addendum.md
+  - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-11-10/prd.md
+  - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-11-10/addendum.md
   - planning-artifacts/sprint-change-proposal-2026-10-31.md
 companions: []
 ---
@@ -531,6 +533,95 @@ flowchart TD
   behavior (AD-10/27), using explicit bar/time fallback without inventing a measured anchor.
   Stories 7.4–7.5 implement this approved contract; this planning amendment is not runtime evidence.
 
+### AD-29 — Owner-authored grid/cue documents: additive, presence-gated, never overwritten
+
+- **Binds:** analysis sidecar + SQLDelight schema (AD-9, AD-11, AD-26), promotion/warm-up lane
+  (AD-8, AD-27), command pipeline + reducer (AD-3), editor surface (composeApp), Effective Grid
+  consumers (AD-28, AD-30)
+- **Prevents:** re-derivation, warm-up promotion or re-analysis silently reverting owner truth;
+  two live grids with ambiguous provenance; a UI write bypassing the command pipeline; an owner
+  edit mutating a live deck's grid mid-play; an MP3-tag write from the editor; a `CURRENT_VERSION`
+  bump for owner fields; an edit-time analysis pass
+- **Rule (2026-11-11 owner grid/cue editor amendment):** two **additive, presence-gated nullable
+  documents** join the versioned `analysis` row (the `waveform_overview` precedent; no
+  `CURRENT_VERSION` bump — owner fields are owner truth, not detector raw-signal semantics):
+  **`owner_grid_calibration_doc`** — the calibrated anchor and interval in **source-file frames at
+  the 48 kHz decode anchor** (the AD-28 coordinate rule), the **Owner-Authored Marker**, and
+  provenance (primitives applied, the prior grid fingerprint it was calibrated from, timestamp);
+  the interval adjustment (micro-stretch) is bounded to **±2% of the current bar interval**
+  (drift-scale; the control granularity is the UX increment's);
+  **`owner_cue_doc`** — the exact owner position (source frames) plus its snapped bar/phrase
+  reading on the then-current grid, and the marker. **Effective Grid resolution:** owner
+  calibration present → the owner grid is what the engine schedules against, **trusted — no
+  confidence fallback** (the owner is the confidence); absent → the engine's committed grid
+  (Story 6.2/7.3 semantics unchanged). `DeckState`/`beatGrid` resolution reads the Effective Grid
+  **at load** (generation-guarded), never as a live mutation (AD-14; the AD-27 promotion
+  discipline). **Never-Overwritten Rule:** the Owner-Authored Marker keys a hard invariant —
+  re-derivation, warm-up promotion and re-analysis never overwrite or clear an owner-authored
+  document; promotion of an owner-calibrated row updates engine documents only. **Dependent-doc
+  consistency:** an owner calibration re-bases the phrase map **geometrically in the same atomic,
+  expected-row-guarded write** — boundaries = owner anchor + block·4·bar, labels/block indices
+  retained; the re-base is a pure transform of the stored doc and needs **no raw signals and no
+  analysis pass** (AD-26's raw-signals-not-persisted rule stands); the outro document's Mix-Out
+  Point is a source-frame audio position and survives grid re-basing unchanged. **Owner rows
+  validate against the Effective Grid:** on an owner-calibrated row, every dependent-document
+  validation and refresh/promotion write path (the 7.3 write template: grid + grid doc + phrase
+  map + outro) evaluates against the **Effective Grid**, never the committed engine column — a
+  refresh key that still reads the committed column would see the owner-re-based phrase document
+  as permanently stale and clobber it. The owner-re-based phrase document carries the owner-rebase
+  provenance and is protected by the same Never-Overwritten Rule: promotion and refresh update
+  engine documents only and never replace an owner-re-based phrase document except with a re-base
+  consistent with the Effective Grid. **Audition transient:** the audition's fresh load may carry
+  the **unsaved in-editor Effective Grid as an explicit transient in the load command** (AD-3) —
+  the transient applies only to that load's deck generation; SAVE is what persists it to the
+  document; a kill/restore restores the deck as loaded (the audition grid rides the deck's loaded
+  state, not the sidecar), and an audition never writes the sidecar. **Writes:** edits
+  flow as commands through the AD-3 pipeline (UI pure projection); writes are control-thread-only
+  (AD-9/AD-14/AD-26); an edit on an active track (loaded/committed/armed/in-flight capture) never
+  mutates a live deck's grid — it applies at the track's next load, and an armed/in-flight cycle
+  is never re-planned mid-flight (the AD-27 discard-on-active discipline extended to owner edits);
+  BPM/key tag behaviour is unchanged and owner edits are never written to tags. **Suggest
+  candidates:** the groove-scan's mass-gated candidate bars **plus the steady-start bar-0 line**
+  (the position class the establishment rule structurally never re-picks) persist at capture time
+  as an additional additive, engine-derived, fingerprint-stamped document — no raw signals are
+  persisted; pre-increment rows lack it and the editor's Suggest affordance shows disabled until
+  the next natural capture, and the editor never triggers analysis at edit time. The candidates
+  document persists what the derivation pass **already computed** (the Story 6.1 `GrooveScanTrace`
+  mass/gate data plus the derivation's steady-start bar-0 line) — it requires **no new
+  detector-side output**, so the no-bump clause holds without a raw-signal-semantics change.
+
+### AD-30 — Owner Cue Point = Preferred Transition Start; uncalibrated behavior unchanged
+
+- **Binds:** transition scheduler (AD-28's precedence order), picker + no-repeat + AD-8 commit
+  gate (AD-6, AD-7, AD-8), MixPlan (AD-6), Effective Grid (AD-29), render-snapshot boundary
+  (AD-14)
+- **Prevents:** the cue overriding the Mix-Out ceiling or manufacturing runway; a second owner of
+  start selection; cue semantics leaking into the pick, the pool or the commit gate; uncalibrated
+  tracks changing behavior; cue state crossing the lock-free boundary
+- **Rule (2026-11-11):** when the **playing (outgoing) track** carries an owner cue, the
+  scheduler treats the cued position as the **preferred Alignment Point candidate** within
+  AD-28's existing precedence order — the blend is anchored at A = the cued phrase/bar position,
+  with the Audible Blend Start following at S = A − R by construction (honoring an exact S
+  directly would break the lattice candidate set, since S = A − R with R quantized to the
+  incoming anchor). **Honored** iff the anchored envelope uses the full/extended duration
+  D = max(W, R) and completes at/before the Mix-Out Point ceiling C — the ceiling stays hard and
+  the Mix Window stays a default duration, never a floor. An **early cue** (earlier than the
+  default pick) moves the whole envelope earlier at the same duration; it does not extend the
+  envelope to the ceiling. A cue that only admits **genuine compression** is not honored —
+  compression-honoring of a late cue is deferred wholesale and the full/extended class always
+  wins; the not-honored outcome and its reason are recorded. When the cued position is not itself
+  a Phrase Boundary, the scheduler anchors A at the **cue's own bar line** (the bar-lane class) —
+  the phrase-over-bar preference governs only the uncued default search, never an owner-marked
+  position. A cue anchoring **no viable envelope** (past C, or leaving less runway
+  than the minimum-envelope floor requires) is not honored. Every not-honored outcome is recorded
+  with its reason in **MixPlan** (AD-6; separately named nullable fields per the AD-28 Recorded
+  clause, legacy meanings retained), as is the owner-grid provenance of any plan scheduled on the
+  Effective Grid. The cue affects **timing and exit only**: picker scoring stays harmonic-key +
+  BPM, the no-repeat pool and the AD-8 bounded commit gate are untouched, and a track with no
+  owner documents schedules byte-identically to pre-editor behavior. The cue is a **control-thread
+  read** for scheduling (the `musicalKey` precedent) — never mixed into the audio-facing
+  `DeckState`/`MixerState` and never a live mutation across the lock-free boundary (AD-14, AD-28).
+
 ## Consistency Conventions
 
 | Concern | Convention |
@@ -668,6 +759,18 @@ Rows below are the **Analysis Enhancements increment** (`prd-OCBP Auto Mixer-202
 | ENH FR-7 / FR-8 Graceful degradation + picker unchanged | sharedCore (core: scheduler + picker) | AD-28, AD-7, AD-8, AD-10 |
 | ENH NFR-A–E Lazy + bounded analysis, sidecar-versioned, tag behaviour unchanged, parity | all modules | AD-8, AD-9, AD-11, AD-14, AD-26 |
 
+Rows below are the **Owner Grid/Cue Editor increment** (`prd-OCBP Auto Mixer-2026-11-10`); its PRD-local `FR-n` (bare) disambiguate from the MVP PRD's dotted IDs.
+
+| Capability / Area | Lives in | Governed by |
+| --- | --- | --- |
+| OGC FR-1/2 Editor surface — Editor Overlay + Waveform Overlay, deck-waveform + library entries, unfolded only | composeApp | AD-3, AD-18, AD-19, AD-29 |
+| OGC FR-3/4/5 Grid calibration primitives — Bar-Index Nudge, Beat-Phase Rotate, Interval Micro-Stretch | sharedCore (calibration transform) + composeApp | AD-29, AD-27 (discard-on-active extension) |
+| OGC FR-6 Suggest affordance (persisted scan candidates + bar-0 line) | sharedCore (capture lane + candidates doc) + composeApp | AD-29, AD-26 |
+| OGC FR-7/8 Owner Cue Point — authoring + Preferred Transition Start in the AD-28 precedence | sharedCore (core: scheduler) + composeApp | AD-30, AD-28, AD-6 |
+| OGC FR-9 Audition — deck load & play from the in-editor grid | sharedCore + composeApp + platformAudio (load/transport) | AD-3, AD-13, AD-29 |
+| OGC FR-10–13 Ownership, persistence, MixPlan recording, uncalibrated-tracks-unchanged | sharedCore (metadata + persist + core) | AD-29, AD-30, AD-6, AD-11, AD-12 |
+| OGC NFR-A–E Parity, additive sidecar-only owner docs, tags unchanged, live-set safety, UX tokens | all modules | AD-29, AD-30, AD-26, AD-14, AD-18 |
+
 ## Deferred
 
 | Deferred item | Why it can wait | Revisit condition |
@@ -683,7 +786,7 @@ Rows below are the **Analysis Enhancements increment** (`prd-OCBP Auto Mixer-202
 | Phase-automation resume mechanism (AD-4) | AD-4 says a jog suspends phase automation and it re-engages after 3 s ramping to the plan target, but no phase-automation render mechanism, command, or write-back path exists yet (AD-25 supplies only the audible jog bend, not the resume ramp). | When the automation engine gains a phase-correct control (post-MVP); AD-25 leaves `jogPhaseOffset` as the UI/phase record until then. |
 | Whole-track analysis capture budget (Fold7) | Structure derivation (Phrase map / Outro / Mix-Out Point) needs whole-track signal capture; the MVP lane only sampled a short window, so the per-track wall-clock cost is unmeasured (NFR-C). | The increment's **first build spike** — measure whole-track capture off the playback path on the Fold7 before fixing the lane shape; feeds NFR-C. |
 | Beat-Grid / Phrase / Outro detector library pin | AD-10 already defers the concrete detector to a build spike; the increment fixes only *where* the logic lives (AD-26/AD-27), not which library. | At the analysis story: pick a KMP-viable detector for both targets, with a license axis (avoid a distribution-incompatible licence; SoundTouch is LGPL). |
-| Manual grid editing / downbeat nudge | The increment trusts the automatic grid; a PRD non-goal. | Backlog — revisit if the automatic grid proves unreliable on specific library items (PRD §7.2). |
+| Manual grid editing / downbeat nudge | The increment trusts the automatic grid; a PRD non-goal. | **Resolved 2026-11-10** — the Owner Grid/Cue Editor increment (`prd-OCBP Auto Mixer-2026-11-10`) ships per-track calibration (Bar-Index Nudge / Beat-Phase Rotate / Interval Micro-Stretch) with owner-authored, never-overwritten sidecar docs; see AD-29/AD-30. Residual: the deck start-in cue (the incoming deck starting at the cue) stays post-MVP — it would break the frame-0 origin contract AD-28's origins clause settles. |
 | Loop-to-extend Uneven Outros | The increment resolves an Uneven Outro to the nearest viable Phrase Boundary; no DJ-style loop extension. | Candidate next increment. |
 | Drop-avoidance / energy-reactive timing | The increment consumes Phrase boundaries + Mix-Out Point only; it does not react to the Up/Down energy curve (PRD non-goal). | Post-increment, if sets want drop-aware timing. |
 | Stack minor refresh (Oboe 1.10.0 → 1.11.0; SQLDelight 2.3.2 → 2.4.1) | Tech-currency lens flagged both one minor behind (2026-10); additive/low-risk, and the Stack is a SEED verified at authoring. | When a build next touches these deps; re-verify AD-24's minSdk-23 driver claim if SQLDelight is bumped. |

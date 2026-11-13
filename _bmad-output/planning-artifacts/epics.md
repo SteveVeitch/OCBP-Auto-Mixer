@@ -1,4 +1,5 @@
 ---
+status: final
 stepsCompleted:
   - step-01-validate-prerequisites
   - step-02-design-epics
@@ -13,6 +14,10 @@ inputDocuments:
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-10-18/prd.md
   - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-10-18/addendum.md
   - planning-artifacts/sprint-change-proposal-2026-10-31.md
+  - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-11-10/prd.md
+  - planning-artifacts/prds/prd-OCBP Auto Mixer-2026-11-10/addendum.md
+  - planning-artifacts/ux-designs/ux-OCBP Auto Mixer-2026-11-10/DESIGN.md
+  - planning-artifacts/ux-designs/ux-OCBP Auto Mixer-2026-11-10/EXPERIENCE.md
 ---
 
 # OCBP Auto Mixer - Epic Breakdown
@@ -940,6 +945,428 @@ So that the audible handoff and displayed window agree.
 **When** compared,
 **Then** picker/no-repeat/tag behavior is unchanged and timing/parity claims match the evidence actually collected.
 
-**Preservation:** approved T/+above− controls, jog sizes, header time, themes, progress-line end=track end and mode gating remain unchanged; no new panels/controls or Android Auto clutter.
+**Preservation:** approved T/+above- controls, jog sizes, header time, themes, progress-line end=track end and mode gating remain unchanged; no new panels/controls or Android Auto clutter.
+
+<!-- ============================================================================
+     OWNER GRID/CUE EDITOR INCREMENT (added 2026-11-11)
+     Source: prds/prd-OCBP Auto Mixer-2026-11-10/ (prd.md + addendum.md)
+     Architecture: ARCHITECTURE-SPINE.md AD-29/AD-30 (2026-11-11 amendment)
+     UX: ux-OCBP Auto Mixer-2026-11-10/ (DESIGN.md + EXPERIENCE.md, UX-DR26-35)
+     Feature input: implementation-artifacts/deferred-work.md ("per-track grid/cue
+     visual editor, 2026-11-10") + the CAP-1 spot-check evidence
+     (cap1-spotcheck-listen-sheet / cap1-lead-investigation, 2026-11-10).
+     Increment-local IDs are OGC FR-n / OGC NFR-n (the PRD's local bare FR-n).
+     ============================================================================ -->
+
+## Owner Grid/Cue Editor Increment — Per-Track Grid/Cue Visual Editor
+
+This increment ships the owner-facing calibration instrument the CAP-1 spot-check session
+called for: a visual grid/cue editor that makes the owner's ear the direct ground truth for
+each track's **Effective Grid** and **Owner Cue Point**. It is the "per-track
+owner-calibration lane" floated for the 65 meter/fit-phase class, generalized to the three
+diagnosed failure classes (which-bar: 231/176/977/100; meter/fit-phase: 65/13/126; 68
+unresolved) — and it picks up the 2026-10-18 PRD §6 "no manual grid editing" non-goal under
+that PRD's recorded revisit condition ("if the automatic grid proves unreliable on specific
+library items"), now confirmed. Verbal listening is retired as the calibration instrument;
+the parked candidate A/B round keeps diagnostic value only. Everything is **owner-facing and
+timing-only**: the picker, the no-repeat pool, and the AD-8 commit gate are untouched; a
+track with no owner documents schedules byte-identically to pre-editor behavior. Suggested
+epic slot: **Epic 8** (`8-1-owner-grid-cue-editor` and successors).
+
+### Functional Requirements (increment)
+
+- **OGC FR-1** The editor renders the Waveform Overlay for the opened track on the Editor
+  Overlay: grid lines from the Effective Grid (owner calibration visible immediately),
+  phrase blocks from the phrase map, Mix-Out marker from the outro doc when present,
+  presence-gated (no placeholders), UX tokens by name, no automation-glow semantics,
+  accessibility floor; waveform drag/scrub positions the editor's own view and audition
+  point and never writes a live deck control (UX-DR22 composition by construction).
+- **OGC FR-2** The editor opens from (a) the deck waveform area of a loaded deck and (b) a
+  library row, on the unfolded view of both targets (folded hosts no editor, UX-DR19/20);
+  both entries open the same Editor Overlay; deck entry disabled with no track loaded;
+  folding mid-edit prompts save-or-discard, never silent loss.
+- **OGC FR-3** Bar-Index Nudge — re-anchor the Effective Grid by whole bars (select a bar
+  line, set it as bar 1); interval unchanged; persists as the Grid Calibration Doc with the
+  Owner-Authored Marker + provenance; engine grid doc preserved; dependent docs (phrase map
+  geometrically re-based, outro untouched) consistent in the same atomic write; the owner
+  grid is trusted — no confidence fallback. (Which-bar class: 231/176/977/100.)
+- **OGC FR-4** Beat-Phase Rotate — shift the Effective Grid's anchor by ±1 beat or ±½ beat;
+  interval unchanged; same persistence/consequences as FR-3. (Meter/fit-phase class:
+  65/13/126 — "musical 1 = committed bar line − 1 beat".)
+- **OGC FR-5** Interval Micro-Stretch — adjust the bar interval within the AD-29 drift-scale
+  bound (±2%); interval + anchor persist; all bar/beat positions re-derive. (Rare
+  tempo-drift case; no member in the current evidence set.)
+- **OGC FR-6** Suggest affordance — candidate set = the groove-scan's mass-gated candidate
+  bars PLUS the steady-start bar-0 line (the position class the establishment rule never
+  re-picks: 100/977); reads persisted candidates, never triggers analysis at edit time;
+  legacy rows show it disabled with microcopy; free placement (any bar line) always
+  available; applying a candidate is a normal calibration; auditioning one is a normal
+  Audition; Suggest proposes, the owner disposes.
+- **OGC FR-7** Owner Cue Point authoring — set/adjust/clear a per-track cue snapped to the
+  Effective Grid's bar lattice; persists as the Cue Doc (exact owner frame + snapped
+  bar/phrase reading + Owner-Authored Marker); one cue per track; clearing removes;
+  re-snaps on grid change; the stored exact frame never silently moves.
+- **OGC FR-8** Preferred Transition Start — when the playing (outgoing) track carries a cue,
+  the scheduler anchors the blend's Alignment Point at the cued position (S = A − R by
+  construction), within AD-28's precedence: honored iff the full/extended envelope
+  (D = max(selected window, run-up)) completes at/before the Mix-Out ceiling; an early cue
+  moves the whole envelope earlier at the same duration; a compression-only cue is not
+  honored (deferred wholesale); a no-viable-envelope cue is not honored; every not-honored
+  outcome + reason recorded; a track without a cue schedules exactly as today; the cue
+  affects timing only — the pick is unchanged.
+- **OGC FR-9** Audition — from the editor, the track loads fresh onto a deck carrying the
+  current in-editor Effective Grid (saved or unsaved transient) and plays from the chosen
+  position (cursor, marker tap, or Suggest chip); normal engine path (load + transport +
+  existing seek); a merely-playing deck confirms before restarting; unavailable with
+  microcopy while the track anchors an armed/in-flight mix cycle; no new audio-path surface.
+- **OGC FR-10** Ownership — edits flow as AD-3 commands (UI pure projection); the
+  Never-Overwritten Rule: re-derivation, warm-up promotion, and re-analysis never overwrite
+  or clear an owner-authored document, promotion updates engine docs only; owner rows
+  validate against the Effective Grid (never the committed column), and the owner-re-based
+  phrase document is protected by the same rule; an edit on an active track applies at the
+  track's next load and never re-plans an armed/in-flight cycle mid-flight; writes are
+  control-thread-only; BPM/key tags unchanged; no Analysis Version bump.
+- **OGC FR-11** Persistence — one Grid Calibration Doc + one Cue Doc per track; latest
+  calibration wins; clearing removes; atomic, expected-row-guarded writes (the 7.3
+  pattern) that survive kill/restart.
+- **OGC FR-12** MixPlan recording — when the playing track carries a cue, the plan records
+  whether it was honored and, if not, the reason; an owner-calibrated Effective Grid is
+  reflected in the plan's grid provenance; replay/inspection shows the owner signals
+  exactly as the engine saw them (AD-6).
+- **OGC FR-13** Uncalibrated tracks unchanged — no owner documents → scheduling, pick,
+  no-repeat pool, and the AD-8 commit gate identical to today (no behavior delta, no
+  performance delta); the picker's eligible pool never depends on owner documents; enabling
+  the feature adds no work to the audio path for uncalibrated tracks.
+
+### NonFunctional Requirements (increment)
+
+- **OGC NFR-A** Identical behavior on Android (unfolded) and Windows (extends MVP NFR-1);
+  one shared composeApp surface, platform-specific entry wiring only.
+- **OGC NFR-B** Owner documents are additive, presence-gated sidecar documents on the
+  versioned analysis row — no Analysis Version bump (AD-26/ENH NFR-D precedent); the
+  sidecar schema stays stable; writes are control-thread-only (AD-9/14/26).
+- **OGC NFR-C** BPM/key MP3 tag read/write behavior unchanged; owner edits are sidecar-only
+  (ENH NFR-E precedent).
+- **OGC NFR-D** The editor never blocks the audio path: a live set continues through
+  editing with no stalls, underruns, or dead air; a live deck's grid never changes
+  underneath it (Story 7.3 discipline).
+- **OGC NFR-E** UX-DR1–5 tokens throughout; the UX-DR23 accessibility floor applies; UX-DR25
+  microcopy voice.
+
+### Additional Requirements (increment, from Architecture)
+
+- **AD-29** Owner-authored grid/cue documents are **additive, presence-gated nullable
+  documents** on the versioned `analysis` row (`owner_grid_calibration_doc` / `owner_cue_doc`,
+  the `waveform_overview` precedent) — **no `CURRENT_VERSION` bump**; the **Owner-Authored
+  Marker** keys the hard **Never-Overwritten Rule** (extends Story 7.3's discard-on-active
+  discipline); **Effective Grid resolution** = owner calibration when present (trusted, no
+  confidence fallback) else the engine's committed grid, resolved into `DeckState` **at load**,
+  never a live mutation; an owner calibration **re-bases the phrase map geometrically** in the
+  same atomic expected-row-guarded write (no raw signals, no analysis pass — AD-26's
+  raw-signals-not-persisted rule stands); the outro Mix-Out Point survives re-basing;
+  owner rows **validate against the Effective Grid**, and the owner-re-based phrase document is
+  protected; the audition's **unsaved-grid transient** rides the load command (kill/restore
+  restores as loaded; audition never writes the sidecar); **Suggest candidates** (mass-gated
+  scan candidates + the steady-start bar-0 line) persist at capture as an additive
+  fingerprint-stamped doc of already-computed data — no new detector output, no bump;
+  micro-stretch is bounded to **±2%** of the current bar interval; control-thread-only writes;
+  no tag writes.
+- **AD-30** The Owner Cue Point is a **Preferred Transition Start** inside AD-28's precedence:
+  the scheduler anchors A at the cued phrase/bar (S = A − R by construction; exact-S honoring
+  would break the lattice candidate set); **honored** iff the full/extended envelope
+  D = max(W, R) completes at/before the Mix-Out ceiling C (ceiling hard, Mix Window a default
+  duration never a floor); an early cue moves the whole envelope earlier at the same duration;
+  a **compression-only cue is not honored** (compression-honoring deferred wholesale); a cue
+  with no viable envelope is not honored; a non-boundary cue anchors A at the **cue's own bar
+  line** (bar-lane — the phrase-over-bar preference governs only the uncued default search);
+  every not-honored outcome + reason is recorded in **MixPlan** (AD-6, the AD-28 Recorded
+  clause pattern) along with owner-grid provenance; the cue affects **timing and exit only** —
+  picker scoring, no-repeat pool, and the AD-8 commit gate are untouched; a track without
+  owner documents schedules byte-identically to pre-editor behavior; the cue is a
+  **control-thread read**, never in the audio-facing `DeckState`/`MixerState` (AD-14/AD-28).
+
+### FR Coverage Map (increment)
+
+- OGC FR-1, FR-2: Epic 8 — Editor surface + entries (UX-DR26/27)
+- OGC FR-3, FR-4, FR-5: Epic 8 — Grid calibration primitives + persistence (UX-DR28/29/30)
+- OGC FR-6: Epic 8 — Suggest affordance (UX-DR31)
+- OGC FR-7: Epic 8 — Cue authoring (UX-DR32)
+- OGC FR-8: Epic 8 — Preferred Transition Start in the AD-28 scheduler (AD-30)
+- OGC FR-9: Epic 8 — Audition (UX-DR33)
+- OGC FR-10–13: Epic 8 — Ownership, persistence, MixPlan recording, uncalibrated-unchanged
+- OGC NFR-A–E: span Epic 8 (AD-29/30, AD-18/19/26)
+
+## Epic List (increment)
+
+### Epic 8: Owner Grid/Cue Editor
+A visual editor overlay makes the owner's ear the direct ground truth for each track's beat
+grid and transition cue: calibrate per failure class, author the cue, audition through the
+engine, save — and the scheduler honors the cue below the Mix-Out ceiling while uncalibrated
+tracks behave exactly as before.
+**FRs covered:** OGC FR-1–13 (+ OGC NFR-A–E)
+
+---
+
+## Epic 8: Owner Grid/Cue Editor
+
+A visual editor overlay makes the owner's ear the direct ground truth for each track's beat
+grid and transition cue: calibrate per failure class, author the cue, audition through the
+engine, save — and the scheduler honors the cue below the Mix-Out ceiling while uncalibrated
+tracks behave exactly as before.
+**FRs covered:** OGC FR-1–13, OGC NFR-A–E; governed by AD-29/AD-30; specified by UX-DR26–35
+(`ux-OCBP Auto Mixer-2026-11-10`).
+
+**Prerequisite:** Epics 6 & 7 `done` — the sidecar carries derived structure (6.1–6.4), the
+measured-grid promotion/warm-up lane (7.3) is landed, and the frame-position scheduler with
+its delivery/origin contract (7.1/7.4/7.5) is `done`.
+
+### Story 8.1: Editor overlay + waveform canvas + entries
+
+As a user,
+I want to open a visual grid editor on any analyzed track and see the committed grid drawn
+over its waveform,
+So that I can see where the engine believes bar 1 is before I judge it with my ear.
+
+**Acceptance Criteria:**
+
+**Given** an analyzed track (waveform + grid docs present),
+**When** I activate the deck entry (a ≥48dp edit-grid icon at the end of the deck's waveform
+strip, unfolded view) or the library entry (a trailing ≥48dp edit-grid icon on the library
+row; the row's tap-to-load behavior is unchanged, UX-DR18),
+**Then** the same Editor Overlay opens on that track (OGC FR-2, UX-DR26).
+**And** the folded view hosts no editor entry (UX-DR19/20); the editor cannot be opened
+folded, and folding while it is open with unsaved edits prompts save-or-discard — owner edits
+are never silently discarded (OGC FR-2 assumption).
+**And** the deck entry is disabled with microcopy when no track is loaded, and both entries
+are disabled while the track has no waveform/grid yet (analysis incomplete) — the editor
+never triggers analysis at edit time (OGC FR-2/FR-6, AD-29).
+**Given** the overlay open,
+**When** the canvas renders,
+**Then** it draws the track's `waveform_overview` with the Effective Grid as beat ticks and
+bar lines, the phrase map as phrase blocks, the anchor (Downbeat) marker, and —
+presence-gated — the Mix-Out marker, the cue marker, and the owner-calibration marker; a
+track with no phrase map or outro renders only the elements present, no placeholders
+(OGC FR-1, UX-DR27).
+**And** all colors/spacing/shape/typography reference the inherited token names (UX-DR1–5),
+the editor never wears the automation-glow semantics, and flat tonal layering holds (no drop
+shadows).
+**And** pan (drag) and zoom (pinch/wheel) work; tapping a position sets the audition cursor
+snapping to the nearest grid element with the snap target highlighted; the position readout
+shows bar · time in tabular `display` numerals (UX-DR27, OGC FR-1).
+**And** waveform drag/scrub inside the editor positions the editor's own view and audition
+point only — it never writes to a live deck control (UX-DR22 composition, addendum §C).
+**And** the header shows the OWNER SET / ENGINE badge with a bordered-ring dirty dot when
+unsaved edits exist (UX-DR34), and the ghost engine-grid comparison toggle shows the
+committed engine grid dashed beneath the Effective Grid (approved assumption).
+**And** TalkBack labels carry role + state ("Bar 1 marker, owner set", "Audition, disabled,
+track mid-transition"); marker identity is never color-only; all editor controls are ≥48dp;
+focus order is header → canvas → readout → grid primitives → cue → Suggest → audition →
+save/revert (UX-DR23, OGC NFR-E).
+
+### Story 8.2: Owner calibration storage + Effective Grid resolution
+
+As a user,
+I want a saved calibration to become the track's true grid and never be overwritten by
+re-derivation or promotion,
+So that what my ear confirmed is what the engine schedules against, permanently.
+
+**Acceptance Criteria:**
+
+**Given** a calibration (any combination of bar-index nudge, beat-phase rotate, interval
+micro-stretch within the AD-29 ±2% bound),
+**When** it is saved,
+**Then** it persists as the track's `owner_grid_calibration_doc` — additive, presence-gated,
+nullable on the versioned `analysis` row with **no `CURRENT_VERSION` bump** — carrying the
+calibrated anchor and interval in source-file frames at the 48 kHz anchor, the
+Owner-Authored Marker, and provenance (primitives applied, prior grid fingerprint,
+timestamp) (OGC FR-3/4/5, AD-29).
+**And** the engine's committed grid document is preserved untouched; the Effective Grid
+becomes the owner grid and is trusted — no confidence fallback, no AD-8 wait (the owner is
+the confidence) (AD-29).
+**And** the phrase map is re-based **geometrically** in the same atomic,
+expected-row-guarded write — boundaries = owner anchor + block·4·bar, labels/block indices
+retained, no raw signals and no analysis pass; the outro document's Mix-Out Point (a
+source-frame audio position) is unchanged (AD-29, OGC FR-3).
+**And** on an owner-calibrated row, dependent-document validation and every
+refresh/promotion write path (the 7.3 write template) evaluate against the **Effective
+Grid**, never the committed engine column; the owner-re-based phrase document carries
+owner-rebase provenance and is never replaced except with a re-base consistent with the
+Effective Grid (AD-29).
+**Given** the calibrated track,
+**When** it is next loaded,
+**Then** `DeckState`/`beatGrid` resolve from the Effective Grid at load
+(generation-guarded) — never a live mutation; a merely-playing deck keeps its loaded grid
+until that next load (AD-29, OGC FR-10).
+**And** an edit saved while the track is active (loaded/committed/armed/in-flight capture)
+never mutates a live deck's grid, applies at the track's next load, and never re-plans an
+armed or in-flight mix cycle mid-flight (the 7.3/AD-27 discard-on-active discipline extended
+to owner edits) (OGC FR-10).
+**And** one Grid Calibration Doc + one Cue Doc per track; the latest calibration wins;
+clearing removes; writes survive kill/restart (OGC FR-11).
+**And** edits flow as commands through the AD-3 pipeline (the UI is a pure projection);
+writes are control-thread-only (AD-9/14/26); BPM/key tag behavior is unchanged and owner
+edits are never written to tags (OGC FR-10, OGC NFR-B/C).
+**Given** a track with no owner documents,
+**When** the engine schedules or the warm-up/promotion lane runs,
+**Then** behavior is byte-identical to pre-editor behavior — scheduling, pick, no-repeat
+pool, AD-8 commit gate, promotion eligibility all unchanged (OGC FR-13).
+
+### Story 8.3: Calibration primitives UI + audition
+
+As a user,
+I want the three adjustment primitives and an audition button in the editor,
+So that I can fix a grid by failure class and hear the corrected downbeat immediately.
+
+**Acceptance Criteria:**
+
+**Given** the editor open on a track,
+**When** I select a bar line and press SET AS BAR 1,
+**Then** the anchor re-renders as a preview (canvas, phrase blocks, and cue re-snap
+immediately; dirty dot appears) — select-then-act, never free-drag on the grid (UX-DR28,
+OGC FR-3).
+**And** ±1 BAR buttons nudge the anchor by whole bars; −1/+1/−½/+½ BEAT buttons rotate the
+anchor within the bar (UX-DR29, OGC FR-4); the micro-stretch control adjusts the interval
+only within the ±2% bound with a delta readout (UX-DR30, OGC FR-5, AD-29).
+**And** primitives may be combined in one edit (the 65 truth is a nudge plus a 1-beat
+rotate); the stored calibration records the primitives applied and the resulting anchor
+(OGC FR-3/4).
+**And** SAVE commits through the AD-3 command pipeline; REVERT restores the last saved
+state; while the track is merely loaded/playing, a save lands on its next load and the
+microcopy says so (UX-DR35, OGC FR-10).
+**Given** a chosen position (editor cursor, cue or anchor marker tap, or later a Suggest
+chip),
+**When** I press AUDITION,
+**Then** the track loads fresh onto a deck carrying the current in-editor Effective Grid
+(saved or unsaved transient) and plays from that position through the normal engine path
+(load + transport + existing seek) — no separate preview pipeline (OGC FR-9, AD-29
+transient).
+**And** the deck policy is a free deck if one exists, else the deck already holding the
+track — restarting a merely-playing deck confirms first ("Deck 1 will restart at the
+cursor."); while the track anchors an armed or in-flight mix cycle, AUDITION is disabled
+with microcopy (UX-DR33, OGC FR-9).
+**And** during audition the editor cursor stays at the audition start (the deck's own
+waveform strip and progress line show live position); no new audio-path surface is created
+(UX-DR33).
+**And** TalkBack labels and ≥48dp targets hold for every primitive; microcopy follows
+UX-DR25's voice (UX-DR23, OGC NFR-E).
+
+### Story 8.4: Suggest affordance — persisted scan candidates
+
+As a user,
+I want the groove-scan's candidate bar positions surfaced in the editor for A/B,
+So that likely bar-1 positions are one audition away instead of a research session.
+
+**Acceptance Criteria:**
+
+**Given** a track whose structure capture ran,
+**When** the editor opens its Suggest strip,
+**Then** the candidates are the groove-scan's mass-gated candidate bars **plus the
+track's steady-start bar-0 line** — the position class the establishment rule structurally
+never re-picks (the 100/977 truth class) (OGC FR-6, AD-29).
+**And** the candidates persist at capture time as an additive, engine-derived,
+fingerprint-stamped document of **already-computed** data (the 6.1 `GrooveScanTrace`
+mass/gate output) — no new detector-side output, no `CURRENT_VERSION` bump, no raw signals
+persisted (AD-29).
+**And** Suggest reads persisted candidates only and never triggers a new analysis pass at
+edit time; a row without persisted candidates (every pre-increment row) shows the strip
+disabled with microcopy — no silent empty state (OGC FR-6, AD-29).
+**And** each chip is labeled bar · relative mass in `meta`; tapping a chip auditions that
+candidate (the Story 8.3 path); APPLY applies it as a normal calibration (same document,
+same rules, saved only on SAVE) (UX-DR31).
+**And** Suggest proposes; the owner disposes — no auto-apply; free placement on any bar
+line is always available and remains the ground-truth path (UX-DR31, OGC FR-6).
+
+### Story 8.5: Owner Cue Point authoring
+
+As a user,
+I want to mark where transitions out of a track should preferentially start,
+So that the engine blends from my preferred phrase, not its default pick.
+
+**Acceptance Criteria:**
+
+**Given** the editor open on a track,
+**When** I tap a position and press SET CUE,
+**Then** the cue is snapped to the containing bar line of the Effective Grid, the
+`accent-active` cue marker appears, and the microcopy announces the snapped reading
+("Cue set at bar 24.") (UX-DR32, OGC FR-7).
+**And** the cue persists as the `owner_cue_doc` — additive, presence-gated, Owner-Authored
+Marker, carrying the exact owner position (source frames at the 48 kHz anchor) and its
+snapped bar/phrase reading; atomic, expected-row-guarded, restart-safe (OGC FR-7, AD-29).
+**And** CLEAR CUE removes the Cue Doc (absence = no preference); re-setting replaces it
+(one cue per track) (OGC FR-7).
+**And** when the grid changes (a new calibration), the cue's bar/phrase reading is
+recomputed against the new Effective Grid in the same atomic write; the stored exact frame
+never silently moves (OGC FR-7).
+
+### Story 8.6: Preferred Transition Start in the AD-28 scheduler
+
+As a user,
+I want the engine to honor my cue whenever it is safe,
+So that transitions out of the track start where I marked without losing the safe envelope.
+
+**Acceptance Criteria:**
+
+**Given** a playing (outgoing) track carrying an owner cue,
+**When** the scheduler plans the next transition,
+**Then** the cued position is the preferred Alignment Point candidate: A anchors at the
+cued phrase/bar and the Audible Blend Start follows at S = A − R by construction — exact-S
+honoring is not attempted (it would break the lattice candidate set) (OGC FR-8, AD-30).
+**And** the cue is honored iff the anchored envelope uses the full/extended duration
+D = max(selected window, incoming run-up) and completes at/before the Mix-Out Point
+ceiling — the ceiling stays hard and the Mix Window remains a default duration, never a
+floor (OGC FR-8, AD-30).
+**And** an early cue (earlier than the default pick) moves the whole envelope earlier at
+the same duration — the handoff completes earlier; it does not extend the envelope to the
+ceiling (OGC FR-8).
+**And** a cue that only admits genuine compression is NOT honored while the full/extended
+class always wins (compression-honoring deferred wholesale); a cue anchoring no viable
+envelope (past the ceiling, or leaving less runway than the minimum-envelope floor
+requires) is NOT honored; every not-honored outcome is recorded with its reason (OGC FR-8,
+AD-30).
+**And** when the cued position is not itself a Phrase Boundary, A anchors at the cue's own
+bar line (bar-lane class) — the phrase-over-bar preference governs only the uncued default
+search (AD-30).
+**And** the MixPlan records whether the cue was honored and, if not, the reason, plus the
+owner-grid provenance of any plan scheduled on the Effective Grid; plan replay/inspection
+shows the owner signals exactly as the engine saw them (OGC FR-12, AD-6).
+**And** a track without a cue schedules byte-identically to pre-editor behavior; the
+picker's scoring, the no-repeat pool, and the AD-8 commit gate are untouched; the cue is a
+control-thread read — never mixed into the audio-facing `DeckState`/`MixerState` and never
+a live mutation across the lock-free boundary (OGC FR-8/13, AD-30).
+
+### Story 8.7: Failure-class regression + cross-target parity
+
+As a user,
+I want the editor proven against the diagnosed failure classes and identical on both
+targets,
+So that calibration actually fixes my library and everything I learn on one target works on
+the other.
+
+**Acceptance Criteria:**
+
+**Given** the diagnosed CAP-1 class tracks as fixtures,
+**When** the regression suite runs,
+**Then** a control track (166-class, rule-correct) with no calibration schedules
+byte-identically — calibration is a no-op unless the owner acts (OGC FR-13, SM-C1).
+**And** a which-bar calibration (231/176 signature: anchor ~13 bars before the audible
+groove) moves the Effective Grid's anchor to the owner-selected bar and the next plan's
+alignment lands there; a meter/fit-phase calibration (65/13/126 signature: combined
+bar-index nudge + 1-beat rotate) lands the plan on the owner's bar-line − 1 beat position
+(SM-1, OGC FR-3/4).
+**And** every plan scheduled on an owner-calibrated grid carries the owner-grid provenance,
+and every cue decision carries honored/not-honored + reason (OGC FR-12, SM-2's honored
+totality among viable-envelope cues).
+**Given** a live set running,
+**When** the owner edits, saves, and auditions during the set,
+**Then** there are no stalls, underruns, or dead air, and no live deck's grid changes
+underneath it; audition on a merely-playing deck restarts only after the owner's explicit
+confirm (OGC NFR-D, SM-3, OGC FR-9).
+**And** micro-stretch beyond ±2% is rejected by the bound (OGC FR-5, AD-29).
+**Given** the full feature set,
+**When** the parity acceptance run executes on Windows 11 and the Fold7 (unfolded),
+**Then** entries, canvas rendering, primitives, Suggest, cue, audition, save/revert, and
+the fold-mid-edit prompt behave identically on both targets (OGC NFR-A, MVP NFR-1); any
+parity gap is fixed in `sharedCore` first, never papered over with a platform branch
+(AD-3/AD-18).
 
 
