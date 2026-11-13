@@ -48,6 +48,7 @@ import com.ocbpautomixer.app.ui.editor.EditorOverlay
 import com.ocbpautomixer.app.ui.editor.EditorPillButton
 import com.ocbpautomixer.app.ui.editor.EditorPresentation
 import com.ocbpautomixer.app.ui.editor.EditorSnapshot
+import com.ocbpautomixer.app.ui.editor.EditorSuggestion
 import com.ocbpautomixer.app.ui.editor.EditorViewportMath
 import com.ocbpautomixer.app.ui.editor.buildEditorSnapshot
 import com.ocbpautomixer.app.ui.editor.editorAnchorSelection
@@ -131,6 +132,8 @@ private data class EditorPendingAudition(
     val deckId: DeckId,
     val startFrame: Long,
     val holdsThisTrack: Boolean,
+    /** Review loop 1 (G3): "cursor" (the audition row) or "selected suggestion" (a chip tap). */
+    val origin: String = "cursor",
 )
 
 @Composable
@@ -515,16 +518,50 @@ fun App(
      * Review 2026-11-11 (l): one editor modal at a time — raising the audition confirm clears
      * the save-or-discard prompt (and vice versa in [requestCloseEditor]).
      */
-    fun requestAuditionFrom(cursor: EditorCursor?) {
+    fun requestAuditionAtFrame(startFrame: Long, origin: String = "cursor") {
         val snapshot = editorSnapshot ?: return
-        val startFrame = cursor?.frame ?: return
         val state = mixerController.state.value
         when (val plan = editorAuditionPlan(state.decks[DeckId.DECK_1], state.decks[DeckId.DECK_2], snapshot.trackId)) {
             is EditorAuditionPlan.Direct -> startAudition(plan.deckId, startFrame)
             is EditorAuditionPlan.NeedsConfirm -> {
                 editorPendingClose = false
-                editorPendingAudition = EditorPendingAudition(plan.deckId, startFrame, plan.holdsThisTrack)
+                editorPendingAudition = EditorPendingAudition(plan.deckId, startFrame, plan.holdsThisTrack, origin)
             }
+        }
+    }
+
+    /** The cursor-driven AUDITION press (the audition row) — the same policy, cursor frame as the start. */
+    fun requestAuditionFrom(cursor: EditorCursor?) {
+        val startFrame = cursor?.frame ?: return
+        requestAuditionAtFrame(startFrame)
+    }
+
+    /**
+     * Story 8.4 (OGC FR-6): a Suggest chip's tap — audition that persisted candidate frame through
+     * the existing policy path. The chip tap never moves the audition cursor and never touches the
+     * grid (UX-DR31: Suggest proposes, the owner disposes).
+     */
+    fun auditionEditorSuggestion(frame: Long) {
+        // Review loop 1 (G3): a chip audition's confirm copy names the suggestion, not a cursor.
+        requestAuditionAtFrame(frame, origin = "selected suggestion")
+    }
+
+    /**
+     * Story 8.4 (OGC FR-6, the settled APPLY rule): the selected chip's bar line becomes the
+     * candidate anchor as ONE `BAR_INDEX_NUDGE` primitive — the same edit flow as the bar-index
+     * primitives, so the dirty dot lights and nothing is written until SAVE.
+     */
+    fun applyEditorSuggestion(suggestion: EditorSuggestion) {
+        val snapshot = editorSnapshot ?: return
+        // Review loop 1 (G2): the sibling primitives' discipline — clear the stale status line
+        // first and claim "Bar 1 set at …" only when the transform actually moved the anchor;
+        // a no-op APPLY (chip at the current anchor) claims nothing and dirties nothing.
+        val before = editorEdit
+        editorStatus = null
+        val moved = before?.applySuggestedAnchor(suggestion.frame, snapshot.grid.totalFrames)
+        editorEdit = moved
+        if (moved != null && moved != before) {
+            editorStatus = "Bar 1 set at ${EditorViewportMath.formatTime(suggestion.frame)}."
         }
     }
 
@@ -1130,6 +1167,8 @@ fun App(
                     onSave = { saveEditorCalibration() },
                     onRevert = ::revertEditorEdits,
                     onAudition = ::requestAuditionFrom,
+                    onAuditionSuggestion = ::auditionEditorSuggestion,
+                    onApplySuggestion = ::applyEditorSuggestion,
                     onClose = ::requestCloseEditor,
                 )
             }
@@ -1149,7 +1188,7 @@ fun App(
             // Story 8.3 (UX-DR33): the audition confirm for a merely-PLAYING target deck.
             editorPendingAudition?.let { pending ->
                 EditorAuditionConfirm(
-                    message = editorAuditionConfirmCopy(pending.deckId, pending.holdsThisTrack),
+                    message = editorAuditionConfirmCopy(pending.deckId, pending.holdsThisTrack, pending.origin),
                     onConfirm = { startAudition(pending.deckId, pending.startFrame) },
                     onCancel = { editorPendingAudition = null },
                 )

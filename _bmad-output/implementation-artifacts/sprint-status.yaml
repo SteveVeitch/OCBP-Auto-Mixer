@@ -1,5 +1,6 @@
 # generated: 2026-08-13
-# last_updated: 2026-11-09
+# last_updated: 2026-11-13
+
 # project: OCBP Auto Mixer
 # project_key: NOKEY
 # tracking_system: file-system
@@ -712,7 +713,19 @@ development_status:
   # refusals + the AD-29 transient through the normal load path), SAVE/REVERT through 8-2's
   # guarded write, save-or-discard prompt on fold/close/back. Closed to review; suites green.
   8-3-calibration-primitives-ui-audition: done
-
+  # Story 8-4 spec filed 2026-11-13 (bmad-build step-02, baseline 4f55e42, route dispatch):
+  # persist the groove scan's already-computed mass-gated candidates + the steady-start bar-0 line
+  # as a fingerprint-stamped sidecar doc (no version bump, no new detector output), then render the
+  # band-5 Suggest strip (chip tap = audition, APPLY = anchor-only calibration saved only on SAVE).
+  # Approved by the owner 2026-11-13 (kept full at ~2.7k tokens; pre-anchor chips read
+  # time · before bar 1 · mass; the steady-start chip carries no borrowed percentage). Implemented
+  # via a dispatch subagent (provider limit cut it short; finished + verified directly); migration
+  # landed as v8 -> v9 (8.sqm) with the desktop legacy probe. Step-04 review 2026-11-13: 3 layers,
+  # 18 findings -> 1 intent gap (CAPTURE-EMPTY vs FR-6 steady-start), 4 patches, 1 defer, 12
+  # rejected; loop 1 opened pending the owner's answer. Loop 1 resolved by the owner (CAPTURE-EMPTY
+  # = the steady-start chip renders alone); re-derived, re-reviewed (loop 2: 8 patches, 4 defers,
+  # rejections carried), suites green. Story complete.
+  8-4-suggest-affordance-persisted-scan-candidates: done
 
 action_items:
   - epic: 1

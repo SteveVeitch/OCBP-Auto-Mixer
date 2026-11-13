@@ -8,6 +8,7 @@ import com.ocbpautomixer.app.ui.editor.EditorGridSpan
 import com.ocbpautomixer.app.ui.editor.EditorPhraseBlock
 import com.ocbpautomixer.app.ui.editor.EditorPresentation
 import com.ocbpautomixer.app.ui.editor.EditorSaveAdoption
+import com.ocbpautomixer.app.ui.editor.EditorSuggestion
 import com.ocbpautomixer.app.ui.editor.EditorViewportMath
 import com.ocbpautomixer.app.ui.editor.buildEditorSnapshot
 import com.ocbpautomixer.app.ui.editor.editorAnchorSelection
@@ -18,7 +19,11 @@ import com.ocbpautomixer.app.ui.editor.editorClosesOn
 import com.ocbpautomixer.app.ui.editor.editorPresentation
 import com.ocbpautomixer.app.ui.editor.editorPreviewBlocks
 import com.ocbpautomixer.app.ui.editor.editorRecursor
+import com.ocbpautomixer.app.ui.editor.editorRelativeMassPercent
 import com.ocbpautomixer.app.ui.editor.editorSaveAdoption
+import com.ocbpautomixer.app.ui.editor.editorSuggestionDescription
+import com.ocbpautomixer.app.ui.editor.editorSuggestionLabel
+import com.ocbpautomixer.app.ui.editor.editorSuggestions
 import com.ocbpautomixer.app.ui.editor.editorTransientGrid
 import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.BeatGrid
@@ -26,6 +31,8 @@ import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
 import com.ocbpautomixer.core.analysis.OwnerCalibrationPrimitive
 import com.ocbpautomixer.core.analysis.OwnerGridCalibrationDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
+import com.ocbpautomixer.core.analysis.SuggestCandidate
+import com.ocbpautomixer.core.analysis.SuggestCandidatesDoc
 import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.DeckState
@@ -263,6 +270,7 @@ class EditorOverlayModelTest {
         phraseDoc: List<Byte>? = null,
         outroDoc: List<Byte>? = null,
         ownerDoc: List<Byte>? = null,
+        suggestDoc: List<Byte>? = null,
     ) = AnalysisResult(
         analysisVersion = AnalysisResult.CURRENT_VERSION,
         bpm = 128f,
@@ -273,6 +281,7 @@ class EditorOverlayModelTest {
         phraseMapDoc = phraseDoc,
         outroAnatomyDoc = outroDoc,
         ownerGridCalibrationDoc = ownerDoc,
+        suggestCandidatesDoc = suggestDoc,
     )
 
     private val phraseDoc = PhraseMapDoc.encode(
@@ -864,5 +873,149 @@ class EditorOverlayModelTest {
     fun `the audition confirm copy is accurate about the restart`() {
         assertEquals("Deck 2 will restart at the cursor.", editorAuditionConfirmCopy(DeckId.DECK_2, holdsThisTrack = true))
         assertEquals("Auditioning replaces Deck 1's current track.", editorAuditionConfirmCopy(DeckId.DECK_1, holdsThisTrack = false))
+        // Review loop 1 (G3): a chip audition never claims a cursor that was not placed.
+        assertEquals(
+            "Deck 2 will restart at the selected suggestion.",
+            editorAuditionConfirmCopy(DeckId.DECK_2, holdsThisTrack = true, origin = "selected suggestion"),
+        )
+        assertEquals(
+            "Auditioning replaces Deck 1's current track.",
+            editorAuditionConfirmCopy(DeckId.DECK_1, holdsThisTrack = false, origin = "selected suggestion"),
+        )
+    }
+
+    // --- Story 8.4: the persisted Suggest candidates (chips, labels, APPLY) ----------------------
+
+    private fun suggestDoc(steadyStart: Long = 360_000L, vararg bars: SuggestCandidate) =
+        SuggestCandidatesDoc(steadyStartFrame = steadyStart, candidates = bars.toList())
+
+    @Test
+    fun `suggestions order masses descending with the steady-start chip last`() {
+        val bytes = SuggestCandidatesDoc.encode(
+            suggestDoc(
+                steadyStart = 360_000L,
+                SuggestCandidate(barLineFrame = 90_000L, candidateIndex = 1, relativeMass = 0.4f),
+                SuggestCandidate(barLineFrame = 450_000L, candidateIndex = 3, relativeMass = 0.9f),
+                SuggestCandidate(barLineFrame = 180_000L, candidateIndex = 2, relativeMass = 0.25f),
+            ),
+        )
+
+        assertEquals(
+            listOf(
+                EditorSuggestion(450_000L, isSteadyStart = false, relativeMass = 0.9f),
+                EditorSuggestion(90_000L, isSteadyStart = false, relativeMass = 0.4f),
+                EditorSuggestion(180_000L, isSteadyStart = false, relativeMass = 0.25f),
+                EditorSuggestion(360_000L, isSteadyStart = true),
+            ),
+            editorSuggestions(bytes, sampleHeadSpan.totalFrames),
+        )
+    }
+
+    @Test
+    fun `suggestions fail closed to an empty list - absent corrupt stale and zero-span`() {
+        assertTrue(editorSuggestions(null, sampleHeadSpan.totalFrames).isEmpty())
+        assertTrue(editorSuggestions(listOf<Byte>(1, 2, 3), sampleHeadSpan.totalFrames).isEmpty())
+        val stale = """{"steadyStartFrame":0,"candidates":[],"derivationFingerprint":"beat-grid/superseded"}"""
+            .encodeToByteArray().toList()
+        assertTrue(editorSuggestions(stale, sampleHeadSpan.totalFrames).isEmpty())
+        assertTrue(editorSuggestions(SuggestCandidatesDoc.encode(suggestDoc(0L, SuggestCandidate(barLineFrame = 90_000L, candidateIndex = 1, relativeMass = 0.5f))), 0L).isEmpty())
+    }
+
+    @Test
+    fun `a capture that gated nothing still offers its steady-start chip alone (owner resolution)`() {
+        // CAPTURE-EMPTY (FR-6, owner ruling 2026-11-13): the steady-start line is part of the
+        // candidate set unconditionally — the one suggestion the establishment rule never re-picks.
+        val suggestions = editorSuggestions(SuggestCandidatesDoc.encode(suggestDoc(steadyStart = 360_000L)), sampleHeadSpan.totalFrames)
+        assertEquals(listOf(EditorSuggestion(360_000L, isSteadyStart = true)), suggestions)
+        // An out-of-span steady start on an empty document still contributes nothing.
+        assertTrue(editorSuggestions(SuggestCandidatesDoc.encode(suggestDoc(steadyStart = 7_200_000L)), sampleHeadSpan.totalFrames).isEmpty())
+    }
+
+    @Test
+    fun `suggestions drop candidates and steady starts outside the verified span`() {
+        val bytes = SuggestCandidatesDoc.encode(
+            suggestDoc(
+                steadyStart = 7_200_000L, // at the verified end — no chip anchors there
+                SuggestCandidate(barLineFrame = 90_000L, candidateIndex = 1, relativeMass = 0.5f),
+                SuggestCandidate(barLineFrame = 9_000_000L, candidateIndex = 2, relativeMass = 0.9f),
+            ),
+        )
+
+        assertEquals(
+            listOf(EditorSuggestion(90_000L, isSteadyStart = false, relativeMass = 0.5f)),
+            editorSuggestions(bytes, sampleHeadSpan.totalFrames),
+        )
+    }
+
+    @Test
+    fun `snapshot carries the decoded suggestions and an absent doc leaves them empty`() {
+        val doc = suggestDoc(steadyStart = 360_000L, SuggestCandidate(barLineFrame = 90_000L, candidateIndex = 1, relativeMass = 0.4f))
+        val withDoc = buildEditorSnapshot(7L, "T", fullAnalysis(suggestDoc = SuggestCandidatesDoc.encode(doc)))!!
+        assertEquals(editorSuggestions(SuggestCandidatesDoc.encode(doc), 7_200_000L), withDoc.suggestions)
+        assertTrue("no document — the strip disables", buildEditorSnapshot(7L, "T", fullAnalysis())!!.suggestions.isEmpty())
+    }
+
+    @Test
+    fun `chip labels read BAR n dot mass on the grid and the readout's before-bar-1 vocabulary off it`() {
+        assertEquals("BAR 5 \u00B7 74%", editorSuggestionLabel(EditorSuggestion(360_000L, isSteadyStart = false, relativeMass = 0.743f), sampleHeadSpan))
+        assertEquals(
+            "0:01.8 \u00B7 before bar 1 \u00B7 40%",
+            editorSuggestionLabel(EditorSuggestion(90_000L, isSteadyStart = false, relativeMass = 0.4f), anchoredSpan),
+        )
+    }
+
+    @Test
+    fun `the steady-start chip carries no mass figure - time only when it sits before the anchor`() {
+        assertEquals("STEADY START", editorSuggestionLabel(EditorSuggestion(360_000L, isSteadyStart = true), sampleHeadSpan))
+        assertEquals("STEADY START \u00B7 0:01.8", editorSuggestionLabel(EditorSuggestion(90_000L, isSteadyStart = true), anchoredSpan))
+    }
+
+    @Test
+    fun `relative mass renders as a whole percent clamped into 0-100`() {
+        assertEquals(74, editorRelativeMassPercent(0.743f))
+        assertEquals("review loop 2 (BH2-10): a sub-peak bar never claims the peak's 100%", 99, editorRelativeMassPercent(0.999f))
+        assertEquals(100, editorRelativeMassPercent(1f))
+        assertEquals(0, editorRelativeMassPercent(0f))
+        assertEquals(0, editorRelativeMassPercent(null))
+    }
+
+    @Test
+    fun `chip TalkBack readings carry position mass and the selected state`() {
+        assertEquals(
+            "Suggestion, bar 5, 74 percent mass",
+            editorSuggestionDescription(EditorSuggestion(360_000L, isSteadyStart = false, relativeMass = 0.743f), sampleHeadSpan, selected = false),
+        )
+        assertEquals(
+            "Suggestion, 0:01.8 before bar 1, 40 percent mass, selected",
+            editorSuggestionDescription(EditorSuggestion(90_000L, isSteadyStart = false, relativeMass = 0.4f), anchoredSpan, selected = true),
+        )
+        assertEquals(
+            "Suggestion, steady start",
+            editorSuggestionDescription(EditorSuggestion(360_000L, isSteadyStart = true), sampleHeadSpan, selected = false),
+        )
+        assertEquals(
+            "Suggestion, steady start at 0:01.8, before bar 1, selected",
+            editorSuggestionDescription(EditorSuggestion(90_000L, isSteadyStart = true), anchoredSpan, selected = true),
+        )
+    }
+
+    @Test
+    fun `applySuggestedAnchor moves only the anchor as one bar-index nudge`() {
+        val moved = cleanEdit().applySuggestedAnchor(180_000L, sampleHeadSpan.totalFrames)
+        assertEquals(180_000L, moved.candidateAnchorFrame)
+        assertEquals(listOf(OwnerCalibrationPrimitive.BAR_INDEX_NUDGE), moved.primitivesApplied)
+        assertTrue(moved.dirty)
+        // APPLY reuses the existing primitive — the identical edit state +2 bars produces
+        // (never a new OwnerCalibrationPrimitive value an older build would fail-closed on).
+        assertEquals(cleanEdit().nudgeBars(2L, sampleHeadSpan.totalFrames), moved)
+    }
+
+    @Test
+    fun `applySuggestedAnchor refuses out-of-track frames and no-ops at the current anchor`() {
+        val edit = cleanEdit()
+        assertEquals(edit, edit.applySuggestedAnchor(-1L, sampleHeadSpan.totalFrames))
+        assertEquals(edit, edit.applySuggestedAnchor(sampleHeadSpan.totalFrames, sampleHeadSpan.totalFrames))
+        assertFalse(edit.dirty)
+        assertEquals("the anchor's own position is no move at all", edit, edit.applySuggestedAnchor(0L, sampleHeadSpan.totalFrames))
     }
 }

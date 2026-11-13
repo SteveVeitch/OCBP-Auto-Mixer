@@ -97,6 +97,8 @@ class DesktopDatabaseDriverFactory(
      * - v6: `analysis.decoded_total_frames` column added (5.sqm, diagnosis fix 2026-09-15)
      * - v7: `analysis.beat_grid_doc`/`outro_anatomy_doc`/`phrase_map_doc`/`structure_fingerprint`
      *       columns added (6.sqm, Story 6-1)
+     * - v8: `analysis.owner_grid_calibration_doc`/`owner_cue_doc` columns added (7.sqm, Story 8.2)
+     * - v9: `analysis.suggest_candidates_doc` column added (8.sqm, Story 8.4)
      *
      * The `decoded_total_frames` probe is REQUIRED, not merely for accurate versioning: without it a
      * legacy DB that already carries the v6 column would be detected at v5 and `Schema.migrate(5, 7)`
@@ -120,7 +122,16 @@ class DesktopDatabaseDriverFactory(
         ) {
             return 6
         }
-        return 7
+        // Story 8.4: same partial-application discipline for the 8.2 owner columns (7.sqm) and the
+        // 8.4 suggest column (8.sqm) — a crash between `Schema.migrate` and the `user_version`
+        // write must never leave a DB detected as current while a column is still missing.
+        if (!hasColumn(driver, "analysis", "owner_grid_calibration_doc") ||
+            !hasColumn(driver, "analysis", "owner_cue_doc")
+        ) {
+            return 7
+        }
+        if (!hasColumn(driver, "analysis", "suggest_candidates_doc")) return 8
+        return 9
     }
 
     private fun getUserVersion(driver: SqlDriver): Long = driver.executeQuery(

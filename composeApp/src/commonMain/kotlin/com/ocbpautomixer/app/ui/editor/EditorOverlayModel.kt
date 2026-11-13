@@ -8,6 +8,8 @@ import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
 import com.ocbpautomixer.core.analysis.OwnerCalibrationPrimitive
 import com.ocbpautomixer.core.analysis.OwnerGridCalibrationDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
+import com.ocbpautomixer.core.analysis.SuggestCandidate
+import com.ocbpautomixer.core.analysis.SuggestCandidatesDoc
 import com.ocbpautomixer.core.analysis.ownerGridOf
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.DeckState
@@ -114,6 +116,24 @@ data class EditorPhraseBlock(
 )
 
 /**
+ * Story 8.4 (OGC FR-6, AD-29): one Suggest chip's data — a persisted groove-scan candidate, or the
+ * track's steady-start (bar-0) line. Frames are source-file frames at the 48 kHz anchor (the same
+ * space every editor position uses); the label derives at render time from the LIVE candidate
+ * lattice, so a calibration re-labels the chips without touching the stored document.
+ *
+ * @property isSteadyStart `true` for the steady-start chip (no mass figure — nothing borrowed,
+ *   nothing invented); the mass-qualified scan bars carry [relativeMass].
+ * @property relativeMass the scan bar's within-bar envelope mass relative to the scan peak
+ *   (`0f..1f`), rendered as the chip's `m%`. `null` only for the steady-start chip.
+ */
+@Immutable
+data class EditorSuggestion(
+    val frame: Long,
+    val isSteadyStart: Boolean,
+    val relativeMass: Float? = null,
+)
+
+/**
  * Story 8.1: the one-shot, track-keyed snapshot the Editor Overlay renders. Plain data, fetched
  * ONCE at open off the UI thread (App.kt's fail-closed fetch pattern) — the overlay is keyed to
  * the track it opened for and never re-renders on deck state changes (I/O matrix: no live-follow
@@ -125,6 +145,12 @@ data class EditorPhraseBlock(
  * and [ownerSet] keys the OWNER SET / ENGINE badge — all decoded from the same `loadAnalysis` row
  * the 8.1 fetch already reads, never a second fetch. The snapshot is still the BASELINE: Story
  * 8.3's [EditorEditState] carries the live candidate on top of it.
+ *
+ * Story 8.4: [suggestions] is the persisted, already-computed Suggest candidate set (mass-descending
+ * scan bars with the steady-start chip last — unconditionally part of the set, so a capture that
+ * qualified nothing still offers its steady-start chip alone; the owner's 2026-11-13 CAPTURE-EMPTY
+ * ruling). An absent/stale/corrupt document decodes to an empty list — the strip disables with
+ * microcopy, and NO analysis is triggered to fill it (AD-8).
  */
 @Immutable
 data class EditorSnapshot(
@@ -138,6 +164,8 @@ data class EditorSnapshot(
     val committedGrid: EditorGridSpan? = null,
     /** Story 8.3 (AD-29): `true` when the row carries a decodable owner grid calibration document. */
     val ownerSet: Boolean = false,
+    /** Story 8.4 (OGC FR-6): the persisted Suggest candidates (mass-descending, steady-start last); empty = no document / stale — a capture that gated nothing still offers its steady-start chip alone (the owner's 2026-11-13 CAPTURE-EMPTY ruling). */
+    val suggestions: List<EditorSuggestion> = emptyList(),
 )
 
 /**
@@ -190,7 +218,90 @@ fun buildEditorSnapshot(trackId: Long, title: String, analysis: AnalysisResult):
             ?.takeIf { it.intervalFrames > 0L && it.startFrame in 0 until totalFrames }
             ?.let { EditorGridSpan(it.startFrame, it.intervalFrames, totalFrames) },
         ownerSet = ownerDoc != null,
+        suggestions = editorSuggestions(analysis.suggestCandidatesDoc, totalFrames),
     )
+}
+
+/**
+ * Story 8.4 (OGC FR-6, AD-29): decodes the persisted Suggest document into the chip list — pure,
+ * presence-gated and fail-closed. An absent, stale-fingerprint or corrupt document yields an
+ * empty list (the strip disables); a document whose candidates all fall outside the verified span
+ * contributes only what the canvas can name. Order is the settled one: masses descending, then the
+ * steady-start chip LAST (the position class the establishment rule structurally never re-picks).
+ */
+fun editorSuggestions(bytes: List<Byte>?, totalFrames: Long): List<EditorSuggestion> {
+    if (totalFrames <= 0L) return emptyList()
+    val doc = SuggestCandidatesDoc.decode(bytes) ?: return emptyList()
+    // CAPTURE-EMPTY (owner resolution 2026-11-13, review loop 1): the steady-start chip is part of
+    // the candidate set unconditionally (FR-6) — a capture that qualifies zero scan bars still
+    // shows its steady-start chip alone; only an absent/stale/corrupt document disables the strip.
+    val candidates = doc.candidates
+        .filter { it.barLineFrame in 0 until totalFrames }
+        .sortedWith(compareByDescending<SuggestCandidate> { it.relativeMass }.thenBy { it.candidateIndex })
+        .map { EditorSuggestion(frame = it.barLineFrame, isSteadyStart = false, relativeMass = it.relativeMass) }
+    val steadyStart = doc.steadyStartFrame
+        .takeIf { it in 0 until totalFrames }
+        ?.let { EditorSuggestion(frame = it, isSteadyStart = true) }
+    return if (steadyStart == null) candidates else candidates + steadyStart
+}
+
+/** Story 8.4: the strip's approved disabled microcopy (no-document / stale / nothing qualified). */
+internal const val EDITOR_SUGGEST_EMPTY_COPY = "No suggestions yet. Tap the waveform to place bar 1."
+
+/** Story 8.4: the chip's `m%` — the scan's within-bar mass relative to its peak, as whole percent.
+ *  Floored (review loop 2, BH2-10): only the true peak bar ever reads 100% — a 0.995 sub-peak bar
+ *  rounds to 99%, never claiming the peak's identity. */
+internal fun editorRelativeMassPercent(relativeMass: Float?): Int =
+    ((relativeMass ?: 0f) * 100f).toInt().coerceIn(0, 100)
+
+/**
+ * Story 8.4 (the settled chip-label decision): a candidate at/after the anchor reads
+ * `BAR n · m%`; one BEFORE it reads `m:ss.t · before bar 1 · m%` — the editor readout's own
+ * vocabulary (`barNumberAt` returns `null` there). The steady-start chip carries no mass figure: it
+ * reads `STEADY START`, plus its time when it sits before the anchor. Labels derive from the LIVE
+ * candidate span, so they change after a calibration (the stored document never does).
+ */
+fun editorSuggestionLabel(suggestion: EditorSuggestion, span: EditorGridSpan): String {
+    if (suggestion.isSteadyStart) {
+        return if (suggestion.frame < span.anchorFrame) {
+            "STEADY START \u00B7 ${EditorViewportMath.formatTime(suggestion.frame)}"
+        } else {
+            "STEADY START"
+        }
+    }
+    val mass = editorRelativeMassPercent(suggestion.relativeMass)
+    val bar = EditorViewportMath.barNumberAt(suggestion.frame, span)
+        ?: return "${EditorViewportMath.formatTime(suggestion.frame)} \u00B7 before bar 1 \u00B7 $mass%"
+    return "BAR $bar \u00B7 $mass%"
+}
+
+/**
+ * Story 8.4 (UX-DR23 role + state): the chip's TalkBack label — the visible reading spoken in full
+ * ("Suggestion, bar 12, 74 percent mass"), plus its selected state. Identity is never color-only:
+ * the label always names the position the chip would anchor at.
+ */
+fun editorSuggestionDescription(
+    suggestion: EditorSuggestion,
+    span: EditorGridSpan,
+    selected: Boolean,
+): String {
+    val state = if (selected) ", selected" else ""
+    if (suggestion.isSteadyStart) {
+        val where = if (suggestion.frame < span.anchorFrame) {
+            "steady start at ${EditorViewportMath.formatTime(suggestion.frame)}, before bar 1"
+        } else {
+            "steady start"
+        }
+        return "Suggestion, $where$state"
+    }
+    val mass = editorRelativeMassPercent(suggestion.relativeMass)
+    val bar = EditorViewportMath.barNumberAt(suggestion.frame, span)
+    val where = if (bar != null) {
+        "bar $bar, $mass percent mass"
+    } else {
+        "${EditorViewportMath.formatTime(suggestion.frame)} before bar 1, $mass percent mass"
+    }
+    return "Suggestion, $where$state"
 }
 
 /**
@@ -500,10 +611,24 @@ data class EditorEditState(
      * UX-DR28 SET AS BAR 1: the candidate anchor becomes the selected bar line's frame. A press
      * on the anchor's own bar line is a no-op (nothing changed — no provenance, no dirty state).
      */
-    fun setAnchorToBarLine(barLine: EditorGridElement): EditorEditState {
-        if (barLine.frame == candidateAnchorFrame) return this
+    fun setAnchorToBarLine(barLine: EditorGridElement): EditorEditState = setAnchorAt(barLine.frame)
+
+    /**
+     * Story 8.4 (OGC FR-6, the settled APPLY rule): a Suggest chip's bar line becomes the anchor as
+     * ONE `BAR_INDEX_NUDGE` primitive — no new [OwnerCalibrationPrimitive] value, so an older build
+     * never meets an unknown enum. A frame outside the audible track is refused (the anchor stays a
+     * real position); APPLY never persists anything, it only dirties the existing edit flow.
+     */
+    fun applySuggestedAnchor(frame: Long, totalFrames: Long): EditorEditState {
+        if (frame < 0L || frame >= totalFrames) return this
+        return setAnchorAt(frame)
+    }
+
+    /** The shared anchor placement rule: a move records one bar-index nudge; no move is a no-op. */
+    private fun setAnchorAt(frame: Long): EditorEditState {
+        if (frame == candidateAnchorFrame) return this
         return copy(
-            candidateAnchorFrame = barLine.frame,
+            candidateAnchorFrame = frame,
             primitivesApplied = primitivesApplied + OwnerCalibrationPrimitive.BAR_INDEX_NUDGE,
         )
     }
@@ -779,11 +904,15 @@ private fun auditionPlanFor(deckId: DeckId, deck: DeckState?, trackId: Long): Ed
         EditorAuditionPlan.Direct(deckId)
     }
 
-/** Story 8.3: the UX-DR33 confirm copy — accurate about what the audition will do. */
-fun editorAuditionConfirmCopy(deckId: DeckId, holdsThisTrack: Boolean): String {
+/**
+ * Story 8.3: the UX-DR33 confirm copy — accurate about what the audition will do. Review loop 1
+ * (G3): [origin] names where the audition starts — the default "cursor" wording for the audition
+ * row, "the selected suggestion" for a Suggest chip's tap (no cursor was placed).
+ */
+fun editorAuditionConfirmCopy(deckId: DeckId, holdsThisTrack: Boolean, origin: String = "cursor"): String {
     val deckName = if (deckId == DeckId.DECK_1) "Deck 1" else "Deck 2"
     return if (holdsThisTrack) {
-        "$deckName will restart at the cursor."
+        "$deckName will restart at the $origin."
     } else {
         "Auditioning replaces $deckName's current track."
     }

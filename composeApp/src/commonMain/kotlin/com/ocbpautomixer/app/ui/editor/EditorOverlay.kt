@@ -142,9 +142,10 @@ private val EDITOR_CANVAS_LABEL_INSET = 10.dp
  * bordered never filled) → audition cursor → flag caps.
  *
  * Story 8.3 fills the mockup's bands 4 and 6 inside this scaffold (DESIGN.md Layout & Spacing:
- * header / canvas / readout / **primitive cluster** / (cue+Suggest — 8.4/8.5's, reserved) /
- * **audition+save-revert**): the three select-then-act primitive sub-clusters, the AUDITION +
- * SAVE/REVERT row, and the OWNER SET badge with its live dirty dot. The [EditorEditState] is
+ * header / canvas / readout / **primitive cluster** / **cue + Suggest strip** / **audition +
+ * save-revert**): the three select-then-act primitive sub-clusters, the AUDITION + SAVE/REVERT
+ * row, and the OWNER SET badge with its live dirty dot. Story 8.4 fills the Suggest half of band 5
+ * with the persisted candidate chips (the cue half is 8.5's). The [EditorEditState] is
  * hoisted at the App composition root (it keys the save-or-discard prompt and the SAVE request);
  * the overlay is a pure projection of it plus the tap-placed audition cursor, and every press
  * routes back through the callbacks (the AD-3 pipeline — the UI never mutates state directly).
@@ -178,6 +179,13 @@ internal fun EditorOverlay(
     onSave: () -> Unit = {},
     onRevert: () -> Unit = {},
     onAudition: (EditorCursor?) -> Unit = {},
+    /**
+     * Story 8.4 (OGC FR-6): the Suggest strip's two presses — a chip tap auditions that persisted
+     * frame (never the cursor, never the grid), and APPLY turns the selected chip into an
+     * anchor-only calibration inside the existing dirty/edit flow (nothing persists before SAVE).
+     */
+    onAuditionSuggestion: (Long) -> Unit = {},
+    onApplySuggestion: (EditorSuggestion) -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -190,6 +198,10 @@ internal fun EditorOverlay(
     // against the candidate grid on every edit (editorRecursor — a moved anchor can pull a
     // pre-anchor cursor onto the new lattice, a stretched lattice re-snaps the frame).
     var cursor by remember(snapshot) { mutableStateOf<EditorCursor?>(null) }
+    // Story 8.4: the selected Suggest chip (UX-DR31 — "tap auditions, APPLY proposes"): selection is
+    // view state keyed to the snapshot, and the tap never moves the audition cursor or the grid.
+    var selectedSuggestion by remember(snapshot) { mutableStateOf<EditorSuggestion?>(null) }
+
     val totalFrames = snapshot.grid.totalFrames
     val candidateSpan = edit.candidateSpan(totalFrames)
     val previewBlocks = editorPreviewBlocks(snapshot.phraseBlocks, candidateSpan, snapshot.grid)
@@ -250,8 +262,19 @@ internal fun EditorOverlay(
                         onRotateHalfBeats = onRotateHalfBeats,
                         onStretchInterval = onStretchInterval,
                     )
-                    // DESIGN.md band 5 (cue + Suggest strip) stays reserved for stories 8.4/8.5 —
-                    // the Column's spacing already carries the band gap without rendering it.
+                    // DESIGN.md band 5 — the Suggest strip (8.4; the cue half is 8.5's). Chips label
+                    // against the LIVE candidate lattice (the frozen "labels may change after a
+                    // calibration" decision — review loop 1, G1), the same span the canvas draws.
+                    EditorSuggestStrip(
+                        suggestions = snapshot.suggestions,
+                        span = candidateSpan,
+                        selected = selectedSuggestion,
+                        onSelect = { suggestion ->
+                            selectedSuggestion = suggestion
+                            onAuditionSuggestion(suggestion.frame)
+                        },
+                        onApply = onApplySuggestion,
+                    )
                     // DESIGN.md band 6 — audition + save/revert with the status micro line.
                     EditorAuditionSaveRow(
                         edit = edit,
@@ -1184,6 +1207,131 @@ private fun EditorPrimitiveCluster(
                 modifier = Modifier.widthIn(min = 48.dp),
             )
         }
+    }
+}
+
+/**
+ * Story 8.4 (UX-DR31 `suggest-strip`, DESIGN.md band 5): the persisted candidate chips. The chips are
+ * the groove scan's already-computed mass-qualified bars plus the steady-start line (mass-descending,
+ * steady-start last — the model's order), read from the snapshot's decoded document: the editor never
+ * runs analysis to fill this strip (OGC FR-6/AD-8).
+ *
+ * A chip tap SELECTS it (`accent-brand`, UX tokens `suggest-chip`) and auditions that exact frame
+ * through the existing audition path; APPLY turns the selection into an ordinary anchor-only
+ * calibration inside the dirty/edit flow (nothing is written until SAVE — "Suggest proposes, the
+ * owner disposes"). With no document (legacy, stale, corrupt or nothing qualified) the strip shows
+ * the approved microcopy and every other editor feature is untouched — free placement still works.
+ */
+@Composable
+private fun EditorSuggestStrip(
+    suggestions: List<EditorSuggestion>,
+    span: EditorGridSpan,
+    selected: EditorSuggestion?,
+    onSelect: (EditorSuggestion) -> Unit,
+    onApply: (EditorSuggestion) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("editor suggest strip"),
+        verticalArrangement = Arrangement.spacedBy(UiSpacing.S1),
+    ) {
+        Text(
+            text = "SUGGEST",
+            color = UiColors.InkSecondary,
+            style = EDITOR_CLUSTER_LABEL_STYLE,
+        )
+        if (suggestions.isEmpty()) {
+            // NO-DOC / STALE land here: one approved line, no placeholder chips, and no analysis
+            // triggered to fill it. (A CAPTURE-EMPTY capture still offers its steady-start chip
+            // alone — the owner's 2026-11-13 ruling.) APPLY stays rendered, disabled — the I/O
+            // matrix's "APPLY is disabled while the strip is disabled" (never hidden).
+            Text(
+                text = EDITOR_SUGGEST_EMPTY_COPY,
+                // Review loop 2 (BH2-2): this line is guidance the owner acts on (the escape hatch
+                // from a disabled strip), so it reads at the band-6 status line's InkSecondary
+                // (~5.9:1) — not InkDisabled (~2.3:1, reserved for disabled control labels).
+                color = UiColors.InkSecondary,
+                style = EDITOR_MICRO_LINE_STYLE,
+                maxLines = 2,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                // The chips scroll horizontally rather than shrinking below the accessibility
+                // floor (the primitive cluster's precedent) — APPLY stays pinned to the right.
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(UiSpacing.S1),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                suggestions.forEach { suggestion ->
+                    EditorSuggestChip(
+                        label = editorSuggestionLabel(suggestion, span),
+                        description = editorSuggestionDescription(
+                            suggestion = suggestion,
+                            span = span,
+                            selected = suggestion == selected,
+                        ),
+                        selected = suggestion == selected,
+                        onClick = { onSelect(suggestion) },
+                    )
+                }
+            }
+            EditorPillButton(
+                label = "APPLY",
+                contentDescription = if (selected != null) {
+                    "Apply the selected suggestion as bar 1"
+                } else {
+                    "Apply the selected suggestion as bar 1, disabled, select a suggestion first"
+                },
+                enabled = selected != null,
+                onClick = { selected?.let(onApply) },
+            )
+        }
+    }
+}
+
+/**
+ * Story 8.4 (UX-DR31, the `suggest-chip` token group): one ≥48dp, `sm`-rounded chip — `surface-raised`
+ * idle, `accent-brand` with `surface-base` text when selected (the editor's selected-indicator idiom,
+ * legible on the accent). TalkBack gets the role and the full spoken reading, selection included.
+ */
+@Composable
+private fun EditorSuggestChip(
+    label: String,
+    description: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val currentOnClick by rememberUpdatedState(onClick)
+    Surface(
+        shape = UiShapes.Sm,
+        color = if (selected) UiColors.AccentBrand else UiColors.SurfaceRaised,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = description
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { currentOnClick() })
+            },
+    ) {
+        Text(
+            text = label,
+            color = if (selected) UiColors.SurfaceBase else UiColors.InkPrimary,
+            style = EDITOR_PILL_BUTTON_STYLE,
+            modifier = Modifier.padding(horizontal = UiSpacing.S3, vertical = UiSpacing.S2),
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

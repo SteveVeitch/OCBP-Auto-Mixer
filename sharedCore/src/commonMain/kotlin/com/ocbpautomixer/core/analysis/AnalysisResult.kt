@@ -83,6 +83,19 @@ data class AnalysisResult(
      */
     val ownerGridCalibrationDoc: List<Byte>? = null,
     val ownerCueDoc: List<Byte>? = null,
+    /**
+     * Story 8.4 (OGC FR-6, AD-29): the additive, presence-gated **engine-derived** Suggest
+     * candidate document ([com.ocbpautomixer.core.analysis.SuggestCandidatesDoc]) — the groove
+     * scan's already-computed mass-qualified candidate bars plus the steady-start line, stamped
+     * with the derivation fingerprint. `null` = never captured (or stale/corrupt: the editor's
+     * fail-closed decode treats both as absent); a present document with an empty candidate list
+     * means the capture ran and nothing qualified. No `CURRENT_VERSION` bump — an additive
+     * document, not a detector raw-signal-semantics change. Merge-preserved on save like every
+     * other doc column, so a tag/sidecar fast-path save never blanks it. Held as a `List<Byte>`
+     * for structural equality ([beatGridDoc] precedent). Trailing + defaulted so every
+     * pre-existing construction site compiles unchanged.
+     */
+    val suggestCandidatesDoc: List<Byte>? = null,
 ) {
     /**
      * Story 5-6: a row counts as DETECTOR-complete only when it carries the completeness record — a

@@ -765,7 +765,8 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val phrase = PhraseMapDoc.decode(saved.phraseMapDoc)!!
         assertTrue(phrase.confidence >= PhraseDerivation.MIN_CONFIDENCE)
         assertEquals(PhraseMapDoc.PhraseLabel.OUTRO, phrase.boundaries.last().label)
-        assertEquals(prior.copy(phraseMapDoc = saved.phraseMapDoc, outroAnatomyDoc = saved.outroAnatomyDoc), saved)
+        assertEquals(prior.copy(phraseMapDoc = saved.phraseMapDoc, outroAnatomyDoc = saved.outroAnatomyDoc,
+            suggestCandidatesDoc = saved.suggestCandidatesDoc), saved)
         val exit = OutroAnatomyDoc.decode(saved.outroAnatomyDoc)!!
         assertTrue(phrase.boundaries.any { it.startFrame == exit.mixOutPointFrame })
         assertTrue(!resolver.refreshStructureIfNeeded(id, source))
@@ -820,7 +821,8 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
             val saved = repository.loadAnalysis(trackId)!!
             val doc = OutroAnatomyDoc.decode(saved.outroAnatomyDoc)!!
             assertEquals(72L * 48_000L, doc.mixOutPointFrame, "same 60%-body/40%-stripped shape with enough precision evidence")
-            assertEquals(prior.copy(outroAnatomyDoc = saved.outroAnatomyDoc), saved)
+            assertEquals(prior.copy(outroAnatomyDoc = saved.outroAnatomyDoc,
+                suggestCandidatesDoc = saved.suggestCandidatesDoc), saved)
             assertTrue(writer.writes.isEmpty())
             assertTrue(writer.clears.isEmpty())
             assertEquals(0, extractor.callCount)
@@ -1637,6 +1639,7 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
             structure_fingerprint = null,
             owner_grid_calibration_doc = null,
             owner_cue_doc = null,
+            suggest_candidates_doc = null,
             waveform_overview = byteArrayOf(3, 0, 0, 0, 0x40, 0x00),
         )
         val resolver = TrackAnalysisResolver(
@@ -1958,6 +1961,11 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         val saved = repository.loadAnalysis(id)!!
         assertEquals(prior.ownerGridCalibrationDoc, saved.ownerGridCalibrationDoc, "promotion updates engine docs only")
         assertEquals(prior.ownerCueDoc, saved.ownerCueDoc)
+        // Review loop 2 (VG2-1): the PROMOTED publish carries its capture's candidates — the exact
+        // population the promotion-site capture exists for (legacy rows reached by the warm-up lane).
+        val promotedDoc = assertNotNull(SuggestCandidatesDoc.decode(saved.suggestCandidatesDoc),
+            "a measured promotion publishes the suggest candidates in the same guarded write")
+        assertEquals(BeatGridDoc.FINGERPRINT, promotedDoc.derivationFingerprint)
         assertTrue(BeatGridDoc.decode(saved.beatGridDoc)?.source == BeatGridDoc.GridSource.MEASURED, "the committed grid doc became the measured doc")
         val phrase = PhraseMapDoc.decode(saved.phraseMapDoc, ownerGrid)
         assertNotNull(phrase, "the promoted phrase decodes against the Effective (owner) grid")
@@ -2034,6 +2042,110 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         assertTrue(PhraseMapDoc.decode(saved.phraseMapDoc, ownerGrid) != null, "still valid on the Effective grid")
         assertEquals(prior.ownerGridCalibrationDoc, saved.ownerGridCalibrationDoc, "owner docs intact")
         assertEquals(prior.ownerCueDoc, saved.ownerCueDoc, "owner docs intact")
+    }
+
+    // --- Story 8.4 (OGC FR-6/AD-29): the capture sites stamp the Suggest candidate document ------
+
+    @Test
+    fun `Story 8_4 - a confident structure capture publishes the suggest candidates in the SAME guarded write`() = kotlinx.coroutines.runBlocking {
+        val database = inMemoryDatabase()
+        val id = insertTrack(database, source.uri)
+        val repository = AnalysisRepository(database)
+        // The Story 6_4 confident-capture fixture: a steady beat train over a five-plateau envelope.
+        val interval = 24_000L
+        val beats = (0 until 320).map { it * interval }
+        val envelope = List(16000) { cell -> if (cell % 50 == 0) listOf(0.1f, 0.5f, 0.2f, 1f, 0.1f)[cell / 3200] else 0f }
+        val prior = AnalysisResult(AnalysisResult.CURRENT_VERSION, 120f, "8A", BeatGrid.fromBpm(120f, 48_000),
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 7_680_000L,
+            beatGridDoc = fallbackDoc(0L, interval), structureFingerprint = StructureSignals.FINGERPRINT,
+            outroAnatomyDoc = OutroAnatomyDoc.encode(OutroAnatomyDoc(OutroAnatomyDoc.OutroClassification.UNEVEN, 7_000_000L, 0.5f)))
+        repository.saveAnalysis(id, prior)
+        val port = SteadyStructureDetectionPort(999f, "1A", beats, listOf(0L), envelope)
+        val decode = FakeDecodePort(160 * 48_000)
+        val resolver = TrackAnalysisResolver(decode, Analyzer(port), repository, FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L)
+        assertTrue((resolver.resolve(id, source) as TrackAnalysisResolver.Resolution.Instant).phraseRefreshNeeded)
+
+        assertTrue(resolver.refreshStructureIfNeeded(id, source))
+
+        val saved = repository.loadAnalysis(id)!!
+        // The candidate evidence became visible in the SAME publish as the grid/phrase/outro —
+        // nothing else on the row moved (CAPTURE row of the I/O matrix).
+        assertEquals(
+            prior.copy(phraseMapDoc = saved.phraseMapDoc, outroAnatomyDoc = saved.outroAnatomyDoc,
+                suggestCandidatesDoc = saved.suggestCandidatesDoc),
+            saved,
+        )
+        val doc = SuggestCandidatesDoc.decode(saved.suggestCandidatesDoc)!!
+        assertEquals(BeatGridDoc.FINGERPRINT, doc.derivationFingerprint)
+        assertTrue(doc.steadyStartFrame >= 0L)
+        assertEquals(doc.candidates.sortedBy { it.candidateIndex }, doc.candidates, "scan order is preserved in the stored document")
+        assertTrue(doc.candidates.all {
+            it.candidateIndex in 1..BeatGridDerivation.GROOVE_SCAN_BARS &&
+                it.barLineFrame >= 0L && it.relativeMass in 0f..1f
+        })
+        // Convergence: the refreshed row is already-structured — the early return stands, the
+        // document is never re-captured and no second decode opens.
+        assertTrue(!resolver.refreshStructureIfNeeded(id, source))
+        assertEquals(1, decode.openCount)
+        // And the document is EXACTLY the already-computed scan evidence, re-derived by nobody:
+        // replay the same derivation the capture ran and compare the documents byte for byte.
+        val signals = resolver.captureStructureSignals(source)!!
+        var replayedTrace: GrooveScanTrace? = null
+        val replayedGrid = BeatGridDerivation.derive(signals, 120f) { replayedTrace = it }
+        val replayedDoc = replayedTrace?.let(SuggestCandidatesDoc::fromScanTrace)
+        assertEquals(
+            replayedDoc,
+            SuggestCandidatesDoc.decode(saved.suggestCandidatesDoc),
+            "the stored document is the derivation's own evidence, not a second scan",
+        )
+    }
+
+    @Test
+    fun `Story 8_4 - a capture that never scans stamps nothing - the row stays never-captured`() = kotlinx.coroutines.runBlocking {
+        val database = inMemoryDatabase()
+        val id = insertTrack(database, source.uri)
+        val repository = AnalysisRepository(database)
+        val prior = AnalysisResult(AnalysisResult.CURRENT_VERSION, 120f, "8A", BeatGrid.fromBpm(120f, 48_000),
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 7_680_000L,
+            beatGridDoc = fallbackDoc(0L, 24_000L), structureFingerprint = StructureSignals.FINGERPRINT)
+        repository.saveAnalysis(id, prior)
+        // StructureCapableDetectionPort emits a single beat -> the derivation early-exits below
+        // MIN_BEATS and the groove scan never runs (no trace) — the weak-promotion path. Review
+        // loop 2 (ECH2-1): a scan that never ran has no measured steady start, so the row keeps
+        // "never captured" (the strip disables) instead of a placeholder-at-file-zero chip.
+        val resolver = TrackAnalysisResolver(FakeDecodePort(48_000), Analyzer(StructureCapableDetectionPort(120f, "8A")),
+            repository, FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L)
+
+        assertEquals(TrackAnalysisResolver.PromotionOutcome.LowConfidence, resolver.promoteIfEligible(id, source))
+
+        assertNull(
+            repository.loadAnalysis(id)?.suggestCandidatesDoc,
+            "no scan ran - no document: 'never captured', never a placeholder STEADY START at file zero",
+        )
+    }
+
+    @Test
+    fun `Story 8_4 - an already-structured row never gains a document and no capture is triggered to fill it`() = kotlinx.coroutines.runBlocking {
+        val database = inMemoryDatabase()
+        val id = insertTrack(database, source.uri)
+        val repository = AnalysisRepository(database)
+        val grid = BeatGrid(0L, 24_000L)
+        val prior = AnalysisResult(AnalysisResult.CURRENT_VERSION, 120f, "8A", grid,
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 7_680_000L,
+            beatGridDoc = fallbackDoc(0L, 24_000L), structureFingerprint = StructureSignals.FINGERPRINT,
+            phraseMapDoc = PhraseMapDoc.encode(phraseOn(grid, 4 to PhraseMapDoc.PhraseLabel.INTRO)),
+            outroAnatomyDoc = OutroAnatomyDoc.encode(OutroAnatomyDoc(OutroAnatomyDoc.OutroClassification.DJ_FRIENDLY, 7_000_000L, 0.9f)))
+        repository.saveAnalysis(id, prior)
+        val decode = FakeDecodePort(160 * 48_000)
+        val resolver = TrackAnalysisResolver(decode, Analyzer(SteadyStructureDetectionPort(999f, "1A", (0 until 320).map { it * 24_000L }, listOf(0L))),
+            repository, FakeTagExtractor(TagReadResult.Ok(null)), FakeTagWriter(), chunkPacingMs = 0L)
+
+        // Phrase + outro both decode: the already-structured early return stands. The row keeps
+        // the ABSENT document (the editor's NO-DOC strip disables with microcopy) and no capture
+        // ever opens to fill it — the editor reads persisted candidates only (AD-8/OGC FR-6).
+        assertTrue(!resolver.refreshStructureIfNeeded(id, source))
+        assertNull(repository.loadAnalysis(id)?.suggestCandidatesDoc)
+        assertEquals(0, decode.openCount)
     }
 
     /** The version Story 5-8 superseded; a row carrying it must re-analyze. */

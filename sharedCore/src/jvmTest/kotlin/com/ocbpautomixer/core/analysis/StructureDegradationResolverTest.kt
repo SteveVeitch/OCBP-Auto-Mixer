@@ -84,7 +84,7 @@ class StructureDegradationResolverTest {
                 assertEquals(base.beatGrid!!.startFrame, marker.startFrame)
                 assertEquals(base.beatGrid.intervalFrames, marker.intervalFrames)
                 assertEquals(0f, marker.confidence)
-                assertEquals(base.copy(beatGridDoc = saved.beatGridDoc), saved)
+                assertEquals(base.copy(beatGridDoc = saved.beatGridDoc, suggestCandidatesDoc = saved.suggestCandidatesDoc), saved)
                 assertFalse(fx.resolver.refreshStructureIfNeeded(fx.id, source), "no repeat marker write")
                 assertEquals(0, fx.decoderOpens.get())
                 fx.assertNoRequiredWork()
@@ -107,7 +107,8 @@ class StructureDegradationResolverTest {
                 assertTrue(fx.resolver.refreshStructureIfNeeded(fx.id, source))
                 val saved = assertNotNull(fx.repository.loadAnalysis(fx.id))
                 assertEquals(base.copy(beatGridDoc = saved.beatGridDoc, phraseMapDoc = saved.phraseMapDoc,
-                    outroAnatomyDoc = saved.outroAnatomyDoc, structureFingerprint = saved.structureFingerprint), saved)
+                    outroAnatomyDoc = saved.outroAnatomyDoc, structureFingerprint = saved.structureFingerprint,
+                    suggestCandidatesDoc = saved.suggestCandidatesDoc), saved)
                 assertNotNull(PhraseMapDoc.decode(saved.phraseMapDoc))
                 assertNotNull(OutroAnatomyDoc.decode(saved.outroAnatomyDoc))
                 assertEquals(if (signals == StructureSignals.EMPTY) null else StructureSignals.FINGERPRINT, saved.structureFingerprint)
@@ -204,7 +205,8 @@ class StructureDegradationResolverTest {
                 assertEquals(StructureSignals.FINGERPRINT, saved.structureFingerprint)
                 assertEquals(offGridBase.copy(beatGrid = saved.beatGrid, beatGridDoc = saved.beatGridDoc,
                     phraseMapDoc = saved.phraseMapDoc, outroAnatomyDoc = saved.outroAnatomyDoc,
-                    structureFingerprint = saved.structureFingerprint), saved, "MVP fields untouched")
+                    structureFingerprint = saved.structureFingerprint,
+                    suggestCandidatesDoc = saved.suggestCandidatesDoc), saved, "MVP fields untouched")
                 assertFalse(fx.resolver.isPromotionEligible(saved))
                 assertEquals(TrackAnalysisResolver.PromotionOutcome.NotEligible, fx.resolver.promoteIfEligible(fx.id, source))
                 assertEquals(1, fx.decoderOpens.get())
@@ -332,7 +334,8 @@ class StructureDegradationResolverTest {
             assertEquals(BeatGridDoc.FINGERPRINT, doc.derivationFingerprint, "re-derived under the current fingerprint")
             assertEquals(BeatGrid(48_000L, 24_000L), saved.beatGrid)
             assertTrue(supersededMeasured.copy(beatGrid = saved.beatGrid, beatGridDoc = saved.beatGridDoc,
-                phraseMapDoc = saved.phraseMapDoc, outroAnatomyDoc = saved.outroAnatomyDoc) == saved,
+                phraseMapDoc = saved.phraseMapDoc, outroAnatomyDoc = saved.outroAnatomyDoc,
+                suggestCandidatesDoc = saved.suggestCandidatesDoc) == saved,
                 "MVP/tag-era columns untouched (bpm/key/rawBpm/decoded/waveform)")
             assertFalse(fx.resolver.isPromotionEligible(saved), "a completed re-derivation leaves the queue")
             fx.assertNoRequiredWork()

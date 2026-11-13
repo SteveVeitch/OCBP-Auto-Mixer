@@ -7,6 +7,8 @@ import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.OwnerCueDoc
 import com.ocbpautomixer.core.analysis.OwnerGridCalibrationDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
+import com.ocbpautomixer.core.analysis.SuggestCandidate
+import com.ocbpautomixer.core.analysis.SuggestCandidatesDoc
 import com.ocbpautomixer.core.analysis.effectiveGridOf
 import com.ocbpautomixer.core.metadata.db.AppDatabase
 import kotlin.test.Test
@@ -355,6 +357,7 @@ class AnalysisRepositoryTest {
             structure_fingerprint = null,
             owner_grid_calibration_doc = null,
             owner_cue_doc = null,
+            suggest_candidates_doc = null,
             waveform_overview = byteArrayOf(0xE7.toByte(), 0x03, 0x00, 0x00, 0x40, 0x20, 0x00, 0x00),
         )
 
@@ -385,6 +388,7 @@ class AnalysisRepositoryTest {
             structure_fingerprint = null,
             owner_grid_calibration_doc = null,
             owner_cue_doc = null,
+            suggest_candidates_doc = null,
             waveform_overview = byteArrayOf(0x00, 0x00, 0x00, 0x40),
         )
 
@@ -770,6 +774,180 @@ class AnalysisRepositoryTest {
         assertEquals(BeatGrid(0L, 22_500L), effectiveGridOf(loaded), "fail-closed owner doc → the committed grid schedules")
         // The rest of the row still loads fine.
         assertEquals(128f, loaded.bpm)
+    }
+
+    // ---- Story 8.4 (OGC FR-6/AD-29): the additive Suggest candidate document ----
+
+    private fun suggestBytes(barLineFrame: Long = 270_000L) = SuggestCandidatesDoc.encode(
+        SuggestCandidatesDoc(
+            steadyStartFrame = 90_000L,
+            candidates = listOf(
+                SuggestCandidate(barLineFrame = barLineFrame, candidateIndex = 2, relativeMass = 0.75f),
+            ),
+        ),
+    )
+
+    @Test
+    fun `Story 8_4 - the suggest candidate document round-trips through save and load`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://su1")
+        val repository = AnalysisRepository(database)
+        val result = AnalysisResult(
+            analysisVersion = AnalysisResult.CURRENT_VERSION,
+            bpm = 128f,
+            musicalKey = "8A",
+            beatGrid = BeatGrid(90_000L, 22_500L),
+            suggestCandidatesDoc = suggestBytes(),
+        )
+
+        repository.saveAnalysis(trackId, result)
+
+        assertEquals(result, repository.loadAnalysis(trackId))
+        assertEquals(suggestBytes(), repository.loadAnalysis(trackId)?.suggestCandidatesDoc)
+    }
+
+    @Test
+    fun `Story 8_4 - a fast-path save with a null document preserves the stored candidates (merges, never nulls)`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://su2")
+        val repository = AnalysisRepository(database)
+
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(
+                analysisVersion = AnalysisResult.CURRENT_VERSION, bpm = 128f, musicalKey = "8A",
+                beatGrid = BeatGrid(90_000L, 22_500L), suggestCandidatesDoc = suggestBytes(),
+            ),
+        )
+        // The tag/sidecar fast-path never captures structure — every optional doc is null again.
+        repository.saveAnalysis(
+            trackId,
+            AnalysisResult(analysisVersion = AnalysisResult.CURRENT_VERSION, bpm = 128f, musicalKey = "8A", beatGrid = null),
+        )
+
+        assertEquals(
+            suggestBytes(),
+            repository.loadAnalysis(trackId)?.suggestCandidatesDoc,
+            "a null-carrying fast-path save must never clear the previously captured candidates",
+        )
+    }
+
+    @Test
+    fun `Story 8_4 - the capture publish writes the candidates in the SAME guarded write as grid phrase and outro`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://su3")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, ownerRowFixture())
+        val expected = repository.loadAnalysis(trackId)!!
+        val candidates = suggestBytes(barLineFrame = 450_000L)
+
+        val published = repository.updateOptionalStructureIfUnchanged(
+            trackId, expected, grid = listOf(1), phrase = listOf(2), outro = listOf(3), suggest = candidates,
+        )
+
+        assertEquals(true, published)
+        assertEquals(
+            expected.copy(beatGridDoc = listOf(1), phraseMapDoc = listOf(2), outroAnatomyDoc = listOf(3), suggestCandidatesDoc = candidates),
+            repository.loadAnalysis(trackId),
+            "candidate evidence becomes visible with the structure it was measured alongside",
+        )
+    }
+
+    @Test
+    fun `Story 8_4 - a publish that captured nothing leaves the stored candidates untouched`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://su4")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, ownerRowFixture().copy(suggestCandidatesDoc = suggestBytes()))
+        val expected = repository.loadAnalysis(trackId)!!
+
+        // The marker-repair path carries no `suggest` argument: the default is the expected row's
+        // own bytes, so the column is written unchanged.
+        assertEquals(true, repository.updateOptionalStructureIfUnchanged(trackId, expected, grid = listOf(1)))
+
+        assertEquals(suggestBytes(), repository.loadAnalysis(trackId)?.suggestCandidatesDoc)
+    }
+
+    @Test
+    fun `Story 8_4 - a drifted expected row discards the publish and writes no candidates`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://su5")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, ownerRowFixture())
+        val expected = repository.loadAnalysis(trackId)!!
+        repository.saveAnalysis(trackId, expected.copy(bpm = 140f))
+        val before = repository.loadAnalysis(trackId)
+
+        val published = repository.updateOptionalStructureIfUnchanged(trackId, expected, suggest = suggestBytes())
+
+        assertEquals(false, published, "a stale expected row never publishes")
+        assertEquals(before, repository.loadAnalysis(trackId), "nothing was written")
+        assertNull(repository.loadAnalysis(trackId)?.suggestCandidatesDoc)
+    }
+
+    @Test
+    fun `Story 8_4 - promotion and capture publish change only the candidates on an owner-calibrated row`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://su6")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, ownerRowFixture())
+        val baseRow = repository.loadAnalysis(trackId)!!
+        val calibration = OwnerGridCalibrationDoc.encode(
+            OwnerGridCalibrationDoc(anchorFrame = 4_500L, intervalFrames = 22_500L, timestampMs = 7L),
+        )
+        val cue = OwnerCueDoc.encode(OwnerCueDoc(exactFrame = 100_000L, snappedBarFrame = 90_000L, barIndex = 2L))
+        assertEquals(
+            true,
+            repository.saveOwnerGridCalibrationIfUnchanged(
+                trackId, baseRow, calibration, PhraseMapDoc.encode(PhraseMapDoc.decode(baseRow.phraseMapDoc)!!.rebasedTo(BeatGrid(4_500L, 22_500L))!!), cue,
+            ),
+        )
+        val ownerRow = repository.loadAnalysis(trackId)!!
+
+        val refreshed = suggestBytes(barLineFrame = 540_000L)
+        assertEquals(
+            true,
+            repository.updateOptionalStructureIfUnchanged(trackId, ownerRow, grid = listOf(9), suggest = refreshed),
+        )
+        val afterCapture = repository.loadAnalysis(trackId)!!
+        assertEquals(calibration, afterCapture.ownerGridCalibrationDoc, "an engine capture never touches the owner grid")
+        assertEquals(cue, afterCapture.ownerCueDoc, "an engine capture never touches the owner cue")
+        assertEquals(refreshed, afterCapture.suggestCandidatesDoc, "only the candidate evidence changes")
+
+        val promoted = suggestBytes(barLineFrame = 630_000L)
+        assertEquals(
+            true,
+            repository.promoteMeasuredStructureIfUnchanged(
+                trackId, afterCapture, BeatGrid(9_000L, 22_500L), gridDoc = listOf(5),
+                phrase = null, outro = null, fingerprint = "structure/x", suggest = promoted,
+            ),
+        )
+        val afterPromotion = repository.loadAnalysis(trackId)!!
+        assertEquals(calibration, afterPromotion.ownerGridCalibrationDoc, "promotion never touches the owner grid")
+        assertEquals(cue, afterPromotion.ownerCueDoc, "promotion never touches the owner cue")
+        assertEquals(promoted, afterPromotion.suggestCandidatesDoc, "promotion publishes its own capture's candidates")
+    }
+
+    @Test
+    fun `Story 8_4 - an oversized hostile suggest BLOB fails closed to absent on load`() {
+        val database = inMemoryDatabase()
+        val trackId = insertTrack(database, "content://su7")
+        val repository = AnalysisRepository(database)
+        repository.saveAnalysis(trackId, ownerRowFixture())
+        // Bypass the API and plant an oversized garbage candidate BLOB directly (hostile DB state).
+        database.analysisQueries.updateOptionalStructureDocuments(
+            beat_grid_doc = null,
+            phrase_map_doc = null,
+            outro_anatomy_doc = null,
+            structure_fingerprint = null,
+            suggest_candidates_doc = ByteArray(MAX_DOC_TEST_BYTES + 1) { 0x42 },
+            track_id = trackId,
+            analysis_version = AnalysisResult.CURRENT_VERSION.toLong(),
+        )
+
+        val loaded = repository.loadAnalysis(trackId)!!
+        assertNull(loaded.suggestCandidatesDoc, "an oversized candidate BLOB reads as absent (fail-closed)")
+        assertEquals(128f, loaded.bpm, "the rest of the row still loads fine")
     }
 
     private companion object {

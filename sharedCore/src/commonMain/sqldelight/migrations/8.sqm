@@ -1,0 +1,7 @@
+-- Story 8.4 (OGC FR-6, AD-29): additive, presence-gated ENGINE-derived `suggest_candidates_doc`
+-- column on `analysis` (the 6.sqm derived-doc / 7.sqm owner-doc precedent). It carries the groove
+-- scan's already-computed candidate bars plus the steady-start line, so the owner grid/cue editor
+-- can offer them without re-running any analysis. NULL = never captured (legacy rows keep the
+-- disabled strip and byte-identical behavior, OGC FR-13). No CURRENT_VERSION bump: an additive
+-- document, not a detector raw-signal-semantics change.
+ALTER TABLE analysis ADD COLUMN suggest_candidates_doc BLOB;

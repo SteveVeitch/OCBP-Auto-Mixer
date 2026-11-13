@@ -297,6 +297,52 @@ class MigrationTest {
     }
 
     /**
+     * Story 8.4 (OGC FR-6, `migrations/8.sqm`): proves the v8→v9 migration adds the additive,
+     * presence-gated engine-derived Suggest candidate column to `analysis` (`suggest_candidates_doc`
+     * BLOB) as nullable, with existing rows surviving (defaulting to NULL) — the "legacy row" case
+     * whose editor strip disables with microcopy and triggers no analysis (the NO-DOC I/O row).
+     */
+    @Test
+    fun `v8 schema migrates to v9 adding the suggest candidates column and preserving existing analysis rows`() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, Properties())
+        // Build a v8 database by hand — the post-Story-8.2 schema: owner document columns present,
+        // no Suggest candidate column yet (the shape a real device has before this migration).
+        driver.execute(
+            null,
+            "CREATE TABLE tracks (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, uri TEXT NOT NULL UNIQUE, file_name TEXT NOT NULL, title TEXT NOT NULL, missing INTEGER NOT NULL DEFAULT 0)",
+            0,
+        )
+        driver.execute(
+            null,
+            """CREATE TABLE analysis (
+                track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id),
+                bpm REAL, musical_key TEXT, beat_grid_start_frame INTEGER,
+                beat_grid_interval_frames INTEGER, waveform_overview BLOB, analysis_version INTEGER NOT NULL,
+                raw_bpm REAL, decoded_total_frames INTEGER, beat_grid_doc BLOB, outro_anatomy_doc BLOB,
+                phrase_map_doc BLOB, structure_fingerprint TEXT, owner_grid_calibration_doc BLOB,
+                owner_cue_doc BLOB
+            )""",
+            0,
+        )
+        driver.execute(null, "INSERT INTO tracks(uri, file_name, title) VALUES ('/music/a.mp3', 'a.mp3', 'A')", 0)
+        driver.execute(
+            null,
+            "INSERT INTO analysis(track_id, bpm, musical_key, analysis_version) VALUES (1, 156.0, '8A', 3)",
+            0,
+        )
+
+        AppDatabase.Schema.migrate(driver, oldVersion = 8, newVersion = 9)
+
+        assertEquals(true, hasColumn(driver, "analysis", "suggest_candidates_doc"))
+        assertEquals(156.0, scalarDouble(driver, "SELECT bpm FROM analysis WHERE track_id = 1"), "existing bpm row must survive")
+        assertEquals(
+            null,
+            scalarNullableBlob(driver, "SELECT suggest_candidates_doc FROM analysis WHERE track_id = 1"),
+            "suggest_candidates_doc defaults to NULL for a pre-existing (never captured) row",
+        )
+    }
+
+    /**
      * Story 2-16: proves the full migration chain from v1 → current version in a single call.
      * This is the exact codepath `DesktopDatabaseDriverFactory.migrateToCurrentSchema` takes
      * for legacy databases — it detects v1, then calls `Schema.migrate(driver, 1, currentVersion)`.

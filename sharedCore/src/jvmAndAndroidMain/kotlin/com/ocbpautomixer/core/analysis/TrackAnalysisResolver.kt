@@ -626,7 +626,10 @@ class TrackAnalysisResolver(
         val needsOutro = OutroAnatomyDoc.decode(cached.outroAnatomyDoc) == null
         if (!needsPhrase && !needsOutro) return markerRepaired
         val signals = captureOptionalStructure(source, pacingMs) ?: return markerRepaired
-        val grid = BeatGridDerivation.derive(signals, cached.bpm)
+        // Story 8.4 (OGC FR-6/AD-29): the SAME derivation call also yields the Suggest candidate
+        // document — the groove scan's already-computed evidence, nothing re-derived and no second
+        // scan. It rides this publish below with the grid/phrase/outro it was measured alongside.
+        val (grid, suggest) = deriveGridWithSuggestCandidates(signals, cached.bpm)
         val derived = PhraseDerivation.derive(signals, grid) ?: PhraseMapDoc(emptyList(), 0f)
         // Code review 2026-10-28: a confident map measured on a grid the row does not use is not a
         // completed weak result — keep the existing column so the phrase stays retryable once the
@@ -669,6 +672,9 @@ class TrackAnalysisResolver(
             phrase = phrase?.let { PhraseMapDoc.encode(it) } ?: cached.phraseMapDoc,
             outro = outro?.let { OutroAnatomyDoc.encode(it) },
             fingerprint = if (signals != StructureSignals.EMPTY) StructureSignals.FINGERPRINT else cached.structureFingerprint,
+            // Review loop 2 (ECH2-1): a scan that never ran captures nothing — keep the row's
+            // stored document unchanged instead of writing a null over it.
+            suggest = suggest ?: cached.suggestCandidatesDoc,
         )
         published || markerRepaired
     }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it else false }
@@ -721,7 +727,10 @@ class TrackAnalysisResolver(
         // (byte-identical, OGC FR-13).
         val effectiveGrid = effectiveGridOf(cached)
         val ownerCalibrated = ownerGridOf(cached) != null
-        val gridDoc = BeatGridDerivation.derive(signals, cached.bpm)
+        // Story 8.4 (OGC FR-6/AD-29): the same derivation yields the Suggest candidate document —
+        // the groove scan's already-computed bars, captured at promotion time so an existing
+        // (pre-increment) library obtains chips as the warm-up lane reaches each track.
+        val (gridDoc, suggest) = deriveGridWithSuggestCandidates(signals, cached.bpm)
         val phrase = PhraseDerivation.derive(signals, gridDoc) ?: PhraseMapDoc(emptyList(), 0f)
         val outro = OutroDerivation.derive(signals, gridDoc,
             phrase.takeIf { it.confidence >= OutroDerivation.MIN_CONFIDENCE }?.boundaries?.map { it.startFrame }.orEmpty())
@@ -758,6 +767,7 @@ class TrackAnalysisResolver(
                     phrase = promotedPhrase,
                     outro = OutroAnatomyDoc.encode(outro),
                     fingerprint = StructureSignals.FINGERPRINT,
+                    suggest = suggest ?: cached.suggestCandidatesDoc,
                 )
             } else {
                 // AC-4: the committed grid stays; no boundaries derived from a sub-threshold grid are
@@ -782,6 +792,7 @@ class TrackAnalysisResolver(
                     phrase = keptPhrase ?: PhraseMapDoc.encode(PhraseMapDoc(emptyList(), 0f)),
                     outro = keptOutro ?: OutroAnatomyDoc.encode(outro),
                     fingerprint = StructureSignals.FINGERPRINT,
+                    suggest = suggest ?: cached.suggestCandidatesDoc,
                 )
             }
         }
@@ -802,6 +813,25 @@ class TrackAnalysisResolver(
      */
     suspend fun captureStructureSignals(source: AudioSource, pacingMs: Long = chunkPacingMs): StructureSignals? =
         captureOptionalStructure(source, pacingMs)
+
+    /**
+     * Story 8.4 (OGC FR-6, AD-29): one derivation call that ALSO captures the groove scan's
+     * already-computed evidence into the additive Suggest candidate document. [BeatGridDerivation.derive]'s
+     * opt-in `onScanTrace` fires only on the successful path — review loop 2 (ECH2-1): when the
+     * derivation early-exits the scan never ran, so there is NO measured steady start (the grid's
+     * own start is a placeholder, often file position 0) and the document stays unwritten: the row
+     * keeps "never captured" and the strip disables, exactly the NO-DOC contract. No second scan,
+     * no new detector output, no raw signals persisted.
+     */
+    private fun deriveGridWithSuggestCandidates(
+        signals: StructureSignals,
+        expectedBpm: Float?,
+    ): Pair<BeatGridDoc, List<Byte>?> {
+        var trace: GrooveScanTrace? = null
+        val grid = BeatGridDerivation.derive(signals, expectedBpm) { trace = it }
+        val doc = trace?.let(SuggestCandidatesDoc::fromScanTrace)
+        return grid to doc?.let(SuggestCandidatesDoc::encode)
+    }
 
     /** Yield the serial analysis worker between optional chunks; required analysis can run
      * without a second concurrent decoder/DSP lane. Cancellation closes the paused capture.

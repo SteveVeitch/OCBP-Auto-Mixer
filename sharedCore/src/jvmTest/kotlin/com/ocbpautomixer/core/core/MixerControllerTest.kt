@@ -2476,7 +2476,11 @@ class MixerControllerTest {
             gate.countDown()
             waitUntil { fx.analysisRepository.loadAnalysis(id)?.outroAnatomyDoc != null }
             val updated = fx.analysisRepository.loadAnalysis(id)!!
-            assertEquals(cached.copy(outroAnatomyDoc = updated.outroAnatomyDoc, phraseMapDoc = updated.phraseMapDoc), updated)
+            assertEquals(
+                cached.copy(outroAnatomyDoc = updated.outroAnatomyDoc, phraseMapDoc = updated.phraseMapDoc,
+                    suggestCandidatesDoc = updated.suggestCandidatesDoc),
+                updated,
+            )
             val phrase = com.ocbpautomixer.core.analysis.PhraseMapDoc.decode(updated.phraseMapDoc)!!
             assertTrue(phrase.confidence == 0f && phrase.boundaries.isEmpty())
             assertTrue(port.captureOpenThread?.startsWith("ocbp-analysis") == true)

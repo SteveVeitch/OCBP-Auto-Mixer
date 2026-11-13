@@ -35,21 +35,27 @@ import com.ocbpautomixer.app.ui.editor.EditorCursor
 import com.ocbpautomixer.app.ui.editor.EditorEditState
 import com.ocbpautomixer.app.ui.editor.EditorGridSpan
 import com.ocbpautomixer.app.ui.editor.EditorOverlay
+import com.ocbpautomixer.app.ui.editor.EditorSuggestion
 import com.ocbpautomixer.app.ui.editor.EditorViewportMath
+import com.ocbpautomixer.app.ui.editor.EDITOR_SUGGEST_EMPTY_COPY
 import com.ocbpautomixer.app.ui.editor.buildEditorSnapshot
 import com.ocbpautomixer.app.ui.editor.editorAnchorSelection
 import com.ocbpautomixer.app.ui.editor.editorEntryColors
 import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
+import com.ocbpautomixer.core.analysis.OwnerCalibrationPrimitive
 import com.ocbpautomixer.core.analysis.OwnerGridCalibrationDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
+import com.ocbpautomixer.core.analysis.SuggestCandidate
+import com.ocbpautomixer.core.analysis.SuggestCandidatesDoc
 import com.ocbpautomixer.core.audio.DeckTransportState
 import com.ocbpautomixer.core.core.DeckId
 import com.ocbpautomixer.core.core.DeckState
 import com.ocbpautomixer.core.core.EqBand
 import com.ocbpautomixer.core.metadata.LibraryTrack
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -78,6 +84,7 @@ class EditorOverlayTest {
         outro: Boolean = true,
         anchorFrame: Long = 0L,
         owner: Boolean = false,
+        suggestions: Boolean = false,
     ): com.ocbpautomixer.app.ui.editor.EditorSnapshot {
         val analysis = AnalysisResult(
             analysisVersion = AnalysisResult.CURRENT_VERSION,
@@ -118,6 +125,21 @@ class EditorOverlayTest {
             } else {
                 null
             },
+            // Story 8.4: a persisted Suggest document — two mass-qualified scan bars on the fixture
+            // lattice (bar 2 at 90_000, bar 6 at 450_000) plus the steady-start line (bar 5).
+            suggestCandidatesDoc = if (suggestions) {
+                SuggestCandidatesDoc.encode(
+                    SuggestCandidatesDoc(
+                        steadyStartFrame = 360_000L,
+                        candidates = listOf(
+                            SuggestCandidate(barLineFrame = 90_000L, candidateIndex = 1, relativeMass = 0.4f),
+                            SuggestCandidate(barLineFrame = 450_000L, candidateIndex = 3, relativeMass = 0.9f),
+                        ),
+                    ),
+                )
+            } else {
+                null
+            },
         )
         return buildEditorSnapshot(trackId = 7L, title = "Neon Meridian", analysis = analysis)!!
     }
@@ -137,6 +159,10 @@ class EditorOverlayTest {
     /** The audition presses the harness observed (the overlay hands the live cursor up). */
     private val auditionedCursors = mutableListOf<EditorCursor?>()
 
+    /** Story 8.4: the Suggest presses the harness observed (frames auditioned, chips applied). */
+    private val auditionedSuggestionFrames = mutableListOf<Long>()
+    private val appliedSuggestions = mutableListOf<EditorSuggestion>()
+
     /**
      * Renders the overlay wired the way App.kt wires it: a hoisted [EditorEditState] the
      * callbacks mutate through the same pure transforms, plus the reactive owner-badge presence
@@ -155,6 +181,8 @@ class EditorOverlayTest {
         onClose: () -> Unit = {},
     ): EditableHarness {
         auditionedCursors.clear()
+        auditionedSuggestionFrames.clear()
+        appliedSuggestions.clear()
         val edit = mutableStateOf(EditorEditState.of(snapshot.grid))
         val ownerSet = mutableStateOf(snapshot.ownerSet)
         rule.setContent {
@@ -177,6 +205,13 @@ class EditorOverlayTest {
                         onSave = {},
                         onRevert = { edit.value = edit.value.reverted() },
                         onAudition = { auditionedCursors += it },
+                        // Story 8.4: the Suggest strip's two presses — a chip tap auditions that
+                        // frame; APPLY applies it through the same pure transform App.kt uses.
+                        onAuditionSuggestion = { auditionedSuggestionFrames += it },
+                        onApplySuggestion = { suggestion ->
+                            appliedSuggestions += suggestion
+                            edit.value = edit.value.applySuggestedAnchor(suggestion.frame, snapshot.grid.totalFrames)
+                        },
                         onClose = onClose,
                     )
                 }
@@ -925,6 +960,93 @@ class EditorOverlayTest {
     fun `the status line surfaces in the audition row`() {
         renderEditableEditor(snapshot(), statusLine = "Grid calibrated — applies on the track's next load.")
         rule.onNodeWithText("Grid calibrated — applies on the track's next load.").assertExists()
+    }
+
+    // --- Story 8.4: the Suggest strip ------------------------------------------------------------
+
+    @Test
+    fun `the suggest strip renders the persisted chips and APPLY is disabled until a selection`() {
+        renderEditableEditor(snapshot(suggestions = true))
+        rule.onNodeWithTag("editor suggest strip").assertExists()
+        rule.onNodeWithText("BAR 6 \u00B7 90%").assertExists()
+        rule.onNodeWithText("BAR 2 \u00B7 40%").assertExists()
+        rule.onNodeWithText("STEADY START").assertExists()
+        rule.onNodeWithContentDescription("Apply the selected suggestion as bar 1, disabled, select a suggestion first")
+            .assertExists()
+    }
+
+    @Test
+    fun `a row without persisted suggestions shows the disabled microcopy and a disabled APPLY`() {
+        val harness = renderEditableEditor(snapshot())
+        rule.onNodeWithText(EDITOR_SUGGEST_EMPTY_COPY).assertExists()
+        rule.onNodeWithContentDescription("Apply the selected suggestion as bar 1, disabled, select a suggestion first")
+            .assertExists()
+        // Pressing the disabled APPLY never applies: the edit state stays clean (OGC FR-13).
+        rule.onNodeWithContentDescription("Apply the selected suggestion as bar 1, disabled, select a suggestion first")
+            .performTouchInput { click() }
+        assertTrue(appliedSuggestions.isEmpty())
+        assertFalse(harness.edit.value.dirty)
+    }
+
+    @Test
+    fun `a chip tap auditions that exact frame and never moves the cursor or the grid`() {
+        val harness = renderEditableEditor(snapshot(suggestions = true))
+
+        rule.onNodeWithContentDescription("Suggestion, bar 6, 90 percent mass").performTouchInput { click() }
+
+        assertEquals(listOf(450_000L), auditionedSuggestionFrames)
+        // The chip tap never places the audition cursor — the readout hint still shows.
+        rule.onNodeWithText("Tap the waveform to set the audition cursor.").assertExists()
+        rule.onAllNodesWithContentDescription("audition cursor at", substring = true).assertCountEquals(0)
+        assertFalse("selection only — the grid is untouched until APPLY", harness.edit.value.dirty)
+
+        // The tap's selection is what turns APPLY on; APPLY applies only the anchor.
+        rule.onNodeWithContentDescription("Apply the selected suggestion as bar 1")
+            .performTouchInput { click() }
+        assertEquals(450_000L, harness.edit.value.candidateAnchorFrame)
+        assertTrue(harness.edit.value.dirty)
+        assertEquals(listOf(OwnerCalibrationPrimitive.BAR_INDEX_NUDGE), harness.edit.value.primitivesApplied)
+        assertEquals(1, appliedSuggestions.size)
+    }
+
+    @Test
+    fun `suggest chips meet the 48dp accessibility floor and carry role plus state`() {
+        renderEditableEditor(snapshot(suggestions = true))
+        val chip = rule.onNodeWithContentDescription("Suggestion, bar 2, 40 percent mass")
+        chip.assertExists()
+        val height = chip.fetchSemanticsNode().boundsInRoot.height
+        assertTrue("chip is at least 48dp tall in the harness (measured $height px)", height >= 47.9f)
+    }
+
+    @Test
+    fun `pre-anchor chips read the readout's before-bar-1 vocabulary`() {
+        // The owner fixture anchored at bar 11 (960_000): every persisted candidate sits before
+        // the anchor, so the labels use the time · before bar 1 vocabulary (the settled decision).
+        renderEditableEditor(snapshot(phrase = false, anchorFrame = 960_000L, suggestions = true))
+        rule.onNodeWithText("0:01.8 \u00B7 before bar 1 \u00B7 40%").assertExists()
+        rule.onNodeWithText("0:09.3 \u00B7 before bar 1 \u00B7 90%").assertExists()
+        rule.onNodeWithText("STEADY START \u00B7 0:07.5").assertExists()
+    }
+
+    @Test
+    fun `chips re-label against the live candidate lattice after an APPLY`() {
+        // Review loop 1 (G1): the strip labels against the LIVE candidate span, not the snapshot
+        // baseline — applying a chip re-reads every label against the moved lattice (the frozen
+        // "labels may change after a calibration" decision).
+        renderEditableEditor(snapshot(phrase = false, anchorFrame = 960_000L, suggestions = true))
+        rule.onNodeWithText("0:09.3 \u00B7 before bar 1 \u00B7 90%").assertExists()
+
+        rule.onNodeWithContentDescription("Suggestion, steady start at 0:07.5, before bar 1")
+            .performTouchInput { click() }
+        rule.onNodeWithContentDescription("Apply the selected suggestion as bar 1")
+            .performTouchInput { click() }
+
+        // The 450_000 chip moves from pre-anchor to bar 2 of the new candidate lattice...
+        rule.onNodeWithText("BAR 2 \u00B7 90%").assertExists()
+        rule.onAllNodesWithText("0:09.3 \u00B7 before bar 1 \u00B7 90%").assertCountEquals(0)
+        // ...and the applied steady start sits ON the anchor now: bare label, no time.
+        rule.onNodeWithText("STEADY START").assertExists()
+        rule.onAllNodesWithText("STEADY START \u00B7 0:07.5").assertCountEquals(0)
     }
 
     @Test

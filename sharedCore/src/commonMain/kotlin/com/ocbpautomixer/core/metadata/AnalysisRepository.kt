@@ -35,6 +35,10 @@ class AnalysisRepository(private val database: AppDatabase) {
         phrase: List<Byte>? = expected.phraseMapDoc,
         outro: List<Byte>? = expected.outroAnatomyDoc,
         fingerprint: String? = expected.structureFingerprint,
+        // Story 8.4 (AD-29): the Suggest candidate document travels in the SAME guarded publish as
+        // the grid/phrase/outro it was derived alongside. Defaults to the expected row's own bytes,
+        // so a caller that captured nothing (the marker-repair path) writes the column unchanged.
+        suggest: List<Byte>? = expected.suggestCandidatesDoc,
     ): Boolean = database.transactionWithResult {
         if (expected.analysisVersion != AnalysisResult.CURRENT_VERSION || expected.waveformOverview == null ||
             loadAnalysis(trackId) != expected
@@ -44,6 +48,7 @@ class AnalysisRepository(private val database: AppDatabase) {
             phrase_map_doc = phrase?.let { encodeDoc(it) },
             outro_anatomy_doc = outro?.let { encodeDoc(it) },
             structure_fingerprint = normalizeFingerprint(fingerprint),
+            suggest_candidates_doc = suggest?.let { encodeDoc(it) },
             track_id = trackId,
             analysis_version = expected.analysisVersion.toLong(),
         )
@@ -62,6 +67,10 @@ class AnalysisRepository(private val database: AppDatabase) {
         phrase: List<Byte>?,
         outro: List<Byte>?,
         fingerprint: String?,
+        // Story 8.4 (AD-29): the promoted capture's Suggest candidate document becomes visible
+        // with the grid it was measured on. Defaulted to the expected row's own bytes so a
+        // pre-8.4 caller keeps writing the column unchanged.
+        suggest: List<Byte>? = expected.suggestCandidatesDoc,
     ): Boolean = database.transactionWithResult {
         if (expected.analysisVersion != AnalysisResult.CURRENT_VERSION || expected.waveformOverview == null ||
             grid.startFrame < 0L || grid.intervalFrames <= 0L || loadAnalysis(trackId) != expected
@@ -73,6 +82,7 @@ class AnalysisRepository(private val database: AppDatabase) {
             phrase_map_doc = phrase?.let { encodeDoc(it) },
             outro_anatomy_doc = outro?.let { encodeDoc(it) },
             structure_fingerprint = normalizeFingerprint(fingerprint),
+            suggest_candidates_doc = suggest?.let { encodeDoc(it) },
             track_id = trackId,
             analysis_version = expected.analysisVersion.toLong(),
         )
@@ -235,6 +245,10 @@ class AnalysisRepository(private val database: AppDatabase) {
             // owner writes below ever set these columns.
             owner_grid_calibration_doc = result.ownerGridCalibrationDoc?.let { encodeDoc(it) } ?: existing?.owner_grid_calibration_doc,
             owner_cue_doc = result.ownerCueDoc?.let { encodeDoc(it) } ?: existing?.owner_cue_doc,
+            // Story 8.4 (AD-29): the engine-derived Suggest document merge-preserves on the same
+            // shape — a detection/tag/fast-path save carries none and never blanks the evidence a
+            // structure capture already recorded; the guarded capture publishes below overwrite it.
+            suggest_candidates_doc = result.suggestCandidatesDoc?.let { encodeDoc(it) } ?: existing?.suggest_candidates_doc,
         )
     }
 
@@ -265,6 +279,10 @@ class AnalysisRepository(private val database: AppDatabase) {
             // opaque passthrough bytes exactly like every other doc column).
             ownerGridCalibrationDoc = decodeDoc(row.owner_grid_calibration_doc),
             ownerCueDoc = decodeDoc(row.owner_cue_doc),
+            // Story 8.4 (AD-29): the engine-derived Suggest document reads back as its structural
+            // shape (fail-closed passthrough bytes, exactly like every other doc column — the 8.4
+            // doc type's own `decode` is the editor's gate).
+            suggestCandidatesDoc = decodeDoc(row.suggest_candidates_doc),
         )
     }
 

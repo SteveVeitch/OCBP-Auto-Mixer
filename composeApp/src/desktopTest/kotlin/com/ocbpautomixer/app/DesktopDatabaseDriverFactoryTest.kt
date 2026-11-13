@@ -268,6 +268,126 @@ class DesktopDatabaseDriverFactoryTest {
     }
 
     @Test
+    fun `a legacy v8 database migrates to current and gains the suggest candidates column`() {
+        val dbFile = File(baseDir, DEFAULT_DATABASE_NAME)
+        val setupDriver = JdbcSqliteDriver(url = "jdbc:sqlite:${dbFile.absolutePath}", properties = Properties())
+        // Story 8.4: the post-8.2 shape — owner document columns present, `suggest_candidates_doc`
+        // absent (a real device's state before this migration).
+        setupDriver.execute(
+            null,
+            "CREATE TABLE tracks (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, uri TEXT NOT NULL UNIQUE, file_name TEXT NOT NULL, title TEXT NOT NULL, missing INTEGER NOT NULL DEFAULT 0)",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            """CREATE TABLE analysis (
+                track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id),
+                bpm REAL, musical_key TEXT, beat_grid_start_frame INTEGER,
+                beat_grid_interval_frames INTEGER, waveform_overview BLOB, analysis_version INTEGER NOT NULL,
+                raw_bpm REAL, decoded_total_frames INTEGER, beat_grid_doc BLOB, outro_anatomy_doc BLOB,
+                phrase_map_doc BLOB, structure_fingerprint TEXT, owner_grid_calibration_doc BLOB,
+                owner_cue_doc BLOB
+            )""",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            "CREATE TABLE no_repeat_pool (track_id INTEGER NOT NULL REFERENCES tracks(id), played_at_frame INTEGER NOT NULL, session_id TEXT NOT NULL, UNIQUE(track_id, session_id))",
+            0,
+        )
+        setupDriver.execute(null, "INSERT INTO tracks(uri, file_name, title) VALUES ('/music/a.mp3', 'a.mp3', 'A')", 0)
+        setupDriver.execute(null, "INSERT INTO analysis(track_id, bpm, musical_key, analysis_version) VALUES (1, 156.0, '8A', 3)", 0)
+        setupDriver.close()
+
+        val reopened = DesktopDatabaseDriverFactory(baseDir).createDriver() as JdbcSqliteDriver
+
+        assertTrue(hasColumn(reopened, "analysis", "suggest_candidates_doc"), "suggest_candidates_doc column expected")
+        assertEquals(1L, reopened.executeQuery(null, "SELECT COUNT(*) FROM analysis", { c -> c.next(); QueryResult.Value(c.getLong(0)) }, 0, null).value, "existing analysis row should survive")
+        assertEquals(AppDatabase.Schema.version, getUserVersion(reopened), "user_version should be set to current after migration")
+        reopened.close()
+    }
+
+    @Test
+    fun `a database at user_version 8 migrates through the standard path and gains the suggest candidates column`() {
+        // Review loop 2 (BH2-6): the STANDARD post-8.2 upgrade state — the pragma correctly written
+        // at 8, so the open takes `migrateToCurrentSchema`'s case-3 `Schema.migrate(8, 9)` branch
+        // (the legacy probe only guards `user_version == 0`).
+        val dbFile = File(baseDir, DEFAULT_DATABASE_NAME)
+        val setupDriver = JdbcSqliteDriver(url = "jdbc:sqlite:${dbFile.absolutePath}", properties = Properties())
+        setupDriver.execute(
+            null,
+            "CREATE TABLE tracks (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, uri TEXT NOT NULL UNIQUE, file_name TEXT NOT NULL, title TEXT NOT NULL, missing INTEGER NOT NULL DEFAULT 0)",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            """CREATE TABLE analysis (
+                track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id),
+                bpm REAL, musical_key TEXT, beat_grid_start_frame INTEGER,
+                beat_grid_interval_frames INTEGER, waveform_overview BLOB, analysis_version INTEGER NOT NULL,
+                raw_bpm REAL, decoded_total_frames INTEGER, beat_grid_doc BLOB, outro_anatomy_doc BLOB,
+                phrase_map_doc BLOB, structure_fingerprint TEXT, owner_grid_calibration_doc BLOB,
+                owner_cue_doc BLOB
+            )""",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            "CREATE TABLE no_repeat_pool (track_id INTEGER NOT NULL REFERENCES tracks(id), played_at_frame INTEGER NOT NULL, session_id TEXT NOT NULL, UNIQUE(track_id, session_id))",
+            0,
+        )
+        setupDriver.execute(null, "INSERT INTO tracks(uri, file_name, title) VALUES ('/music/a.mp3', 'a.mp3', 'A')", 0)
+        setupDriver.execute(null, "INSERT INTO analysis(track_id, bpm, musical_key, analysis_version) VALUES (1, 156.0, '8A', 3)", 0)
+        setupDriver.execute(null, "PRAGMA user_version = 8", 0)
+        setupDriver.close()
+
+        val reopened = DesktopDatabaseDriverFactory(baseDir).createDriver() as JdbcSqliteDriver
+
+        assertTrue(hasColumn(reopened, "analysis", "suggest_candidates_doc"), "the case-3 migration applies 8.sqm")
+        assertEquals(1L, reopened.executeQuery(null, "SELECT COUNT(*) FROM analysis", { c -> c.next(); QueryResult.Value(c.getLong(0)) }, 0, null).value, "existing analysis row should survive")
+        assertEquals(AppDatabase.Schema.version, getUserVersion(reopened), "user_version should be set to current after migration")
+        reopened.close()
+    }
+
+    @Test
+    fun `a partially applied v9 database (user_version 0, no suggest column) is repaired via the legacy probe`() {
+        // Story 8.4: the crash-between-migrate-and-pragma case. Every other column exists, but the
+        // 8.sqm ALTER has not landed and the pragma was never written — the probe must detect v8
+        // (never "current") and apply 8.sqm, or the DB stays permanently missing the column.
+        val dbFile = File(baseDir, DEFAULT_DATABASE_NAME)
+        val setupDriver = JdbcSqliteDriver(url = "jdbc:sqlite:${dbFile.absolutePath}", properties = Properties())
+        setupDriver.execute(
+            null,
+            "CREATE TABLE tracks (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, uri TEXT NOT NULL UNIQUE, file_name TEXT NOT NULL, title TEXT NOT NULL, missing INTEGER NOT NULL DEFAULT 0)",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            """CREATE TABLE analysis (
+                track_id INTEGER NOT NULL PRIMARY KEY REFERENCES tracks(id),
+                bpm REAL, musical_key TEXT, beat_grid_start_frame INTEGER,
+                beat_grid_interval_frames INTEGER, waveform_overview BLOB, analysis_version INTEGER NOT NULL,
+                raw_bpm REAL, decoded_total_frames INTEGER, beat_grid_doc BLOB, outro_anatomy_doc BLOB,
+                phrase_map_doc BLOB, structure_fingerprint TEXT, owner_grid_calibration_doc BLOB,
+                owner_cue_doc BLOB
+            )""",
+            0,
+        )
+        setupDriver.execute(
+            null,
+            "CREATE TABLE no_repeat_pool (track_id INTEGER NOT NULL REFERENCES tracks(id), played_at_frame INTEGER NOT NULL, session_id TEXT NOT NULL, UNIQUE(track_id, session_id))",
+            0,
+        )
+        setupDriver.close()
+
+        val reopened = DesktopDatabaseDriverFactory(baseDir).createDriver() as JdbcSqliteDriver
+
+        assertTrue(hasColumn(reopened, "analysis", "suggest_candidates_doc"), "the probe must repair the missing 8.sqm column")
+        assertEquals(AppDatabase.Schema.version, getUserVersion(reopened), "user_version should be set to current after the repair")
+        reopened.close()
+    }
+
+    @Test
     fun `an already-current database does not re-migrate`() {
         val dbFile = File(baseDir, DEFAULT_DATABASE_NAME)
         // Create via factory (fresh → Schema.create → user_version=AppDatabase.Schema.version).
