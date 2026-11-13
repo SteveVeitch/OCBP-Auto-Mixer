@@ -24,7 +24,8 @@ import kotlinx.serialization.json.jsonObject
  *
  * The **degenerate re-snap** (a calibration moves the anchor PAST the cue's exact frame) keeps
  * the document with a `null` snapped reading — an honest "before bar 1". It is never silently
- * removed and never honored without a valid reading (8.5/8.6 own the UI/scheduler sides).
+ * removed and never honored without a valid reading (8.5 owns the UI side; Story 8.6's planner
+ * records a null reading as a not-honored `cue-no-viable-envelope` cue).
  *
  * @property marker the Owner-Authored Marker — presence-checked like every owner/derived doc.
  * @property exactFrame the owner's exact raw position. `>= 0`; never moved by a re-snap.

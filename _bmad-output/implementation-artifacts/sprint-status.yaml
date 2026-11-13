@@ -738,6 +738,20 @@ development_status:
   # 4 patches, 1 defer (VG2-1, close-prompt feed), 9 rejected. Suites green (645 tests, 0 fails;
   # :composeApp:compileDebugKotlinAndroid green). Story complete.
   8-5-owner-cue-point-authoring: done
+  # Story 8-6 spec filed 2026-11-13 (bmad-build step-02, baseline 8a62c8c, route dispatch):
+  # AD-30 Preferred Transition Start — the cue becomes the scheduler's preferred Alignment Point
+  # candidate (honored iff the full/extended D=max(W,R) envelope completes at/before the Mix-Out
+  # ceiling; S=A−R by construction; not-honored reasons + owner-grid provenance recorded in the
+  # MixPlan), and the planner's outgoing reads move to the Effective Grid (8-2's interim closes).
+  # Additive MixPlan fields, no migration; sharedCore only. Approved by the owner 2026-11-13
+  # (kept full at ~2.5k tokens). Byte-identical for no-owner-doc tracks.
+  # Implemented via a dispatch subagent; step-04 review loop 1 (3 layers, 18 findings): 1 intent
+  # gap (P1, the not-honored classification cell) resolved by the owner (failure-MODE ruling;
+  # frozen rows amended), 7 patch groups applied, 3 rejections; loop 2 on the patched tree
+  # (18 more: the edge-case walk found every path handled): 6 patches + 6 doc fixes, 1 defer
+  # (VG2, prompt-rebuilt provenance), 4 rejections. Suites green (906 sharedCore + 645 desktop
+  # tests, 0 fails; Android compile green). Story complete.
+  8-6-preferred-transition-start-in-the-ad-28-scheduler: done
 
 action_items:
   - epic: 1

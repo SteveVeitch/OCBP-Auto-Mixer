@@ -3,9 +3,11 @@ package com.ocbpautomixer.core.core
 import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
 import com.ocbpautomixer.core.analysis.BeatGrid
+import com.ocbpautomixer.core.analysis.OwnerCueDoc
 import com.ocbpautomixer.core.analysis.TrackAnalysisResolver
 import com.ocbpautomixer.core.analysis.OwnerGridCalibrationRequest
 import com.ocbpautomixer.core.analysis.effectiveGridOf
+import com.ocbpautomixer.core.analysis.ownerGridOf
 import com.ocbpautomixer.core.audio.AudioEnginePort
 import com.ocbpautomixer.core.audio.BlendControl
 import com.ocbpautomixer.core.audio.BlendOutcome
@@ -620,8 +622,8 @@ class MixerController(
                 // calibration when the deck's track carries one (the load dispatches land that
                 // grid on DeckState.beatGrid, so the live schedule, skip re-pick boundaries and
                 // beat clock stay consistent with it), else the committed grid byte-identically
-                // (OGC FR-13). The PLANNER's outgoing-track reads stay committed-grid until 8.6 —
-                // the only reads that do.
+                // (OGC FR-13). Story 8.6 closed the last committed-grid reader: the PLANNER's
+                // outgoing-track reads now resolve the Effective Grid through this same lane.
                 val grid = runCatching { analysisRepository.loadAnalysis(trackId) }.getOrNull()?.let { effectiveGridOf(it) }
                 if (grid != null) {
                     // Boundaries first, base LAST: sampling the completion counter as late as
@@ -1639,7 +1641,7 @@ class MixerController(
             ownerDocumentWriter.saveCue(trackId, exactFrame)
         }
 
-    /** Clear the owner cue (absence = no preference; the scheduler's default search resumes in 8.6). */
+    /** Clear the owner cue (absence = no preference; the scheduler's default search resumes immediately — Story 8.6). */
     suspend fun clearOwnerCue(trackId: Long): OwnerDocumentOutcome =
         withContext(Dispatchers.Default) {
             store.dispatch(Command.OwnerCueCleared(trackId))
@@ -3185,8 +3187,8 @@ class MixerController(
         val incomingCommittedTempo = store.state.value.decks[freedDeckId]?.tempo?.takeIf { it > 0f } ?: 1f
         // Story 8.2 (AD-29): the pre-roll (the incoming run-up R) rides the EFFECTIVE grid — the
         // owner calibration when the incoming track carries one, else the committed grid
-        // byte-identically (OGC FR-13). Interim scope: only the PLANNER's outgoing reads below
-        // stay committed-grid until 8.6 rewires them.
+        // byte-identically (OGC FR-13). Story 8.6: the PLANNER's outgoing reads below ride the
+        // Effective Grid too — no committed-grid reader remains.
         var preRollFrames = analysis?.let { effectiveGridOf(it) }
             ?.let { BarPhaseMath.nextBarBoundaries(it, incomingCommittedTempo, fromFrameInclusive = 0L, count = 1).firstOrNull() }
             ?: 0L
@@ -3195,11 +3197,30 @@ class MixerController(
         val generation = armedGeneration // story 3.4 review fix: capture before arming
         try {
             // The PLAYING deck's grid comes from the same single repository lane — never its own
-            // sidecar path (AD-9/Story 2.2's contract). Interim scope: this PLANNER read is the
-            // committed grid until 8.6 (the schedule publisher and the load/pre-roll dispatches
-            // resolve the Effective Grid).
+            // sidecar path (AD-9/Story 2.2's contract). Story 8.6 (AD-29/AD-30): the read
+            // resolves the EFFECTIVE grid — the owner calibration when the track carries one
+            // (trusted, no confidence fallback), else the committed grid byte-identically
+            // (OGC FR-13) — closing Story 8.2's documented interim (this was the last
+            // committed-grid reader: an owner-calibrated outgoing track used to plan
+            // MVP-degraded on the pre-calibration grid while its deck showed the owner grid,
+            // and the owner-rebased phrase doc decoded absent).
             val playingAnalysis = runCatching { analysisRepository.loadAnalysis(outcome.plan.playingTrackId) }.getOrNull()
-            val playingGrid = playingAnalysis?.beatGrid
+            // The same effectiveGridOf lane, split so the owner grid's presence is observable
+            // for the plan record's owner-grid provenance below.
+            val playingOwnerGrid = playingAnalysis?.let { ownerGridOf(it) }
+            val playingGrid = playingOwnerGrid ?: playingAnalysis?.beatGrid
+            // Story 8.6 (AD-30): the cue is a CONTROL-THREAD read at plan time, decoded from
+            // the SAME row — no new fetch, no DeckState/MixerState surface, nothing crosses
+            // the lock-free boundary. Decode is fail-closed: corrupt/oversized bytes decode to
+            // null and the track schedules byte-identically to pre-8.6 (OGC FR-13).
+            val ownerCue = playingAnalysis?.let { OwnerCueDoc.decode(it.ownerCueDoc) }
+            // Owner-grid provenance for the plan record: set whenever the outgoing row carries
+            // owner documents (a decoded calibration or a decoded cue), else null — rows with
+            // no owner documents record nothing and stay byte-identical (the AD-28
+            // Recorded-clause pattern).
+            val ownerGridUsed = if (playingOwnerGrid != null || ownerCue != null) {
+                playingOwnerGrid != null
+            } else null
             if (playingGrid == null) {
                 // Story 3.5 review patch 2026-08-27 (decision 1): the auto-DJ loop lives on
                 // through a degrade — play the candidate now, swap the roles, and re-arm the next
@@ -3253,6 +3274,9 @@ class MixerController(
                 mixWindowBars = store.state.value.mixWindowBars,
                 pattern = pattern,
                 structureSignals = StructureAwareTransitionPlanner.StructureSignals(
+                    // Story 8.6: decoded against the EFFECTIVE grid — an owner-re-based phrase
+                    // document is now lattice-compatible and decodes (the 8.2 interim had it
+                    // decode absent against the committed grid).
                     phraseMap = PhraseMapDoc.decode(playingAnalysis?.phraseMapDoc, playingGrid),
                     outroAnatomy = OutroAnatomyDoc.decode(playingAnalysis?.outroAnatomyDoc),
                 ),
@@ -3260,6 +3284,9 @@ class MixerController(
                 // deck's start to its first steady downbeat in the deck's audible space at the
                 // committed tempo. The planner owns S = A − R / D = max(W, R) from here on.
                 incomingRunUpFrames = preRollFrames,
+                // Story 8.6 (AD-30): the Preferred Transition Start — the planner evaluates the
+                // cue as the preferred Alignment Point candidate before the default search.
+                ownerCue = ownerCue,
             )
             var transitionPlan = structureDecision?.plan
             if (transitionPlan == null) {
@@ -3315,7 +3342,13 @@ class MixerController(
                     }))
             }
             val phases = transitionPlan.phases
-            val scheduledPlan = outcome.plan.copy(structureSchedule = structureDecision.record.copy(incomingPreRollFrames = preRollFrames))
+            val scheduledPlan = outcome.plan.copy(structureSchedule = structureDecision.record.copy(
+                incomingPreRollFrames = preRollFrames,
+                // Story 8.6 (AD-30): the owner-grid provenance rides the SAME enrich-the-commitment
+                // UPDATE — true on an owner-calibrated outgoing row, false when only a cue is
+                // present, null when the row carries no owner documents (byte-identical).
+                ownerGridUsed = ownerGridUsed,
+            ))
             mixCycleEngine?.recordScheduledPlan(scheduledPlan)
             lastArmedCommit = outcome.copy(plan = scheduledPlan)
             logArmedTransition(pattern, transitionPlan, preRollFrames, playingDeckId, freedDeckId, outcome)

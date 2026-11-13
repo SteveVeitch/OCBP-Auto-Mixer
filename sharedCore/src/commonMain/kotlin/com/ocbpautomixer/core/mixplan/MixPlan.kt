@@ -149,4 +149,55 @@ data class StructureScheduleDecision(
      * legacy rows.
      */
     val degradeReason: String? = null,
+    /**
+     * Story 8.6 (AD-30, the AD-28 Recorded-clause pattern — additive, trailing, nullable with
+     * legacy-safe defaults, no migration): the Owner Cue (Preferred Transition Start)
+     * evaluation. `true` = the outgoing track's cue anchored this plan's Alignment Point
+     * (S = A − R by construction, the default search skipped); `false` = a cue was evaluated
+     * but NOT honored (see [cueNotHonoredReason]) and the untouched default search delivered
+     * the outcome recorded here; `null` = no cue was evaluated (legacy rows and cue-less
+     * tracks schedule byte-identically to pre-8.6). Arm-time interaction: a cue-honored plan
+     * later rebuilt by the prompt safety valve keeps `cueHonored = true` beside the rebuilt
+     * outcome — the planner's cue decision vs the executed shape, the rebuild's existing
+     * provenance pattern (the same treatment `phraseStartSourceFrame` gets when the geometry
+     * moves).
+     */
+    val cueHonored: Boolean? = null,
+    /**
+     * Story 8.6 (AD-30): why a present cue was not honored — KEYED TO THE FAILURE MODE (the
+     * owner's recorded ruling): `cue-compression-only` whenever a compressed envelope at the
+     * cue would fit, whatever failed the full/extended class (a full envelope past the
+     * Mix-Out ceiling, an unreachable `S = A − R < lead`, ...); compression-honoring is
+     * deferred wholesale, the full/extended class always wins. `cue-no-viable-envelope` when
+     * NOTHING at the cue fits — no full/extended AND no compressed envelope can anchor there
+     * (a past-ceiling cue with no compressed fit, an S-unreachable cue whose clamped
+     * compressed envelope also stays below the minimum-envelope floor, an
+     * off-lattice/degenerate null reading, or a past-EOF position). `null` when the cue was
+     * honored or when no cue was evaluated. Closed vocabulary — readers treat unknown strings
+     * honestly ("other recorded reason") rather than guessing.
+     */
+    val cueNotHonoredReason: String? = null,
+    /**
+     * Story 8.6 (AD-30): the cue's snapped bar line in SOURCE-file frames at the 48 kHz anchor
+     * — the honored anchor, or the failed candidate's position when not honored. Set whenever
+     * a cue with a NON-NULL snapped reading was evaluated (honored or not); `null` when no cue
+     * was evaluated, and for a degenerate null-reading cue (recorded not-honored with a null
+     * anchor — the honest "before bar 1" document has no snapped bar line). The doc's stored
+     * [com.ocbpautomixer.core.analysis.OwnerCueDoc.exactFrame] is never moved by any of this.
+     */
+    val cueAnchorSourceFrame: Long? = null,
+    /**
+     * Story 8.6 (AD-29 closure): the outgoing track's grid provenance for this plan — `true`
+     * when the plan was scheduled on the Effective (owner-calibrated) grid, `false` when the
+     * outgoing read used the committed grid despite owner documents being present (a
+     * cued-but-uncalibrated track — including a row whose calibration doc is present but
+     * FAILS to decode: corrupt bytes read as no calibration, `ownerGridOf` null → the
+     * committed grid is used while the surviving cue records `false`; a fail-closed row with
+     * no other owner document reads as no owner documents at all and stays `null`), `null`
+     * when the outgoing row carries no owner documents (byte-identical legacy rows). The
+     * Effective Grid resolution itself is
+     * [com.ocbpautomixer.core.analysis.effectiveGridOf]'s single lane; this flag only records
+     * which grid a plan's lattice came from.
+     */
+    val ownerGridUsed: Boolean? = null,
 )

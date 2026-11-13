@@ -2,6 +2,7 @@ package com.ocbpautomixer.core.core.schedule
 
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
+import com.ocbpautomixer.core.analysis.OwnerCueDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -47,6 +48,7 @@ class AudibleBlendTimingTest {
         phrase: PhraseMapDoc? = null,
         outroAnatomy: OutroAnatomyDoc? = null,
         runUp: Long = 0L,
+        ownerCue: OwnerCueDoc? = null,
     ) = StructureAwareTransitionPlanner.decide(
         playingGrid = grid,
         playingTempo = 1f,
@@ -55,7 +57,15 @@ class AudibleBlendTimingTest {
         mixWindowBars = mixWindowBars,
         structureSignals = StructureAwareTransitionPlanner.StructureSignals(phrase, outroAnatomy),
         incomingRunUpFrames = runUp,
+        ownerCue = ownerCue,
     )!!
+
+    /** Story 8.6 helper: a cue doc snapped at [snappedBarFrame] on the 0-anchored 4_000 bar lattice. */
+    private fun cue(snappedBarFrame: Long) = OwnerCueDoc(
+        exactFrame = snappedBarFrame,
+        snappedBarFrame = snappedBarFrame,
+        barIndex = snappedBarFrame / 4_000L + 1L,
+    )
 
     // --- AC-1: distinct S/A/E with the total D = max(W, R) -------------------------------------
 
@@ -273,5 +283,38 @@ class AudibleBlendTimingTest {
                 "runUp=$runUp: requested ${decision.record.requestedDurationAudibleFrames}",
             )
         }
+    }
+
+    // --- Story 8.6: the cue candidate inside the hand-computed S/A/E fixtures -------------------
+
+    @Test
+    fun `Story 8_6 - a cued bar line inside the AC-1 geometry honors the cue with the same S-A-E arithmetic`() {
+        // The AC-1 fixture (A = 32_000, R = 8_000 -> S = 24_000, D = 32_000, E = 56_000) with
+        // the cue moved to the EARLIER 24_000 bar line (not a phrase boundary -> bar lane):
+        // A = 24_000, S = 24_000 - 8_000 = 16_000, D = max(32_000, 8_000) = 32_000, E = 48_000.
+        val decision = decide(phrase = phraseMap(32_000L), runUp = 8_000L, ownerCue = cue(24_000L))
+        assertEquals(16_000L, decision.plan.startBoundaryFrame)
+        assertEquals(48_000L, decision.plan.phases.last().outgoing.endFrame)
+        assertEquals(24_000L, decision.record.alignmentAudibleFrame)
+        assertEquals("full-bar", decision.record.selectionOutcome)
+        assertEquals("bar", decision.record.mode)
+        assertTrue(decision.record.cueHonored == true)
+        assertNull(decision.record.cueNotHonoredReason)
+        assertEquals(24_000L, decision.record.cueAnchorSourceFrame)
+        // The handoff never lands before the aligned beat on a full fit.
+        assertTrue(decision.plan.phases.last().outgoing.endFrame >= decision.record.alignmentAudibleFrame!!)
+    }
+
+    @Test
+    fun `Story 8_6 - a cue confirming the default pick honors the cue at the same committed S-A-E`() {
+        // The cue sits ON the boundary the default search would pick (32_000): the honored plan
+        // is the same committed shape the AC-1 fixture pins, now recorded as cue-anchored.
+        val decision = decide(phrase = phraseMap(32_000L), runUp = 8_000L, ownerCue = cue(32_000L))
+        assertEquals(24_000L, decision.plan.startBoundaryFrame)
+        assertEquals(56_000L, decision.plan.phases.last().outgoing.endFrame)
+        assertEquals(32_000L, decision.record.alignmentAudibleFrame)
+        assertEquals("full-phrase", decision.record.selectionOutcome)
+        assertTrue(decision.record.cueHonored == true)
+        assertEquals(32_000L, decision.record.cueAnchorSourceFrame)
     }
 }

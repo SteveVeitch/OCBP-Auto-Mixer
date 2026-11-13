@@ -7,6 +7,7 @@ import com.ocbpautomixer.core.analysis.Analyzer
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.BeatGridDoc
 import com.ocbpautomixer.core.analysis.DetectionPort
+import com.ocbpautomixer.core.analysis.OwnerCueDoc
 import com.ocbpautomixer.core.analysis.OwnerGridCalibrationDoc
 import com.ocbpautomixer.core.analysis.OwnerGridCalibrationRequest
 import com.ocbpautomixer.core.analysis.StructureCapture
@@ -2949,6 +2950,13 @@ class MixerControllerTest {
             assertEquals(16 * 96_000L, record.requestedDurationAudibleFrames)
             assertEquals("full-phrase", record.selectionOutcome)
             assertNull(record.degradeReason)
+            // Story 8.6: a row with NO owner documents records no owner/cue provenance — the
+            // additive fields stay null and the plan schedules byte-identically (AC byte-identical
+            // extension; OGC FR-13).
+            assertNull(record.cueHonored)
+            assertNull(record.cueNotHonoredReason)
+            assertNull(record.cueAnchorSourceFrame)
+            assertNull(record.ownerGridUsed)
             waitUntil { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.get(DeckId.DECK_1) != null }
             assertEquals(record.startAudibleFrame,
                 fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1).startFrame)
@@ -3110,6 +3118,247 @@ class MixerControllerTest {
         } finally {
             fx.deck1.stop()
             fx.deck2.stop()
+        }
+    }
+
+    // ---- Story 8.6 (AD-30): the Preferred Transition Start — the cue anchors the plan when it
+    // ---- admits a viable full/extended envelope below the hard Mix-Out ceiling; every
+    // ---- not-honored outcome + reason is recorded on the SAME MixPlan row; the owner-grid
+    // ---- provenance rides the enrich-the-commitment UPDATE. Fixture family: interval 24_000
+    // ---- @ 120 BPM -> bar 96_000, 16-bar window D = 1_536_000, decoded total 5_000_000,
+    // ---- trusted Mix-Out ceiling 4_608_000.
+
+    private fun seedCuedFixture(fx: MixCycleFixture, playing: Long) {
+        val phrase = com.ocbpautomixer.core.analysis.PhraseMapDoc(listOf(
+            com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseBoundary(2_688_000L, 4,
+                com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseLabel.OUTRO)), 0.8f,
+            gridStartFrame = 0L, gridIntervalFrames = 24_000L)
+        val outro = com.ocbpautomixer.core.analysis.OutroAnatomyDoc(
+            com.ocbpautomixer.core.analysis.OutroAnatomyDoc.OutroClassification.DJ_FRIENDLY, 4_608_000L, 0.8f)
+        fx.analysisRepository.updateStructureDocuments(playing,
+            com.ocbpautomixer.core.analysis.PhraseMapDoc.encode(phrase),
+            com.ocbpautomixer.core.analysis.OutroAnatomyDoc.encode(outro))
+    }
+
+    private fun armCueCycleAndAwaitRecord(fx: MixCycleFixture, playing: Long): com.ocbpautomixer.core.mixplan.StructureScheduleDecision {
+        tapAndPlay(fx.controller, DeckId.DECK_1, playing, "Playing", source("playing"))
+        waitUntil { fx.controller.state.value.decks.getValue(DeckId.DECK_1).bpm == 120f }
+        fx.controller.requestMixCycle(LibraryFilter(), DeckId.DECK_1, DeckId.DECK_2)
+        val plans = MixPlanRepository(fx.database)
+        waitUntil { plans.getLatestPlan("controller-test")?.structureSchedule != null }
+        return plans.getLatestPlan("controller-test")!!.structureSchedule!!
+    }
+
+    private fun stopArmFixtures(fx: MixCycleFixture) {
+        fx.controller.onStop(DeckId.DECK_1)
+        fx.deck1.stop()
+        fx.deck2.stop()
+    }
+
+    @Test
+    fun `Story 8_6 - a cued outgoing track anchors the plan at the cue and records the honoring on the SAME MixPlan row`() {
+        val fx = newMixCycleController(transitionPollIntervalMs = 50L, transitionMaxStalledPolls = 200)
+        val playing = insertTrack(fx.database, "file:///playing.wav")
+        val candidate = insertTrack(fx.database, "file:///candidate.wav")
+        saveAnalysisRow(fx, playing, 120f, "8A", BeatGrid(0L, 24_000L))
+        saveAnalysisRow(fx, candidate, 120f, "8A", BeatGrid(0L, 24_000L))
+        seedCuedFixture(fx, playing)
+        // Owner cue at the 21st bar line (1_920_000 source frames, barIndex 21), EARLIER than
+        // the default latest-first pick (2_688_000): the honored envelope runs
+        // 1_920_000 -> 3_456_000 (D = max(16 bars, 0 run-up) = 1_536_000 <= the 4_608_000
+        // ceiling). 1_920_000 is a plain bar line, not a phrase boundary -> the bar lane.
+        val seeded = fx.analysisRepository.loadAnalysis(playing)!!
+        fx.analysisRepository.saveAnalysis(playing, seeded.copy(ownerCueDoc = OwnerCueDoc.encode(
+            OwnerCueDoc(exactFrame = 1_920_000L, snappedBarFrame = 1_920_000L, barIndex = 21L))))
+        try {
+            val record = armCueCycleAndAwaitRecord(fx, playing)
+            assertEquals(1_920_000L, record.startAudibleFrame)
+            assertEquals(3_456_000L, record.endAudibleFrame)
+            assertEquals(1_920_000L, record.alignmentAudibleFrame)
+            assertEquals("bar", record.mode)
+            assertEquals("full-bar", record.selectionOutcome)
+            assertEquals(true, record.cueHonored)
+            assertNull(record.cueNotHonoredReason)
+            assertEquals(1_920_000L, record.cueAnchorSourceFrame)
+            // A cue with NO calibration: the Effective Grid is the committed grid — the
+            // provenance records false honestly (owner documents ARE present).
+            assertEquals(false, record.ownerGridUsed)
+            assertEquals(4_608_000L, record.mixOutSourceFrame, "the Mix-Out ceiling stays hard and recorded")
+            assertTrue(record.endAudibleFrame <= 4_608_000L)
+            waitUntil { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.get(DeckId.DECK_1) != null }
+            assertEquals(1_920_000L,
+                fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1).startFrame,
+                "the committed markers show the cued S = A - R (A at zero run-up)")
+            // The AC's marker claim against the ACTUAL BlendTimingMarkers projection (the 7.5
+            // side-band flow, not just the gain-envelope mirror): at tempo 1 / zero run-up the
+            // outgoing deck carries the cued S = 1_920_000 and E = 3_456_000; the fresh
+            // incoming deck carries S = its frame 0, A = its pre-roll 0, E at local D = 1_536_000.
+            waitUntil { fx.controller.blendTimingMarkers.value.containsKey(DeckId.DECK_1) }
+            val outgoingMarkers = fx.controller.blendTimingMarkers.value.getValue(DeckId.DECK_1)
+            assertEquals(playing, outgoingMarkers.trackId)
+            assertEquals(1_920_000L, outgoingMarkers.startSourceFrame, "the committed markers show the cued S")
+            assertEquals(3_456_000L, outgoingMarkers.endSourceFrame, "the committed markers show the cued E")
+            val incomingMarkers = fx.controller.blendTimingMarkers.value.getValue(DeckId.DECK_2)
+            assertEquals(0L, incomingMarkers.startSourceFrame)
+            assertEquals(0L, incomingMarkers.alignmentSourceFrame, "A rides the zero run-up at the incoming deck's frame 0")
+            assertEquals(1_536_000L, incomingMarkers.endSourceFrame, "E at local D = the total duration")
+        } finally {
+            stopArmFixtures(fx)
+        }
+    }
+
+    @Test
+    fun `Story 8_6 - a compression-only cue is not honored and the plan records the DEFAULT outcome plus the reason`() {
+        val fx = newMixCycleController(transitionPollIntervalMs = 50L, transitionMaxStalledPolls = 200)
+        val playing = insertTrack(fx.database, "file:///playing.wav")
+        val candidate = insertTrack(fx.database, "file:///candidate.wav")
+        saveAnalysisRow(fx, playing, 120f, "8A", BeatGrid(0L, 24_000L))
+        saveAnalysisRow(fx, candidate, 120f, "8A", BeatGrid(0L, 24_000L))
+        seedCuedFixture(fx, playing)
+        // Cue at the 37th bar line (3_456_000, barIndex 37): its FULL envelope would end at
+        // 4_992_000, past
+        // the 4_608_000 ceiling; a compressed envelope at the cue WOULD fit (S' = 3_456_000,
+        // usable 1_152_000 >= the 4-bar floor 384_000) -> cue-compression-only, deferred
+        // wholesale. The untouched default search still delivers the 7_1 pin: A = 2_688_000.
+        val seeded = fx.analysisRepository.loadAnalysis(playing)!!
+        fx.analysisRepository.saveAnalysis(playing, seeded.copy(ownerCueDoc = OwnerCueDoc.encode(
+            OwnerCueDoc(exactFrame = 3_456_000L, snappedBarFrame = 3_456_000L, barIndex = 37L))))
+        try {
+            val record = armCueCycleAndAwaitRecord(fx, playing)
+            assertEquals(2_688_000L, record.startAudibleFrame, "the default outcome is delivered unchanged")
+            assertEquals("full-phrase", record.selectionOutcome)
+            assertEquals("phrase", record.mode)
+            assertEquals(false, record.cueHonored)
+            assertEquals("cue-compression-only", record.cueNotHonoredReason)
+            assertEquals(3_456_000L, record.cueAnchorSourceFrame)
+            assertEquals(false, record.ownerGridUsed)
+        } finally {
+            stopArmFixtures(fx)
+        }
+    }
+
+    @Test
+    fun `Story 8_6 - an owner-calibrated outgoing track plans on the Effective Grid with the owner-rebased phrase doc decoding`() {
+        val fx = newMixCycleController(transitionPollIntervalMs = 50L, transitionMaxStalledPolls = 200)
+        val playing = insertTrack(fx.database, "file:///playing.wav")
+        val candidate = insertTrack(fx.database, "file:///candidate.wav")
+        saveAnalysisRow(fx, playing, 120f, "8A", BeatGrid(0L, 24_000L))
+        saveAnalysisRow(fx, candidate, 120f, "8A", BeatGrid(0L, 24_000L))
+        // Engine-shaped phrase doc on the COMMITTED lattice, owner-re-based onto the owner grid:
+        val enginePhrase = com.ocbpautomixer.core.analysis.PhraseMapDoc(listOf(
+            com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseBoundary(0L, 4,
+                com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseLabel.INTRO),
+            com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseBoundary(384_000L, 4,
+                com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseLabel.OUTRO)), 0.8f,
+            gridStartFrame = 0L, gridIntervalFrames = 24_000L)
+        val rebased = enginePhrase.rebasedTo(BeatGrid(90_000L, 24_000L))!!
+        val outro = com.ocbpautomixer.core.analysis.OutroAnatomyDoc(
+            com.ocbpautomixer.core.analysis.OutroAnatomyDoc.OutroClassification.DJ_FRIENDLY, 4_608_000L, 0.8f)
+        fx.analysisRepository.updateStructureDocuments(playing,
+            com.ocbpautomixer.core.analysis.PhraseMapDoc.encode(rebased),
+            com.ocbpautomixer.core.analysis.OutroAnatomyDoc.encode(outro))
+        val seeded = fx.analysisRepository.loadAnalysis(playing)!!
+        fx.analysisRepository.saveAnalysis(playing, seeded.copy(ownerGridCalibrationDoc =
+            OwnerGridCalibrationDoc.encode(OwnerGridCalibrationDoc(anchorFrame = 90_000L, intervalFrames = 24_000L))))
+        try {
+            val record = armCueCycleAndAwaitRecord(fx, playing)
+            // The owner-rebased phrase doc DECODES against the Effective grid (the 8.2 interim
+            // decoded it absent against the committed grid) and the latest owner-lattice
+            // boundary wins: A = 474_000, S = 474_000 (zero run-up), E = 2_010_000 <= the
+            // 4_608_000 ceiling -> full-phrase. The committed-grid interim would have decoded
+            // NO phrase doc and delivered the bar lane at 3_072_000 instead.
+            assertEquals(474_000L, record.startAudibleFrame)
+            assertEquals(2_010_000L, record.endAudibleFrame)
+            assertEquals(474_000L, record.alignmentAudibleFrame)
+            assertEquals("phrase", record.mode)
+            assertEquals("full-phrase", record.selectionOutcome)
+            assertEquals(474_000L, record.phraseStartSourceFrame)
+            assertEquals(true, record.usedPhraseMap)
+            assertEquals(true, record.ownerGridUsed)
+            assertNull(record.cueHonored)
+            assertNull(record.cueNotHonoredReason)
+            assertNull(record.cueAnchorSourceFrame)
+            // The pick is untouched: the same harmonic candidate the uncued planner commits
+            // (the cue/grid provenance affects timing only, AD-30).
+            assertEquals(candidate,
+                MixPlanRepository(fx.database).getLatestPlan("controller-test")?.chosenTrackId)
+            waitUntil { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.get(DeckId.DECK_1) != null }
+            assertEquals(474_000L,
+                fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1).startFrame)
+        } finally {
+            stopArmFixtures(fx)
+        }
+    }
+
+    @Test
+    fun `Story 8_6 - a cue on an owner-calibrated track anchors on the owner lattice with owner-grid provenance`() {
+        val fx = newMixCycleController(transitionPollIntervalMs = 50L, transitionMaxStalledPolls = 200)
+        val playing = insertTrack(fx.database, "file:///playing.wav")
+        val candidate = insertTrack(fx.database, "file:///candidate.wav")
+        saveAnalysisRow(fx, playing, 120f, "8A", BeatGrid(0L, 24_000L))
+        saveAnalysisRow(fx, candidate, 120f, "8A", BeatGrid(0L, 24_000L))
+        val enginePhrase = com.ocbpautomixer.core.analysis.PhraseMapDoc(listOf(
+            com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseBoundary(0L, 4,
+                com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseLabel.INTRO),
+            com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseBoundary(384_000L, 4,
+                com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseLabel.OUTRO)), 0.8f,
+            gridStartFrame = 0L, gridIntervalFrames = 24_000L)
+        val rebased = enginePhrase.rebasedTo(BeatGrid(90_000L, 24_000L))!!
+        val outro = com.ocbpautomixer.core.analysis.OutroAnatomyDoc(
+            com.ocbpautomixer.core.analysis.OutroAnatomyDoc.OutroClassification.DJ_FRIENDLY, 4_608_000L, 0.8f)
+        fx.analysisRepository.updateStructureDocuments(playing,
+            com.ocbpautomixer.core.analysis.PhraseMapDoc.encode(rebased),
+            com.ocbpautomixer.core.analysis.OutroAnatomyDoc.encode(outro))
+        val seeded = fx.analysisRepository.loadAnalysis(playing)!!
+        fx.analysisRepository.saveAnalysis(playing, seeded.copy(
+            ownerGridCalibrationDoc =
+                OwnerGridCalibrationDoc.encode(OwnerGridCalibrationDoc(anchorFrame = 90_000L, intervalFrames = 24_000L)),
+            // Cue at the owner bar line 90_000 + 9*96_000 = 954_000 (bar 10; NOT a phrase
+            // boundary of the owner-re-based map [90_000, 474_000] -> the bar lane):
+            // A = 954_000, S = 954_000 (zero run-up), E = 2_490_000 <= 4_608_000 -> honored
+            // full-bar, and the default owner-grid plan (474_000) is skipped.
+            ownerCueDoc = OwnerCueDoc.encode(
+                OwnerCueDoc(exactFrame = 954_000L, snappedBarFrame = 954_000L, barIndex = 10L))))
+        try {
+            val record = armCueCycleAndAwaitRecord(fx, playing)
+            assertEquals(954_000L, record.startAudibleFrame)
+            assertEquals(2_490_000L, record.endAudibleFrame)
+            assertEquals(954_000L, record.alignmentAudibleFrame)
+            assertEquals("bar", record.mode)
+            assertEquals("full-bar", record.selectionOutcome)
+            assertEquals(true, record.cueHonored)
+            assertNull(record.cueNotHonoredReason)
+            assertEquals(954_000L, record.cueAnchorSourceFrame)
+            assertEquals(true, record.ownerGridUsed)
+            waitUntil { fx.audioEnginePort.lastPublishedSnapshot?.envelopes?.get(DeckId.DECK_1) != null }
+            assertEquals(954_000L,
+                fx.audioEnginePort.lastPublishedSnapshot!!.envelopes.getValue(DeckId.DECK_1).startFrame)
+        } finally {
+            stopArmFixtures(fx)
+        }
+    }
+
+    @Test
+    fun `Story 8_6 - corrupt cue bytes decode fail-closed and the track schedules byte-identically`() {
+        val fx = newMixCycleController(transitionPollIntervalMs = 50L, transitionMaxStalledPolls = 200)
+        val playing = insertTrack(fx.database, "file:///playing.wav")
+        val candidate = insertTrack(fx.database, "file:///candidate.wav")
+        saveAnalysisRow(fx, playing, 120f, "8A", BeatGrid(0L, 24_000L))
+        saveAnalysisRow(fx, candidate, 120f, "8A", BeatGrid(0L, 24_000L))
+        seedCuedFixture(fx, playing)
+        val seeded = fx.analysisRepository.loadAnalysis(playing)!!
+        // Truncated JSON: never a decodable cue — read as "no cue" (OGC FR-13), byte-identical.
+        fx.analysisRepository.saveAnalysis(playing, seeded.copy(ownerCueDoc = listOf<Byte>(0x7B, 0x22)))
+        try {
+            val record = armCueCycleAndAwaitRecord(fx, playing)
+            assertEquals(2_688_000L, record.startAudibleFrame, "the corrupt cue is treated as absent")
+            assertEquals("full-phrase", record.selectionOutcome)
+            assertNull(record.cueHonored)
+            assertNull(record.cueNotHonoredReason)
+            assertNull(record.cueAnchorSourceFrame)
+            assertNull(record.ownerGridUsed)
+        } finally {
+            stopArmFixtures(fx)
         }
     }
 

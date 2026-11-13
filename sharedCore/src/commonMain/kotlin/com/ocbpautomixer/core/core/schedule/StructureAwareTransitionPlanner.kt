@@ -3,6 +3,7 @@ package com.ocbpautomixer.core.core.schedule
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
 import com.ocbpautomixer.core.analysis.OutroDerivation
+import com.ocbpautomixer.core.analysis.OwnerCueDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
 import com.ocbpautomixer.core.mixplan.StructureScheduleDecision
 
@@ -29,6 +30,15 @@ object StructureAwareTransitionPlanner {
      * aligned beat; W is a default duration, NOT a floor, and no post-beat minimum is inferred.
      *
      * **Precedence total order** (sprint-change-proposal-2026-10-31 §3):
+     * 0. The OWNER CUE (Story 8.6, AD-30's Preferred Transition Start) — evaluated FIRST, but
+     *    it wins only by the same feasibility rules every default candidate obeys: A anchors
+     *    at the cued phrase/bar with `S = A − R` by construction (exact-S honoring is never
+     *    attempted), the envelope uses the full/extended duration `D = max(W, R)` and must
+     *    complete at/before the hard Mix-Out ceiling. Honored → the default search is skipped;
+     *    not honored → the reason is recorded (`cue-compression-only` / `cue-no-viable-envelope`)
+     *    and the classes below deliver the default outcome UNCHANGED — a failing cue never
+     *    distorts it, which is what keeps no-cue behavior byte-identical and keeps the cue
+     *    from manufacturing runway (AD-30's Prevents list).
      * 1. Full/extended PHRASE fits, latest-first — every phrase boundary tested at the FULL
      *    D = max(W, R) envelope; the latest qualifying one wins.
      * 2. Full/extended BAR fits, latest-first (also the run-up-aware MVP path without structure
@@ -51,20 +61,35 @@ object StructureAwareTransitionPlanner {
     data class StructureSignals(val phraseMap: PhraseMapDoc?, val outroAnatomy: OutroAnatomyDoc?)
     data class Decision(val plan: TransitionPlan, val record: StructureScheduleDecision)
 
+    /**
+     * The plan-only view of [decide] — same precedence and feasibility contract, with the
+     * [StructureScheduleDecision] record discarded.
+     *
+     * @param ownerCue see [decide]'s contract: only [OwnerCueDoc.snappedBarFrame] is consumed
+     *   (the stored bar index / phrase label are provenance, not the authority) and the
+     *   anchoring lane is re-determined at plan time against the current Effective phrase map.
+     */
     fun planTransition(
         playingGrid: BeatGrid, playingTempo: Float, playingAudibleNow: Long,
         playingRemainingAudibleFrames: Long, mixWindowBars: Int,
         pattern: TransitionPattern = ClassicCrossfadePattern, structureSignals: StructureSignals,
-        incomingRunUpFrames: Long = 0L,
+        incomingRunUpFrames: Long = 0L, ownerCue: OwnerCueDoc? = null,
     ): TransitionPlan? = decide(playingGrid, playingTempo, playingAudibleNow,
         playingRemainingAudibleFrames, mixWindowBars, pattern, structureSignals,
-        incomingRunUpFrames)?.plan
+        incomingRunUpFrames, ownerCue)?.plan
 
+    /**
+     * @param ownerCue the outgoing track's decoded Owner Cue (Story 8.6, AD-30) — the decoded
+     *   document itself (a `null` decode = no cue, byte-identical). Only
+     *   [OwnerCueDoc.snappedBarFrame] is consumed: the doc's stored bar index / phrase label
+     *   are provenance, not the authority — the anchoring lane is re-determined at plan time
+     *   against the CURRENT Effective phrase map passed in [structureSignals].
+     */
     fun decide(
         playingGrid: BeatGrid, playingTempo: Float, playingAudibleNow: Long,
         playingRemainingAudibleFrames: Long, mixWindowBars: Int,
         pattern: TransitionPattern = ClassicCrossfadePattern, structureSignals: StructureSignals,
-        incomingRunUpFrames: Long = 0L,
+        incomingRunUpFrames: Long = 0L, ownerCue: OwnerCueDoc? = null,
     ): Decision? {
         if (mixWindowBars !in 1..64 || playingAudibleNow < 0L || playingRemainingAudibleFrames <= 0L ||
             !playingTempo.isFinite() || playingTempo <= 0f) return null
@@ -89,6 +114,15 @@ object StructureAwareTransitionPlanner {
         val fullDuration = maxOf(selectedWindow, runUp)      // D for a full/extended fit
         val extension = fullDuration - runUp                 // what A must clear beyond the beat (>= 0)
 
+        // Story 8.6 (AD-30) cue-evaluation state — computed by the cue block below, attached to
+        // EVERY decision record this call builds (honored, default, and prompt alike). All
+        // `null` when no cue was evaluated: cue-less rows decode byte-identically (the AD-28
+        // Recorded-clause pattern; ownerGridUsed itself is stamped by the arm site, which owns
+        // the Effective-Grid resolution).
+        var cueHonored: Boolean? = null
+        var cueNotHonoredReason: String? = null
+        var cueAnchorSourceFrame: Long? = null
+
         fun result(
             plan: TransitionPlan,
             mode: String,
@@ -107,6 +141,9 @@ object StructureAwareTransitionPlanner {
                 requestedDurationAudibleFrames = requested ?: fullDuration,
                 selectionOutcome = outcome,
                 degradeReason = reason,
+                cueHonored = cueHonored,
+                cueNotHonoredReason = cueNotHonoredReason,
+                cueAnchorSourceFrame = cueAnchorSourceFrame,
             )
             return Decision(plan, record)
         }
@@ -119,8 +156,72 @@ object StructureAwareTransitionPlanner {
                 actual.id, alignment, outcome, requested, reason)
         }
 
+        // Story 8.6 (AD-30): would a genuinely COMPRESSED envelope anchored AT THE CUE fit? The
+        // same clamped arithmetic Class 3 accepts a candidate by (A in [lead, ceiling], the
+        // clamped start S' = max(A − R, lead), the remaining runway above the minimum-envelope
+        // floor) — the honest basis for `cue-compression-only` versus `cue-no-viable-envelope`.
+        // `compressed = min(D, usable) >= minimumWindow` reduces to `usable >= minimumWindow`
+        // because the floor never exceeds the selected window.
+        fun cueCompressedWouldFit(alignment: Long?): Boolean {
+            if (alignment == null || alignment < lead || alignment > ceiling) return false
+            val clampedStart = maxOf(alignment - runUp, lead)
+            val usable = (ceiling - clampedStart).coerceAtLeast(0L)
+            return usable >= minimumWindow
+        }
+
+        // --- Story 8.6 (AD-30): the Owner Cue as the PREFERRED Alignment Point candidate -------
+        // Evaluated FIRST, before every default class. A anchors at the cued phrase/bar with
+        // S = A − R by construction (exact-S honoring is never attempted — that would break the
+        // lattice candidate set); the envelope uses the FULL/EXTENDED duration D = max(W, R) and
+        // must complete at/before the hard Mix-Out ceiling — the ceiling stays hard and the Mix
+        // Window stays a default duration, never a floor. The anchoring lane is determined
+        // against the CURRENT Effective phrase map at plan time (the doc's stored label is
+        // provenance, not the authority): a snapped bar line that IS a phrase boundary anchors
+        // in the phrase lane, else the BAR lane (its own bar line). An honored cue skips the
+        // default search entirely; a failing cue is recorded and the untouched 4-class search
+        // below delivers the default outcome unchanged — an early cue moves the whole envelope
+        // earlier at the same duration (never extended to the ceiling), and a cue that only
+        // admits compression is NOT honored (compression-honoring deferred wholesale).
+        val cueSource = ownerCue?.snappedBarFrame
+        if (ownerCue != null) {
+            cueAnchorSourceFrame = cueSource
+            val cueAlignment = cueSource?.let {
+                BarPhaseMath.sourceGridBoundaryToAudible(it, playingGrid, playingTempo)
+            }
+            if (cueAlignment != null) {
+                val cueStartS = cueAlignment - runUp
+                if (cueStartS >= lead && cueStartS <= Long.MAX_VALUE - fullDuration &&
+                    add(cueStartS, fullDuration) <= ceiling
+                ) {
+                    val cueIsPhraseBoundary =
+                        phrase?.boundaries?.any { it.startFrame == cueSource } == true
+                    cueHonored = true
+                    return build(
+                        cueStartS, fullDuration,
+                        if (cueIsPhraseBoundary) "phrase" else "bar",
+                        source = if (cueIsPhraseBoundary) cueSource else null,
+                        alignment = cueAlignment,
+                        outcome = when {
+                            cueIsPhraseBoundary && runUp > selectedWindow -> "extended-phrase"
+                            cueIsPhraseBoundary -> "full-phrase"
+                            runUp > selectedWindow -> "extended-bar"
+                            else -> "full-bar"
+                        },
+                    )
+                }
+            }
+            // NOT honored — classify honestly, then fall through: the default outcome and this
+            // reason share the same decision record (the search itself is untouched).
+            cueHonored = false
+            cueNotHonoredReason = if (cueCompressedWouldFit(cueAlignment)) "cue-compression-only"
+            else "cue-no-viable-envelope"
+        }
+
         // Legacy byte-identical MVP delegation: zero run-up and no structure docs is exactly the
-        // pre-7.5 degenerate case (nothing to keep audible), so the pinned MVP shapes hold.
+        // pre-7.5 degenerate case (nothing to keep audible), so the pinned MVP shapes hold. A
+        // cue evaluated above either returned (honored) or fell through with its reason
+        // recorded — the delegated plan below is then exactly the uncued search's plan, with
+        // the cue provenance riding the record.
         if (phrase == null && exit == null && runUp == 0L) {
             return TransitionPlanner.planTransition(playingGrid, playingTempo, playingAudibleNow,
                 playingRemainingAudibleFrames, mixWindowBars, pattern)?.let { result(it, "mvp") }

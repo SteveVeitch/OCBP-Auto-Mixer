@@ -215,6 +215,94 @@ class MixPlanSerializationTest {
         assertEquals(0L, record.incomingPreRollFrames)
     }
 
+    /**
+     * Story 8.6 (AD-30): the additive cue/owner-grid provenance round-trips losslessly at
+     * non-default values, and a LEGACY row serialized before the four fields existed decodes
+     * with all of them null (the AD-28 Recorded-clause legacy-safe defaults; no migration).
+     */
+    @Test
+    fun `round-trips the Story 8_6 cue and owner-grid provenance and legacy rows decode all four null`() {
+        val plan = MixPlan(
+            sessionId = "session-8-6",
+            planId = "plan-uuid-806",
+            decisionFrame = 288000L,
+            playingTrackId = 10L,
+            playingBpm = 128.0f,
+            playingKey = "8A",
+            candidatePool = emptyList(),
+            chosenTrackId = 30L,
+            chosenBpm = 127.0f,
+            chosenKey = "8A",
+            matchType = MatchType.HARMONIC,
+            structureSchedule = StructureScheduleDecision(
+                startAudibleFrame = 3_498_838L,
+                endAudibleFrame = 4_938_838L,
+                phraseStartSourceFrame = 3_510_000L,
+                mixOutSourceFrame = 14_400_000L,
+                mixOutAudibleFrame = 14_400_000L,
+                usedPhraseMap = true,
+                usedOutro = true,
+                mode = "bar",
+                committedTempo = 1f,
+                patternId = "classic-crossfade",
+                requestedPatternId = "classic-crossfade",
+                incomingPreRollFrames = 11_162L,
+                alignmentAudibleFrame = 3_510_000L,
+                requestedDurationAudibleFrames = 1_440_000L,
+                selectionOutcome = "full-bar",
+                degradeReason = null,
+                cueHonored = false,
+                cueNotHonoredReason = "cue-compression-only",
+                cueAnchorSourceFrame = 3_240_000L,
+                ownerGridUsed = false,
+            ),
+        )
+
+        val serialized = json.encodeToString(plan)
+        val deserialized = json.decodeFromString<MixPlan>(serialized)
+        assertEquals(plan, deserialized)
+        val record = deserialized.structureSchedule!!
+        assertEquals(false, record.cueHonored)
+        assertEquals("cue-compression-only", record.cueNotHonoredReason)
+        assertEquals(3_240_000L, record.cueAnchorSourceFrame)
+        assertEquals(false, record.ownerGridUsed)
+
+        // The LEGACY shape (the file's raw-JSON pattern): the same record WITHOUT the four new
+        // keys decodes with all of them null — no migration, the meanings of every pre-8.6
+        // field untouched.
+        val legacyJson = """
+            {
+              "sessionId": "legacy-session",
+              "planId": "plan-legacy-8-6",
+              "decisionFrame": 48000,
+              "playingTrackId": 10,
+              "playingBpm": 128.0,
+              "playingKey": "8A",
+              "chosenTrackId": 20,
+              "chosenBpm": 127.0,
+              "chosenKey": "8A",
+              "matchType": "HARMONIC",
+              "structureSchedule": {
+                "startAudibleFrame": 3510000,
+                "endAudibleFrame": 4950000,
+                "phraseStartSourceFrame": null,
+                "mixOutSourceFrame": null,
+                "mixOutAudibleFrame": null,
+                "usedPhraseMap": false,
+                "usedOutro": false,
+                "mode": "mvp",
+                "committedTempo": 1.0
+              }
+            }
+        """.trimIndent()
+        val legacy = json.decodeFromString<MixPlan>(legacyJson)
+        val legacyRecord = legacy.structureSchedule!!
+        assertNull(legacyRecord.cueHonored)
+        assertNull(legacyRecord.cueNotHonoredReason)
+        assertNull(legacyRecord.cueAnchorSourceFrame)
+        assertNull(legacyRecord.ownerGridUsed)
+    }
+
     @Test
     fun `FilterSnapshot isActive returns true when any field is non-null`() {
         assertTrue(FilterSnapshot(genre = "DnB").isActive)
