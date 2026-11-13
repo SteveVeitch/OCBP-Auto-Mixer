@@ -41,6 +41,8 @@ import com.ocbpautomixer.app.ui.UiType
 import com.ocbpautomixer.app.ui.editor.EditorBackHandler
 import com.ocbpautomixer.app.ui.editor.EditorAuditionPlan
 import com.ocbpautomixer.app.ui.editor.EditorCloseOutcome
+import com.ocbpautomixer.app.ui.editor.EditorCueEdit
+import com.ocbpautomixer.app.ui.editor.EditorCueSetResult
 import com.ocbpautomixer.app.ui.editor.EditorCursor
 import com.ocbpautomixer.app.ui.editor.EditorEditState
 import com.ocbpautomixer.app.ui.editor.EditorInputBlocker
@@ -50,15 +52,17 @@ import com.ocbpautomixer.app.ui.editor.EditorPresentation
 import com.ocbpautomixer.app.ui.editor.EditorSnapshot
 import com.ocbpautomixer.app.ui.editor.EditorSuggestion
 import com.ocbpautomixer.app.ui.editor.EditorViewportMath
+import com.ocbpautomixer.app.ui.editor.EDITOR_CUE_CLEARED_LINE
+import com.ocbpautomixer.app.ui.editor.EDITOR_CUE_PRE_ANCHOR_LINE
 import com.ocbpautomixer.app.ui.editor.buildEditorSnapshot
 import com.ocbpautomixer.app.ui.editor.editorAnchorSelection
 import com.ocbpautomixer.app.ui.editor.editorAuditionConfirmCopy
 import com.ocbpautomixer.app.ui.editor.editorAuditionPlan
 import com.ocbpautomixer.app.ui.editor.editorCloseRequest
 import com.ocbpautomixer.app.ui.editor.editorClosesOn
+import com.ocbpautomixer.app.ui.editor.editorComposeSaveOutcome
+import com.ocbpautomixer.app.ui.editor.editorCueSetStatus
 import com.ocbpautomixer.app.ui.editor.editorPresentation
-import com.ocbpautomixer.app.ui.editor.editorClosesOn
-import com.ocbpautomixer.app.ui.editor.editorSaveAdoption
 import com.ocbpautomixer.app.ui.editor.editorTransientGrid
 import com.ocbpautomixer.core.core.AuditionOutcome
 import com.ocbpautomixer.core.core.Command
@@ -260,7 +264,12 @@ fun App(
     // the snapshot-open audition gate, and the two App-root modal decisions (the save-or-discard
     // prompt and the audition confirm). All reset on every snapshot landing below.
     var editorEdit by remember { mutableStateOf<EditorEditState?>(null) }
-    var editorSavedOwner by remember { mutableStateOf(false) }
+    // Story 8.5: the badge's owner-doc presence, split into the row's two halves and kept
+    // current with THIS session's landed saves/clears (the row is not refetched on save): a
+    // landed grid save flips the grid half; a landed cue save/clear moves the cue half — so a
+    // landed cue clear on a row with no calibration reads ENGINE (the I/O matrix's badge rule).
+    var editorOwnerGridPresent by remember { mutableStateOf(false) }
+    var editorOwnerCuePresent by remember { mutableStateOf(false) }
     var editorStatus by remember { mutableStateOf<String?>(null) }
     var editorAuditionBlocked by remember { mutableStateOf(false) }
     var editorPendingClose by remember { mutableStateOf(false) }
@@ -272,7 +281,8 @@ fun App(
         // Story 8.3: the per-session editor state resets with every fetch — a fresh open (or a
         // close) never inherits a previous track's candidate, status, or audition gate.
         editorEdit = null
-        editorSavedOwner = false
+        editorOwnerGridPresent = false
+        editorOwnerCuePresent = false
         editorStatus = null
         editorAuditionBlocked = false
         if (ref == null) {
@@ -299,7 +309,13 @@ fun App(
         // covers only the fetch-in-flight window; without this seed every primitive, SAVE, and
         // audition press would no-op silently on a null editorEdit). A null snapshot (the
         // fail-closed auto-close below) has nothing to seed.
-        snapshot?.let { built -> editorEdit = EditorEditState.of(built.grid) }
+        // Story 8.5: the saved cue rides the same seed (the edit state's cue baseline), and the
+        // badge halves seed from the row's decoded owner documents.
+        snapshot?.let { built ->
+            editorEdit = EditorEditState.of(built.grid, built.cueFrame)
+            editorOwnerGridPresent = built.ownerGridSet
+            editorOwnerCuePresent = built.cueFrame != null
+        }
         // Story 8.3 (Design Note, audition-disabled evaluation): the armed/in-flight gate is
         // evaluated ONCE at snapshot-open (8.1's no-live-follow contract) and enforced AGAIN at
         // press time in the controller — a track that becomes armed while the overlay is open
@@ -355,7 +371,8 @@ fun App(
         editorTrack = null
         editorSnapshot = null
         editorEdit = null
-        editorSavedOwner = false
+        editorOwnerGridPresent = false
+        editorOwnerCuePresent = false
         editorStatus = null
         editorAuditionBlocked = false
         editorPendingClose = false
@@ -374,7 +391,7 @@ fun App(
      * dismisses the prompt (its "keep editing"), while the fold effect keeps re-asserting it.
      */
     fun requestCloseEditor() {
-        when (editorCloseRequest(hasUnsavedEdits = editorEdit?.dirty == true)) {
+        when (editorCloseRequest(hasUnsavedEdits = editorEdit?.hasUnsavedEdits == true)) {
             EditorCloseOutcome.CloseSilently -> closeEditorNow()
             EditorCloseOutcome.PromptUnsaved -> {
                 editorPendingClose = true
@@ -402,48 +419,85 @@ fun App(
      * and runs [onSaved] (the prompt's save-and-close path); every failure keeps the edits
      * retained and (when the save came from the prompt) keeps the editor open to retry.
      *
-     * Review 2026-11-11 (j): two save-in-flight race guards, both keyed on captures taken at
+     * Story 8.5: the save is TWO-PART when both the grid and the cue are dirty — the GRID write
+     * first (the Design Note: the cue write's internal snap must see the post-calibration row),
+     * then the CUE write through [MixerController.saveOwnerCue]/[MixerController.clearOwnerCue]
+     * (the same guarded writer — never a new write path), SKIPPED whenever the live edit
+     * instance was replaced by an interim press (the stale capture never writes — `cueRan=false`
+     * for the compose, regardless of the grid part's outcome). The composed outcome is the pure
+     * [editorComposeSaveOutcome]: close only when every dirty part landed, the grid part's line
+     * wins on its failure, a landed part adopts its baseline even when the other failed, and a
+     * landed cue save/clear moves the badge's cue half (counting this session's landed writes).
+     *
+     * Review 2026-11-11 (j): the two save-in-flight race guards, both keyed on captures taken at
      * launch — (1) the editor-SESSION token ([editorTrack]): an outcome landing after the editor
      * was closed/reopened belongs to a dead session and mutates NOTHING (status/baseline/
-     * pendingClose); (2) the [EditorEditState] INSTANCE: an interim primitive press replaced the
-     * live state while the save ran, so the landed save must not adopt over it — the newer edits
-     * stay and the status line asks for a second save. The per-outcome decision itself is the
-     * pure [editorSaveAdoption] (the [editorCloseRequest] precedent — unit-tested, not wired).
+     * pendingClose), checked after EACH part; (2) the [EditorEditState] INSTANCE, checked once at
+     * COMPOSE time (after both writes settled): an interim press replaced the live state while a
+     * part flew, so no landed write adopts over it — the newer edits stay and the status line
+     * asks for a second save (a landed part still counts for the badge — the DB truth).
      */
     fun saveEditorCalibration(onSaved: () -> Unit = {}) {
         val snapshot = editorSnapshot ?: return
         val edit = editorEdit ?: return
-        if (!edit.dirty) return
+        if (!edit.hasUnsavedEdits) return
         val sessionAtLaunch = editorTrack
         scope.launch {
-            val request = OwnerGridCalibrationRequest(
-                anchorFrame = edit.candidateAnchorFrame,
-                intervalFrames = edit.candidateIntervalFrames,
-                primitivesApplied = edit.primitivesApplied,
-            )
-            val outcome = runCatching { mixerController.saveOwnerGridCalibration(snapshot.trackId, request) }
-            val sessionUnchanged = editorTrack === sessionAtLaunch
-            if (!sessionUnchanged) return@launch
-            outcome.onSuccess { result ->
-                // The badge flips on every landed save for THIS session — the row is owner-set
-                // now, whether or not an interim edit state survived the flight.
-                if (result is OwnerDocumentOutcome.Saved) editorSavedOwner = true
-                val adoption = editorSaveAdoption(
-                    edit = edit,
-                    snapshotGridTotalFrames = snapshot.grid.totalFrames,
-                    outcome = result,
-                    sessionUnchanged = sessionUnchanged,
-                    sameEditInstance = editorEdit === edit,
+            // Part 1 — the grid write (when the grid is dirty).
+            var gridOutcome: OwnerDocumentOutcome? = null
+            if (edit.dirty) {
+                val request = OwnerGridCalibrationRequest(
+                    anchorFrame = edit.candidateAnchorFrame,
+                    intervalFrames = edit.candidateIntervalFrames,
+                    primitivesApplied = edit.primitivesApplied,
                 )
-                adoption.nextEdit?.let { editorEdit = it }
-                editorStatus = adoption.statusLine
-                if (adoption.closeEditor) onSaved() else editorPendingClose = false
-            }.onFailure {
-                // A thrown write (a dead store, a cancelled transaction) surfaces as a status
-                // line — never a crash — and keeps the edits retained for a retry.
-                editorStatus = "Couldn't save the calibration — try again."
-                editorPendingClose = false
+                val outcome = runCatching { mixerController.saveOwnerGridCalibration(snapshot.trackId, request) }
+                if (editorTrack !== sessionAtLaunch) return@launch
+                // The badge's grid half flips on every landed grid save for THIS session.
+                if (outcome.getOrNull() is OwnerDocumentOutcome.Saved) editorOwnerGridPresent = true
+                gridOutcome = outcome.getOrNull()
             }
+            // Part 2 — the cue write (when the cue is dirty AND the live edit state is still the
+            // captured instance). The interim-instance guard runs here REGARDLESS of the grid
+            // part's outcome: an interim press replaced the edit while a part flew, so part 2
+            // never writes from the stale capture — the replaced edits ask for their own save
+            // (the landed grid still counts for the badge). The pending edit picks the guarded
+            // entry point: Set → saveOwnerCue (the exact frame; the writer snaps the reading
+            // against the CURRENT row), Cleared → clearOwnerCue (idempotent).
+            var cueRan = false
+            var cueOutcome: OwnerDocumentOutcome? = null
+            if (edit.cueDirty && editorEdit === edit) {
+                cueRan = true
+                val outcome = when (val pending = edit.pendingCue) {
+                    is EditorCueEdit.Set -> runCatching { mixerController.saveOwnerCue(snapshot.trackId, pending.exactFrame) }
+                    EditorCueEdit.Cleared, null -> runCatching { mixerController.clearOwnerCue(snapshot.trackId) }
+                }
+                if (editorTrack !== sessionAtLaunch) return@launch
+                // The badge's cue half moves on every landed cue save/clear for THIS session.
+                when (outcome.getOrNull()) {
+                    is OwnerDocumentOutcome.Saved -> editorOwnerCuePresent = edit.pendingCue !is EditorCueEdit.Cleared
+                    else -> Unit
+                }
+                cueOutcome = outcome.getOrNull()
+            }
+            // The composed outcome — the pure decision (the [editorCloseRequest] precedent). The
+            // compose-time instance check covers BOTH parts: a landed write never adopts over
+            // newer edits. The (j) dead-session discipline closes here too: a session that died
+            // before the body ran (a clean grid never passes part 1's check) mutates NOTHING —
+            // the compose's own dead-session branch stays as defensive depth only.
+            if (editorTrack !== sessionAtLaunch) return@launch
+            val composed = editorComposeSaveOutcome(
+                edit = edit,
+                sessionUnchanged = editorTrack === sessionAtLaunch,
+                sameEditInstance = editorEdit === edit,
+                gridRan = edit.dirty,
+                gridOutcome = gridOutcome,
+                cueRan = cueRan,
+                cueOutcome = cueOutcome,
+            )
+            composed.nextEdit?.let { editorEdit = it }
+            editorStatus = composed.statusLine
+            if (composed.closeEditor) onSaved() else editorPendingClose = false
         }
     }
 
@@ -563,6 +617,38 @@ fun App(
         if (moved != null && moved != before) {
             editorStatus = "Bar 1 set at ${EditorViewportMath.formatTime(suggestion.frame)}."
         }
+    }
+
+    /**
+     * Story 8.5 (OGC FR-7, UX-DR32): SET CUE at the audition cursor — the pending cue is an
+     * in-editor preview (nothing writes until SAVE). Review loop G2 discipline (NOT
+     * [setEditorAnchorFromCursor]'s unconditional claim — the G2k defer): the stale status line
+     * clears first, "Cue set at bar n." claims only on a REAL state change (a re-set at the
+     * already-pending exact frame claims nothing), and the pre-anchor refusal claims its own
+     * line without creating a cue.
+     */
+    fun setEditorCue(cursor: EditorCursor?) {
+        val snapshot = editorSnapshot ?: return
+        val before = editorEdit ?: return
+        val frame = cursor?.frame ?: return
+        editorStatus = null
+        when (val result = before.setCueAt(frame, before.candidateSpan(snapshot.grid.totalFrames))) {
+            is EditorCueSetResult.Applied ->
+                if (result.edit != before) {
+                    editorEdit = result.edit
+                    editorStatus = editorCueSetStatus(result.barNumber)
+                }
+            EditorCueSetResult.PreAnchor -> editorStatus = EDITOR_CUE_PRE_ANCHOR_LINE
+        }
+    }
+
+    /** Story 8.5 (OGC FR-7): CLEAR CUE — the pending removal is a preview; the guarded clear happens on SAVE. G2: claims only when something was actually cleared. */
+    fun clearEditorCue() {
+        val before = editorEdit ?: return
+        editorStatus = null
+        val cleared = before.clearedCue() ?: return
+        editorEdit = cleared
+        editorStatus = EDITOR_CUE_CLEARED_LINE
     }
 
     /** Story 8.3 (UX-DR28): SET AS BAR 1 — the bar line the cursor grips becomes the anchor. */
@@ -1154,12 +1240,14 @@ fun App(
                 }
                 is EditorPresentation.Open -> EditorOverlay(
                     snapshot = presentation.snapshot,
-                    edit = editorEdit ?: EditorEditState.of(presentation.snapshot.grid),
+                    edit = editorEdit ?: EditorEditState.of(presentation.snapshot.grid, presentation.snapshot.cueFrame),
                     statusLine = editorStatus,
                     auditionBlocked = editorAuditionBlocked,
-                    // The badge: the row's owner-doc presence ORed with a save landed this
-                    // session (the row is not refetched on save).
-                    ownerSet = presentation.snapshot.ownerSet || editorSavedOwner,
+                    // The badge (Story 8.5): OWNER SET iff an owner calibration or cue is present
+                    // — the row's halves at snapshot time kept current with this session's
+                    // landed saves/clears (a landed cue clear on a row with no calibration
+                    // returns ENGINE).
+                    ownerSet = editorOwnerGridPresent || editorOwnerCuePresent,
                     onSetAnchorFromCursor = ::setEditorAnchorFromCursor,
                     onNudgeBars = ::nudgeEditorAnchor,
                     onRotateHalfBeats = ::rotateEditorAnchor,
@@ -1169,13 +1257,16 @@ fun App(
                     onAudition = ::requestAuditionFrom,
                     onAuditionSuggestion = ::auditionEditorSuggestion,
                     onApplySuggestion = ::applyEditorSuggestion,
+                    onSetCue = ::setEditorCue,
+                    onClearCue = ::clearEditorCue,
                     onClose = ::requestCloseEditor,
                 )
             }
             // Story 8.3 (UX-DR35): the save-or-discard prompt — App-root, ABOVE the editor (the
             // editor's blocker keeps input beneath it; the prompt sits on top of it). Raised by
             // the fold effect, the CLOSE pill, and the system back whenever unsaved edits exist.
-            if (editorTrack != null && editorPendingClose && editorEdit?.dirty == true) {
+            // Story 8.5: cue edits raise it too (never silent loss).
+            if (editorTrack != null && editorPendingClose && editorEdit?.hasUnsavedEdits == true) {
                 EditorUnsavedEditsPrompt(
                     onSave = { saveEditorCalibration(onSaved = ::closeEditorNow) },
                     onDiscard = {
@@ -1294,7 +1385,9 @@ private fun FilterEmptyState(
  * Story 8.3 (UX-DR35): the save-or-discard prompt card — App-root, rendered above the open
  * editor (the editor's own blocker keeps the surface beneath untappable; the prompt sits on top
  * of it). Flat tonal layering, tokens by name, ≥48dp actions, TalkBack role + state per the
- * accessibility floor; copy is the Voice & Tone table's "Unsaved grid edits — save or discard?".
+ * accessibility floor; copy is the UX spine's pinned "Unsaved grid edits — save or discard?"
+ * (its fold-mid-edit row explicitly covers unsaved cue edits too — the owner-confirmed
+ * restoration, review loop 1).
  */
 @Composable
 private fun EditorUnsavedEditsPrompt(

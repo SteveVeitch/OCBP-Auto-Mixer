@@ -145,7 +145,9 @@ private val EDITOR_CANVAS_LABEL_INSET = 10.dp
  * header / canvas / readout / **primitive cluster** / **cue + Suggest strip** / **audition +
  * save-revert**): the three select-then-act primitive sub-clusters, the AUDITION + SAVE/REVERT
  * row, and the OWNER SET badge with its live dirty dot. Story 8.4 fills the Suggest half of band 5
- * with the persisted candidate chips (the cue half is 8.5's). The [EditorEditState] is
+ * with the persisted candidate chips; Story 8.5 fills the cue half with SET CUE / CLEAR CUE
+ * (leading the strip per the mockup) and the canvas's `accent-active` cue marker. The
+ * [EditorEditState] is
  * hoisted at the App composition root (it keys the save-or-discard prompt and the SAVE request);
  * the overlay is a pure projection of it plus the tap-placed audition cursor, and every press
  * routes back through the callbacks (the AD-3 pipeline — the UI never mutates state directly).
@@ -163,7 +165,9 @@ private val EDITOR_CANVAS_LABEL_INSET = 10.dp
 @Composable
 internal fun EditorOverlay(
     snapshot: EditorSnapshot,
-    edit: EditorEditState = EditorEditState.of(snapshot.grid),
+    // Story 8.5: the default seeds the saved cue baseline too, so a default-rendered overlay
+    // still projects the row's cue marker (App always passes a fully seeded edit state).
+    edit: EditorEditState = EditorEditState.of(snapshot.grid, snapshot.cueFrame),
     statusLine: String? = null,
     auditionBlocked: Boolean = false,
     /**
@@ -186,6 +190,13 @@ internal fun EditorOverlay(
      */
     onAuditionSuggestion: (Long) -> Unit = {},
     onApplySuggestion: (EditorSuggestion) -> Unit = {},
+    /**
+     * Story 8.5 (OGC FR-7): the cue half's two presses — SET CUE acts at the audition cursor
+     * (the pending cue is an in-editor preview), CLEAR CUE marks the saved cue's removal. Both
+     * route through App's AD-3 callbacks; nothing persists until SAVE.
+     */
+    onSetCue: (EditorCursor?) -> Unit = {},
+    onClearCue: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -235,7 +246,7 @@ internal fun EditorOverlay(
                 ) {
                     EditorHeader(
                         snapshot = snapshot,
-                        dirty = edit.dirty,
+                        dirty = edit.hasUnsavedEdits,
                         ownerSet = ownerSet,
                         ghostOn = ghostOn,
                         onGhostToggled = { ghostOn = it },
@@ -248,6 +259,7 @@ internal fun EditorOverlay(
                         committedSpan = snapshot.committedGrid,
                         ghostOn = ghostOn,
                         cursor = liveCursor,
+                        cueMarker = edit.effectiveCueFrame?.let { editorCueMarker(it, candidateSpan) },
                         onCursorPlaced = { cursor = it },
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
@@ -262,19 +274,34 @@ internal fun EditorOverlay(
                         onRotateHalfBeats = onRotateHalfBeats,
                         onStretchInterval = onStretchInterval,
                     )
-                    // DESIGN.md band 5 — the Suggest strip (8.4; the cue half is 8.5's). Chips label
-                    // against the LIVE candidate lattice (the frozen "labels may change after a
-                    // calibration" decision — review loop 1, G1), the same span the canvas draws.
-                    EditorSuggestStrip(
-                        suggestions = snapshot.suggestions,
-                        span = candidateSpan,
-                        selected = selectedSuggestion,
-                        onSelect = { suggestion ->
-                            selectedSuggestion = suggestion
-                            onAuditionSuggestion(suggestion.frame)
-                        },
-                        onApply = onApplySuggestion,
-                    )
+                    // DESIGN.md band 5 — the cue half (8.5) LEADS the strip; the Suggest half
+                    // (8.4) follows. Chips label against the LIVE candidate lattice (the frozen
+                    // "labels may change after a calibration" decision — review loop 1, G1), the
+                    // same span the canvas draws.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(UiSpacing.S2),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        EditorCueControls(
+                            edit = edit,
+                            cursor = liveCursor,
+                            span = candidateSpan,
+                            onSetCue = { onSetCue(liveCursor) },
+                            onClearCue = onClearCue,
+                        )
+                        EditorSuggestStrip(
+                            suggestions = snapshot.suggestions,
+                            span = candidateSpan,
+                            selected = selectedSuggestion,
+                            onSelect = { suggestion ->
+                                selectedSuggestion = suggestion
+                                onAuditionSuggestion(suggestion.frame)
+                            },
+                            onApply = onApplySuggestion,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     // DESIGN.md band 6 — audition + save/revert with the status micro line.
                     EditorAuditionSaveRow(
                         edit = edit,
@@ -340,17 +367,17 @@ private fun EditorHeader(
 }
 
 /**
- * Story 8.3 (UX-DR34 `owner-badge`): the header state chip — OWNER SET when the row carries an
- * owner grid calibration ([ownerSet], decoded from the same snapshot row as the grid), ENGINE
- * when the grid shown is engine-derived. [dirty] lights the bordered-ring dot (a `warning` ring,
- * never a fill) while unsaved edits exist. The badge is display-only (not a touch control), so
- * it keeps the mockup's compact 28px-scale footprint while its state is still announced to
- * TalkBack as one merged utterance.
+ * Story 8.3 (UX-DR34 `owner-badge`), Story 8.5: the header state chip — OWNER SET when the row
+ * carries any owner document (the grid calibration OR the cue — [ownerSet], decoded from the
+ * same snapshot row as the grid), ENGINE when the row is engine-derived. [dirty] lights the
+ * bordered-ring dot (a `warning` ring, never a fill) while unsaved edits exist. The badge is
+ * display-only (not a touch control), so it keeps the mockup's compact 28px-scale footprint
+ * while its state is still announced to TalkBack as one merged utterance.
  */
 @Composable
 private fun OwnerBadge(dirty: Boolean, ownerSet: Boolean) {
     val labelText = if (ownerSet) "OWNER SET" else "ENGINE"
-    val description = "Grid provenance, ${if (ownerSet) "owner set" else "engine grid"}" +
+    val description = "${if (ownerSet) "Owner documents present" else "Engine-derived grid"}" +
         if (dirty) ", unsaved edits" else ""
     Surface(
         color = UiColors.SurfaceRaised,
@@ -453,6 +480,8 @@ private fun EditorCanvas(
     committedSpan: EditorGridSpan?,
     ghostOn: Boolean,
     cursor: EditorCursor?,
+    /** Story 8.5: the effective cue marker against the candidate lattice (`null` = no cue). */
+    cueMarker: EditorCueMarker?,
     onCursorPlaced: (EditorCursor?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -502,6 +531,7 @@ private fun EditorCanvas(
     val controlTick = UiColors.ControlTick
     val controlCap = UiColors.ControlCap
     val accentBrand = UiColors.AccentBrand
+    val accentActive = UiColors.AccentActive
     val warning = UiColors.Warning
     val flagBandPx = with(density) { EDITOR_FLAG_BAND.toPx() }
     val capTopPx = with(density) { 4.dp.toPx() }
@@ -513,6 +543,11 @@ private fun EditorCanvas(
     val anchorCap = remember(textMeasurer, density) { textMeasurer.measure("BAR 1", EDITOR_FLAG_CAP_STYLE) }
     val mixOutCap = remember(textMeasurer, density) { textMeasurer.measure("MIX-OUT", EDITOR_FLAG_CAP_STYLE) }
     val cursorCap = remember(textMeasurer, density) { textMeasurer.measure("AUDITION", EDITOR_FLAG_CAP_STYLE) }
+    // Story 8.5: the cue flag cap — `CUE · BAR n` against the LIVE candidate lattice (bare `CUE`
+    // pre-anchor). Measured per flag text (it changes when the reading re-derives), the same
+    // remember idiom the sibling caps use — density keyed so a density change re-measures.
+    val cueFlag = cueMarker?.let { editorCueFlagLabel(it) }
+    val cueCap = remember(textMeasurer, density, cueFlag) { cueFlag?.let { textMeasurer.measure(it, EDITOR_FLAG_CAP_STYLE) } }
     val phraseLabelLayouts = remember(textMeasurer, density, snapshot) {
         previewBlocks.associate { it.label to textMeasurer.measure(it.label.uppercase(), EDITOR_PHRASE_LABEL_STYLE) }
     }
@@ -521,6 +556,9 @@ private fun EditorCanvas(
     // when the candidate anchor moves PAST the marker's frame (`barNumberAt` returns null), the
     // description keeps naming the marker with its honest new reading instead of dropping it.
     val mixOutBar = snapshot.mixOutPointFrame?.let { EditorViewportMath.barNumberAt(it, span) }
+    // Story 8.5 (UX-DR23): the cue marker's identity is spoken in the canvas description — the
+    // live bar reading + the owner-set marker, never color-only.
+    val cueDescription = cueMarker?.let { editorCueMarkerDescription(it) }
     val canvasDescription = buildString {
         append("Editor waveform canvas")
         if (previewBlocks.isNotEmpty()) append(", ${previewBlocks.size} phrase blocks")
@@ -529,6 +567,10 @@ private fun EditorCanvas(
             mixOutBar != null -> append(", mix-out ceiling marker at bar $mixOutBar")
             snapshot.mixOutPointFrame != null ->
                 append(", mix-out ceiling marker before bar 1 on the candidate grid")
+        }
+        cueDescription?.let {
+            append(", ")
+            append(it)
         }
         cursor?.let {
             append(", audition cursor at ")
@@ -618,6 +660,8 @@ private fun EditorCanvas(
                     committedSpan = committedSpan,
                     ghostOn = ghostOn,
                     cursor = cursor,
+                    cueMarker = cueMarker,
+                    cueCap = cueCap,
                     pxPerBar = pxPerBar,
                     panPx = panPx,
                     viewportWidthPx = viewportWidthPx,
@@ -629,6 +673,7 @@ private fun EditorCanvas(
                     controlTick = controlTick,
                     controlCap = controlCap,
                     accentBrand = accentBrand,
+                    accentActive = accentActive,
                     warning = warning,
                     flagBandPx = flagBandPx,
                     capTopPx = capTopPx,
@@ -659,6 +704,10 @@ private fun DrawScope.drawEditorCanvasLayers(
     committedSpan: EditorGridSpan?,
     ghostOn: Boolean,
     cursor: EditorCursor?,
+    /** Story 8.5: the effective cue marker (the containing bar line on the live lattice, or the exact frame pre-anchor). */
+    cueMarker: EditorCueMarker?,
+    /** Story 8.5: the pre-measured `CUE · BAR n` / `CUE` flag cap. */
+    cueCap: TextLayoutResult?,
     pxPerBar: Float,
     panPx: Float,
     viewportWidthPx: Int,
@@ -670,6 +719,7 @@ private fun DrawScope.drawEditorCanvasLayers(
     controlTick: Color,
     controlCap: Color,
     accentBrand: Color,
+    accentActive: Color,
     warning: Color,
     flagBandPx: Float,
     capTopPx: Float,
@@ -840,6 +890,21 @@ private fun DrawScope.drawEditorCanvasLayers(
         }
     }
 
+    // 7b · Cue marker (Story 8.5, UX-DR32) — the `accent-active` 2px line at the cue's containing
+    // bar line on the LIVE candidate lattice (the exact frame when no bar line contains it — the
+    // pre-anchor cue draws at its raw position). Presence-gated: no cue → nothing drawn. An
+    // owner-authored marker, never the automation glow.
+    cueMarker?.let { marker ->
+        val x = xOf(marker.frame)
+        if (x >= -4f && x <= viewportWidth + 4f) {
+            drawRect(
+                color = accentActive,
+                topLeft = Offset(x - 1f, flagBandPx),
+                size = Size(2f, viewportHeight - flagBandPx),
+            )
+        }
+    }
+
     // 8 · Audition cursor — the `control-cap` gripped position (on-grid element or raw
     // pre-anchor frame — both are exact positions on the track).
     cursor?.let { gripped ->
@@ -885,6 +950,28 @@ private fun DrawScope.drawEditorCanvasLayers(
                 textLayoutResult = mixOutCap,
                 color = warning,
                 topLeft = Offset(capX + capPadPx, capTopPx + (capHeightPx - mixOutCap.size.height) / 2f),
+            )
+        }
+    }
+    cueMarker?.let { marker ->
+        val cap = cueCap ?: return@let
+        val x = xOf(marker.frame)
+        val capWidth = cap.size.width + 2 * capPadPx
+        // The anchor cap's established visibility gate — a marker just past the right edge can
+        // never draw an orphaned, clamped cap.
+        if (x >= -capWidth && x <= viewportWidth) {
+            // Left-aligned to its marker (the anchor cap's idiom), `accent-active` filled.
+            val capX = (x + 2f).coerceIn(0f, (viewportWidth - capWidth).coerceAtLeast(0f))
+            drawRoundRect(
+                color = accentActive,
+                topLeft = Offset(capX, capTopPx),
+                size = Size(capWidth, capHeightPx),
+                cornerRadius = capCorner,
+            )
+            drawText(
+                textLayoutResult = cap,
+                color = surfaceBase,
+                topLeft = Offset(capX + capPadPx, capTopPx + (capHeightPx - cap.size.height) / 2f),
             )
         }
     }
@@ -1211,6 +1298,56 @@ private fun EditorPrimitiveCluster(
 }
 
 /**
+ * Story 8.5 (OGC FR-7, UX-DR32, DESIGN.md band 5's cue half): SET CUE / CLEAR CUE on the
+ * [EditorPillButton] idiom, LEADING the strip per the mockup. SET CUE acts at the audition
+ * cursor (disabled without one — the AUDITION row's no-cursor state; a pre-anchor cursor press
+ * is App's refusal with its microcopy). CLEAR CUE is enabled while a cue exists in the editor
+ * (pending or saved) and disabled — state in its aria — when none does. Both are previews:
+ * nothing persists until SAVE routes the edit through 8.2's guarded writes.
+ */
+@Composable
+private fun EditorCueControls(
+    edit: EditorEditState,
+    cursor: EditorCursor?,
+    span: EditorGridSpan,
+    onSetCue: () -> Unit,
+    onClearCue: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // The aria's state reading derives from the LIVE candidate lattice (the same rule the canvas
+    // flag applies — the reading follows the grid; the exact frame never moves).
+    val cueReading = edit.effectiveCueFrame
+        ?.let { editorCueMarker(it, span) }
+        ?.let { if (it.barNumber != null) "cue set at bar ${it.barNumber}" else "cue set before bar 1" }
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(UiSpacing.S1),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        EditorPillButton(
+            label = "SET CUE",
+            contentDescription = if (cursor != null) {
+                "Set cue at the audition cursor"
+            } else {
+                "Set cue at the audition cursor, disabled, no audition cursor yet"
+            },
+            enabled = cursor != null,
+            onClick = onSetCue,
+        )
+        EditorPillButton(
+            label = "CLEAR CUE",
+            contentDescription = if (cueReading != null) {
+                "Clear cue, $cueReading"
+            } else {
+                "Clear cue, disabled, no cue set"
+            },
+            enabled = cueReading != null,
+            onClick = onClearCue,
+        )
+    }
+}
+
+/**
  * Story 8.4 (UX-DR31 `suggest-strip`, DESIGN.md band 5): the persisted candidate chips. The chips are
  * the groove scan's already-computed mass-qualified bars plus the steady-start line (mass-descending,
  * steady-start last — the model's order), read from the snapshot's decoded document: the editor never
@@ -1385,12 +1522,12 @@ private fun EditorAuditionSaveRow(
         )
         EditorPillButton(
             label = "SAVE",
-            contentDescription = if (edit.dirty) {
-                "Save calibration, edits pending"
+            contentDescription = if (edit.hasUnsavedEdits) {
+                "Save calibration and cue, edits pending"
             } else {
-                "Save calibration, disabled, no unsaved edits"
+                "Save calibration and cue, disabled, no unsaved edits"
             },
-            enabled = edit.dirty,
+            enabled = edit.hasUnsavedEdits,
             labelColor = UiColors.SurfaceBase,
             // UX-DR35: SAVE wears `accent-brand` while edits are pending.
             containerColor = UiColors.AccentBrand,
@@ -1398,12 +1535,12 @@ private fun EditorAuditionSaveRow(
         )
         EditorPillButton(
             label = "REVERT",
-            contentDescription = if (edit.dirty) {
+            contentDescription = if (edit.hasUnsavedEdits) {
                 "Revert to last saved state"
             } else {
                 "Revert to last saved state, disabled, no unsaved edits"
             },
-            enabled = edit.dirty,
+            enabled = edit.hasUnsavedEdits,
             labelColor = UiColors.InkSecondary,
             onClick = onRevert,
         )

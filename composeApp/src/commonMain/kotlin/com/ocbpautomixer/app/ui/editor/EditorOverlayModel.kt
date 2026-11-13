@@ -6,6 +6,7 @@ import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
 import com.ocbpautomixer.core.analysis.OwnerCalibrationPrimitive
+import com.ocbpautomixer.core.analysis.OwnerCueDoc
 import com.ocbpautomixer.core.analysis.OwnerGridCalibrationDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
 import com.ocbpautomixer.core.analysis.SuggestCandidate
@@ -151,6 +152,11 @@ data class EditorSuggestion(
  * qualified nothing still offers its steady-start chip alone; the owner's 2026-11-13 CAPTURE-EMPTY
  * ruling). An absent/stale/corrupt document decodes to an empty list — the strip disables with
  * microcopy, and NO analysis is triggered to fill it (AD-8).
+ *
+ * Story 8.5 (OGC FR-7): [cueFrame] is the saved owner cue's EXACT frame — the cue baseline the
+ * edit state previews from and REVERT restores. A corrupt/oversized/out-of-span cue document
+ * decodes fail-closed to absent (like the Mix-Out gate), and [ownerSet] reads "owner docs present"
+ * (a calibration OR a cue) for the UX-DR34 badge.
  */
 @Immutable
 data class EditorSnapshot(
@@ -162,8 +168,12 @@ data class EditorSnapshot(
     val mixOutPointFrame: Long?,
     /** Story 8.3 (AD-29): the committed engine grid the ghost layer draws dashed — `null` when the row's committed grid cannot host a lattice. */
     val committedGrid: EditorGridSpan? = null,
-    /** Story 8.3 (AD-29): `true` when the row carries a decodable owner grid calibration document. */
+    /** Story 8.5 (UX-DR34): `true` when the row carries any decodable owner document — the grid calibration ([ownerGridSet], the RAW decode; its renderability is the snapshot's Effective-grid gate every rendered row passes) or the cue ([cueFrame] != null, span-gated here). */
     val ownerSet: Boolean = false,
+    /** Story 8.5 (UX-DR34): `true` when the row carries a decodable owner grid calibration document — the badge's grid half (the cue half is [cueFrame] != null). */
+    val ownerGridSet: Boolean = false,
+    /** Story 8.5 (OGC FR-7/AD-29): the saved owner cue's EXACT frame — the editor's cue baseline. `null` when the row carries no decodable, in-span cue document (fail-closed, like the Mix-Out gate). */
+    val cueFrame: Long? = null,
     /** Story 8.4 (OGC FR-6): the persisted Suggest candidates (mass-descending, steady-start last); empty = no document / stale — a capture that gated nothing still offers its steady-start chip alone (the owner's 2026-11-13 CAPTURE-EMPTY ruling). */
     val suggestions: List<EditorSuggestion> = emptyList(),
 )
@@ -200,6 +210,11 @@ fun buildEditorSnapshot(trackId: Long, title: String, analysis: AnalysisResult):
         totalFrames = totalFrames,
     )
     val ownerDoc = OwnerGridCalibrationDoc.decode(analysis.ownerGridCalibrationDoc)
+    // Story 8.5 (OGC FR-7): the owner cue decodes fail-closed and is span-gated like the Mix-Out
+    // point — a cue whose exact frame sits at/past the verified end (or before 0) is absent to the
+    // editor in every respect (no marker, CLEAR CUE disabled, ENGINE badge on a cue-only row).
+    val cueDoc = OwnerCueDoc.decode(analysis.ownerCueDoc)
+        ?.takeIf { it.exactFrame in 0 until totalFrames }
     return EditorSnapshot(
         trackId = trackId,
         title = title,
@@ -217,7 +232,9 @@ fun buildEditorSnapshot(trackId: Long, title: String, analysis: AnalysisResult):
             // gate can never separate them.
             ?.takeIf { it.intervalFrames > 0L && it.startFrame in 0 until totalFrames }
             ?.let { EditorGridSpan(it.startFrame, it.intervalFrames, totalFrames) },
-        ownerSet = ownerDoc != null,
+        ownerSet = ownerDoc != null || cueDoc != null,
+        ownerGridSet = ownerDoc != null,
+        cueFrame = cueDoc?.exactFrame,
         suggestions = editorSuggestions(analysis.suggestCandidatesDoc, totalFrames),
     )
 }
@@ -564,12 +581,35 @@ internal fun editorWithinMicroStretchBound(candidateIntervalFrames: Long, baseli
     withinMicroStretchBound(candidateIntervalFrames, baselineIntervalFrames)
 
 /**
+ * Story 8.5 (OGC FR-7, UX-DR32): the in-editor cue edit — a pending [Set] (the owner's exact raw
+ * pick) or [Cleared], layered over the saved baseline ([EditorSnapshot.cueFrame]). The edit is an
+ * in-editor PREVIEW: nothing persists until SAVE routes it through 8.2's guarded writes. One cue
+ * per track — SET replaces, CLEAR removes, absence = no preference.
+ */
+@Immutable
+sealed interface EditorCueEdit {
+    /** The owner's exact raw pick in source-file frames at the 48 kHz anchor — never silently moved; the bar/phrase READING derives at render time from the live candidate lattice. */
+    @Immutable
+    data class Set(val exactFrame: Long) : EditorCueEdit
+
+    /** The saved cue's removal — pending until SAVE lands the guarded clear. */
+    @Immutable
+    data object Cleared : EditorCueEdit
+}
+
+/**
  * Story 8.3: the in-editor calibration — the saved Effective Grid ([baselineAnchorFrame]/
  * [baselineIntervalFrames], the ±2% stretch baseline and REVERT's target) plus the live
  * candidate the canvas previews, and the accumulated primitive provenance the SAVE request
  * carries ([OwnerGridCalibrationRequest.primitivesApplied]; each press that changed state is one
  * full primitive application). Pure and immutable — App hoists one instance (remembered per
  * snapshot) and every primitive is one of the transforms below.
+ *
+ * Story 8.5 (OGC FR-7): the cue edit rides the same instance — [baselineCueFrame] is the saved
+ * cue (the snapshot's decoded baseline) and [pendingCue] is the in-editor preview. [dirty] stays
+ * GRID-ONLY (the audition transient contract must not change — a cue-only edit sends no
+ * transient grid); the badge dot, the close prompt and SAVE/REVERT enablement key on
+ * [hasUnsavedEdits] (`dirty || cueDirty`) instead.
  */
 @Immutable
 data class EditorEditState(
@@ -578,10 +618,38 @@ data class EditorEditState(
     val candidateAnchorFrame: Long,
     val candidateIntervalFrames: Long,
     val primitivesApplied: List<OwnerCalibrationPrimitive>,
+    /** Story 8.5: the SAVED cue's exact frame (`null` = no saved cue) — REVERT's cue target and `cueDirty`'s reference. */
+    val baselineCueFrame: Long? = null,
+    /** Story 8.5: the pending cue edit — `null` when the cue is untouched. */
+    val pendingCue: EditorCueEdit? = null,
 ) {
-    /** Unsaved edits exist — the badge's dirty dot and SAVE/REVERT's enablement. */
+    /** Unsaved GRID edits exist — the audition transient's gate (grid-only, unchanged by 8.5). */
     val dirty: Boolean
         get() = candidateAnchorFrame != baselineAnchorFrame || candidateIntervalFrames != baselineIntervalFrames
+
+    /**
+     * Story 8.5: the cue the editor currently previews — the pending edit's frame, else the
+     * saved baseline. Every marker/aria/render reading derives from THIS (the live candidate
+     * lattice re-derives the bar reading at render time; the exact frame never moves).
+     */
+    val effectiveCueFrame: Long?
+        get() = when (val pending = pendingCue) {
+            null -> baselineCueFrame
+            is EditorCueEdit.Set -> pending.exactFrame
+            EditorCueEdit.Cleared -> null
+        }
+
+    /**
+     * Story 8.5: unsaved CUE edits exist — the pending edit moves the cue away from the saved
+     * baseline (a re-set of the exact baseline frame is not an edit, matching the grid's own
+     * round-trip-is-not-dirty rule).
+     */
+    val cueDirty: Boolean
+        get() = pendingCue != null && effectiveCueFrame != baselineCueFrame
+
+    /** Story 8.5: ANY unsaved edit (grid or cue) — the badge dot, the close prompt, SAVE/REVERT enablement. */
+    val hasUnsavedEdits: Boolean
+        get() = dirty || cueDirty
 
     /** The candidate bar length in frames. */
     val candidateBarFrames: Long get() = candidateIntervalFrames * EDITOR_BEATS_PER_BAR
@@ -593,13 +661,15 @@ data class EditorEditState(
     private val baselineBpm: Double get() = EDITOR_BPM_SCALER / baselineIntervalFrames
 
     companion object {
-        /** A clean edit state over [span] (the snapshot's Effective Grid). */
-        fun of(span: EditorGridSpan): EditorEditState = EditorEditState(
+        /** A clean edit state over [span] (the snapshot's Effective Grid) with the saved cue [cueFrame] as the cue baseline. */
+        fun of(span: EditorGridSpan, cueFrame: Long? = null): EditorEditState = EditorEditState(
             baselineAnchorFrame = span.anchorFrame,
             baselineIntervalFrames = span.intervalFrames,
             candidateAnchorFrame = span.anchorFrame,
             candidateIntervalFrames = span.intervalFrames,
             primitivesApplied = emptyList(),
+            baselineCueFrame = cueFrame,
+            pendingCue = null,
         )
     }
 
@@ -700,12 +770,79 @@ data class EditorEditState(
         return sign + (magnitude / 10).toString() + "." + (magnitude % 10).toString() + " BPM"
     }
 
-    /** UX-DR35 REVERT: the candidate returns to the last saved state; the provenance clears. */
+    /**
+     * UX-DR35 REVERT: the candidate returns to the last saved state; the provenance clears.
+     * Story 8.5: the pending cue edit restores too (the saved baseline speaks again — marker
+     * returns or disappears accordingly).
+     */
     fun reverted(): EditorEditState = copy(
         candidateAnchorFrame = baselineAnchorFrame,
         candidateIntervalFrames = baselineIntervalFrames,
         primitivesApplied = emptyList(),
+        pendingCue = null,
     )
+
+    /**
+     * Story 8.5 (OGC FR-7, UX-DR32 select-then-act): SET CUE at the audition cursor's frame —
+     * the cue's containing bar line must exist on the CANDIDATE lattice ([barNumberAt] non-null);
+     * a frame before candidate bar 1 is refused ([EditorCueSetResult.PreAnchor] — the same
+     * lattice lock [OwnerDocumentWriter.saveCue] enforces at SAVE time) and creates no pending
+     * cue. One cue per track: SET replaces any pending cue; a re-set at the already-pending
+     * exact frame is an honest no-op (the returned edit equals [this], so the caller claims
+     * nothing). The exact frame is retained verbatim — the bar READING is returned for the
+     * status line and re-derives at render time.
+     */
+    fun setCueAt(frame: Long, candidateSpan: EditorGridSpan): EditorCueSetResult {
+        val barNumber = EditorViewportMath.barNumberAt(frame, candidateSpan)
+            ?: return EditorCueSetResult.PreAnchor
+        return EditorCueSetResult.Applied(
+            edit = copy(pendingCue = EditorCueEdit.Set(exactFrame = frame)),
+            barNumber = barNumber,
+        )
+    }
+
+    /**
+     * Story 8.5 (OGC FR-7): CLEAR CUE — the pending removal of the cue the editor currently
+     * shows. `null` when there is no cue to clear (none saved, none pending) or the removal is
+     * already pending — the disabled button's no-op (the I/O matrix's "disabled when no cue
+     * exists").
+     */
+    fun clearedCue(): EditorEditState? =
+        if (effectiveCueFrame == null || pendingCue == EditorCueEdit.Cleared) {
+            null
+        } else {
+            copy(pendingCue = EditorCueEdit.Cleared)
+        }
+
+    /**
+     * Story 8.5: the landed GRID save's adoption — the candidate grid becomes the baseline
+     * (provenance clears) while the cue edit passes through UNTOUCHED (the cue write is still to
+     * come, or landed as its own part). Pure — the composition and the part adoption both build
+     * on it, so they can never diverge.
+     */
+    fun adoptedGridBaseline(): EditorEditState = copy(
+        baselineAnchorFrame = candidateAnchorFrame,
+        baselineIntervalFrames = candidateIntervalFrames,
+        primitivesApplied = emptyList(),
+    )
+
+    /**
+     * Story 8.5: the landed CUE save/clear's adoption — the effective cue becomes the saved
+     * baseline and the pending edit clears (the in-editor preview is now the stored truth).
+     */
+    fun adoptedCueBaseline(): EditorEditState = copy(
+        baselineCueFrame = effectiveCueFrame,
+        pendingCue = null,
+    )
+}
+
+/** Story 8.5: the SET CUE press's outcome — the applied edit with the cue's bar reading, or the pre-anchor refusal. */
+sealed interface EditorCueSetResult {
+    /** The pending cue was created/replaced; [barNumber] is the containing bar on the candidate lattice (the status line's reading). */
+    data class Applied(val edit: EditorEditState, val barNumber: Long) : EditorCueSetResult
+
+    /** The frame sits before candidate bar 1 — no pending cue created (the writer would reject the save with PRE_ANCHOR). */
+    data object PreAnchor : EditorCueSetResult
 }
 
 /**
@@ -767,6 +904,66 @@ fun editorRecursor(cursor: EditorCursor?, span: EditorGridSpan): EditorCursor? =
 fun editorAnchorSelection(cursor: EditorCursor?): EditorGridElement? =
     (cursor as? EditorCursor.OnGrid)?.element?.takeIf { it.isBarLine }
 
+// ---------------------------------------------------------------------------
+// Story 8.5 — the cue marker's render data (UX-DR32) and the cue SAVE's
+// booth-voice lines. The reading derives at render time from the LIVE candidate
+// lattice (the frozen rule: the exact frame never silently moves — only the
+// displayed bar/phrase reading follows the grid the canvas previews).
+// ---------------------------------------------------------------------------
+
+/**
+ * Story 8.5 (UX-DR32): the cue marker against a lattice — [frame] is the drawn position (the
+ * containing bar line of the exact frame, the exact frame itself when no bar line contains it —
+ * the pre-anchor cue), [barNumber] the 1-based reading (`null` pre-anchor — the bare `CUE` flag),
+ * and [exactFrame] the owner's untouched pick.
+ */
+@Immutable
+data class EditorCueMarker(
+    val frame: Long,
+    val barNumber: Long?,
+    val exactFrame: Long,
+)
+
+/**
+ * Story 8.5: the cue marker for [cueFrame] against the LIVE candidate [span] — the containing
+ * bar line of the exact frame on that lattice (the same floor math [OwnerCueDoc.snapped] applies
+ * at save time), or the exact frame itself when the cue sits before bar 1 (never a fabricated
+ * lattice position).
+ */
+fun editorCueMarker(cueFrame: Long, span: EditorGridSpan): EditorCueMarker {
+    val barNumber = EditorViewportMath.barNumberAt(cueFrame, span)
+    return if (barNumber != null) {
+        EditorCueMarker(
+            frame = span.anchorFrame + (barNumber - 1L) * span.barFrames,
+            barNumber = barNumber,
+            exactFrame = cueFrame,
+        )
+    } else {
+        EditorCueMarker(frame = cueFrame, barNumber = null, exactFrame = cueFrame)
+    }
+}
+
+/** Story 8.5: the cue flag cap's text — `CUE · BAR n` on the lattice, bare `CUE` pre-anchor (identity never color-only). */
+fun editorCueFlagLabel(marker: EditorCueMarker): String =
+    if (marker.barNumber != null) "CUE \u00B7 BAR ${marker.barNumber}" else "CUE"
+
+/** Story 8.5 (UX-DR23): the cue marker's spoken identity in the canvas description — "Cue marker, bar n, owner set". */
+fun editorCueMarkerDescription(marker: EditorCueMarker): String =
+    if (marker.barNumber != null) {
+        "cue marker at bar ${marker.barNumber}, owner set"
+    } else {
+        "cue marker before bar 1, owner set"
+    }
+
+/** Story 8.5: the SET CUE press's booth-voice line — "Cue set at bar n." (UX-DR25). */
+fun editorCueSetStatus(barNumber: Long): String = "Cue set at bar $barNumber."
+
+/** Story 8.5: the SET CUE refusal's line — the exact frame sits before the candidate bar 1 (no pending cue created). */
+internal const val EDITOR_CUE_PRE_ANCHOR_LINE = "Cue sits before bar 1 — set bar 1 first."
+
+/** Story 8.5: the CLEAR CUE press's line. */
+internal const val EDITOR_CUE_CLEARED_LINE = "Cue cleared."
+
 /**
  * Story 8.3: the close request's outcome — a clean editor closes silently (the 8.1 contract);
  * unsaved edits prompt "save or discard?" at the App root instead (never silent loss). Used by
@@ -791,16 +988,23 @@ fun editorCloseRequest(hasUnsavedEdits: Boolean): EditorCloseOutcome =
  * - a DEAD session (the editor was closed/reopened while the save was in flight) handles
  *   NOTHING — no status, no baseline, no close (the (j) dead-session skip);
  * - a [OwnerDocumentOutcome.Saved] against the STILL-live edit instance adopts the candidate as
- *   the new baseline (dirty clears, the badge flips OWNER SET in the caller) and closes;
+ *   the new baseline (dirty clears, the badge flips OWNER SET in the caller) and signals close
+ *   via the PROMPT path's close callback ([EditorSaveAdoption.closeEditor]) — the in-editor
+ *   SAVE passes none, per the owner's 2026-11-13 SAVE-close ruling (a landed in-editor save
+ *   keeps the overlay open; only the prompt's save-and-close path closes); the
+ *   CUE edit passes through untouched (Story 8.5 — the cue write is still to come, or landed as
+ *   its own part of the two-part save);
  * - a [OwnerDocumentOutcome.Saved] against a REPLACED edit instance (an interim primitive press
  *   made a newer state while the save ran) keeps that newer state — the landed save must never
  *   adopt over it — and asks for a second save;
  * - every [OwnerDocumentOutcome.Rejected] reason and [OwnerDocumentOutcome.Discarded] keep the
  *   edits retained with their booth-voice retry line (never close, never adopt).
  *
+ * Story 8.5: `outcome == null` means the guarded write THREW (a dead store, a cancelled
+ * transaction) — the per-part retry line, edits retained, never close.
+ *
  * @param edit the edit state captured at save launch (the request's source).
- * @param snapshotGridTotalFrames the snapshot's canvas extent (the adopted state's totalFrames).
- * @param outcome the guarded write's outcome.
+ * @param outcome the guarded write's outcome, or `null` when the write threw.
  * @param sessionUnchanged `true` when the editor session that launched the save is still the
  *   live one (App compares its [editorTrack]-equivalent session token by identity).
  * @param sameEditInstance `true` when the live edit state is still the instance the save was
@@ -815,10 +1019,21 @@ data class EditorSaveAdoption(
     val closeEditor: Boolean,
 )
 
+/** Story 8.5: the shared booth-voice lines the grid part, the cue part and the composition all speak (one source, no drift). */
+internal const val EDITOR_GRID_SAVED_LINE = "Grid calibrated — applies on the track's next load."
+internal const val EDITOR_CUE_SAVED_LINE = "Cue saved — applies on the track's next load."
+internal const val EDITOR_GRID_AND_CUE_SAVED_LINE = "Grid and cue saved — applies on the track's next load."
+internal const val EDITOR_SAVE_NEWER_EDITS_LINE = "Saved — newer edits kept, save again to include them."
+internal const val EDITOR_INTERVAL_BOUND_LINE = "That interval is outside the two percent stretch bound."
+internal const val EDITOR_NO_EFFECTIVE_GRID_LINE = "This track's grid is gone — re-analyze it first."
+internal const val EDITOR_MALFORMED_REQUEST_LINE = "That calibration can't be applied — adjust it and save again."
+internal const val EDITOR_DISCARDED_LINE = "The track changed while saving — try again."
+internal const val EDITOR_SAVE_GRID_THREW_LINE = "Couldn't save the calibration — try again."
+internal const val EDITOR_SAVE_CUE_THREW_LINE = "Couldn't save the cue — try again."
+
 fun editorSaveAdoption(
     edit: EditorEditState,
-    snapshotGridTotalFrames: Long,
-    outcome: OwnerDocumentOutcome,
+    outcome: OwnerDocumentOutcome?,
     sessionUnchanged: Boolean,
     sameEditInstance: Boolean,
 ): EditorSaveAdoption {
@@ -827,16 +1042,14 @@ fun editorSaveAdoption(
         is OwnerDocumentOutcome.Saved ->
             if (sameEditInstance) {
                 EditorSaveAdoption(
-                    nextEdit = EditorEditState.of(
-                        EditorGridSpan(edit.candidateAnchorFrame, edit.candidateIntervalFrames, snapshotGridTotalFrames),
-                    ),
-                    statusLine = "Grid calibrated — applies on the track's next load.",
+                    nextEdit = edit.adoptedGridBaseline(),
+                    statusLine = EDITOR_GRID_SAVED_LINE,
                     closeEditor = true,
                 )
             } else {
                 EditorSaveAdoption(
                     nextEdit = null,
-                    statusLine = "Saved — newer edits kept, save again to include them.",
+                    statusLine = EDITOR_SAVE_NEWER_EDITS_LINE,
                     closeEditor = false,
                 )
             }
@@ -844,23 +1057,198 @@ fun editorSaveAdoption(
             nextEdit = null,
             statusLine = when (outcome.reason) {
                 OwnerDocumentOutcome.Rejected.Reason.INTERVAL_BOUND ->
-                    "That interval is outside the two percent stretch bound."
+                    EDITOR_INTERVAL_BOUND_LINE
                 OwnerDocumentOutcome.Rejected.Reason.NO_EFFECTIVE_GRID ->
-                    "This track's grid is gone — re-analyze it first."
+                    EDITOR_NO_EFFECTIVE_GRID_LINE
                 OwnerDocumentOutcome.Rejected.Reason.MALFORMED_REQUEST ->
-                    "That calibration can't be applied — adjust it and save again."
-                // A cue-only rejection reason: unreachable from a calibration save.
+                    EDITOR_MALFORMED_REQUEST_LINE
+                // A cue-only rejection reason: unreachable from a calibration save — the real
+                // cue line (Story 8.5), never a calibration placeholder.
                 OwnerDocumentOutcome.Rejected.Reason.PRE_ANCHOR ->
-                    "That calibration can't be applied — adjust it and save again."
+                    EDITOR_CUE_PRE_ANCHOR_LINE
             },
             closeEditor = false,
         )
         OwnerDocumentOutcome.Discarded -> EditorSaveAdoption(
             nextEdit = null,
-            statusLine = "The track changed while saving — try again.",
+            statusLine = EDITOR_DISCARDED_LINE,
+            closeEditor = false,
+        )
+        // Story 8.5: the write itself threw — the per-part retry line, edits retained.
+        null -> EditorSaveAdoption(
+            nextEdit = null,
+            statusLine = EDITOR_SAVE_GRID_THREW_LINE,
             closeEditor = false,
         )
     }
+}
+
+/**
+ * Story 8.5 (the [editorSaveAdoption] sibling): the CUE write's per-outcome adoption, pure and
+ * unit-tested — the same rules against the cue edit's parts:
+ *
+ * - a [OwnerDocumentOutcome.Saved] against the STILL-live cue edit adopts the effective cue as
+ *   the new saved baseline (the pending edit clears; a landed clear adopts the absent baseline)
+ *   and signals close via the PROMPT path's close callback — the in-editor SAVE passes none,
+ *   per the owner's 2026-11-13 SAVE-close ruling (a landed in-editor save keeps the overlay
+ *   open; only the prompt's save-and-close path closes);
+ * - a [OwnerDocumentOutcome.Saved] against a REPLACED cue edit keeps the newer edit and asks for
+ *   a second save (the landed write must never adopt over it);
+ * - every [OwnerDocumentOutcome.Rejected] reason and [OwnerDocumentOutcome.Discarded] keep the
+ *   cue edit with its booth-voice line (the cue edit is retained — the owner can re-set it);
+ * - `outcome == null` (the write threw) surfaces the per-part retry line.
+ *
+ * The dead-session skip is total (the [editorSaveAdoption] precedent).
+ */
+fun editorCueSaveAdoption(
+    edit: EditorEditState,
+    outcome: OwnerDocumentOutcome?,
+    sessionUnchanged: Boolean,
+    sameEditInstance: Boolean,
+): EditorSaveAdoption {
+    if (!sessionUnchanged) return EditorSaveAdoption(nextEdit = null, statusLine = null, closeEditor = false)
+    return when (outcome) {
+        is OwnerDocumentOutcome.Saved ->
+            if (sameEditInstance) {
+                EditorSaveAdoption(
+                    nextEdit = edit.adoptedCueBaseline(),
+                    statusLine = EDITOR_CUE_SAVED_LINE,
+                    closeEditor = true,
+                )
+            } else {
+                EditorSaveAdoption(
+                    nextEdit = null,
+                    statusLine = EDITOR_SAVE_NEWER_EDITS_LINE,
+                    closeEditor = false,
+                )
+            }
+        is OwnerDocumentOutcome.Rejected -> EditorSaveAdoption(
+            nextEdit = null,
+            statusLine = when (outcome.reason) {
+                // The exact frame sits before the Effective Grid's anchor at write time — the
+                // lattice lock (AD-30). The cue edit is retained; the owner re-sets it.
+                OwnerDocumentOutcome.Rejected.Reason.PRE_ANCHOR ->
+                    EDITOR_CUE_PRE_ANCHOR_LINE
+                OwnerDocumentOutcome.Rejected.Reason.NO_EFFECTIVE_GRID ->
+                    EDITOR_NO_EFFECTIVE_GRID_LINE
+                // Calibration-only reasons: unreachable from a cue write (fail closed, honest line).
+                OwnerDocumentOutcome.Rejected.Reason.INTERVAL_BOUND ->
+                    EDITOR_INTERVAL_BOUND_LINE
+                OwnerDocumentOutcome.Rejected.Reason.MALFORMED_REQUEST ->
+                    EDITOR_MALFORMED_REQUEST_LINE
+            },
+            closeEditor = false,
+        )
+        OwnerDocumentOutcome.Discarded -> EditorSaveAdoption(
+            nextEdit = null,
+            statusLine = EDITOR_DISCARDED_LINE,
+            closeEditor = false,
+        )
+        null -> EditorSaveAdoption(
+            nextEdit = null,
+            statusLine = EDITOR_SAVE_CUE_THREW_LINE,
+            closeEditor = false,
+        )
+    }
+}
+
+/**
+ * Story 8.5 (Design Note): the two-part SAVE's composed outcome — pure and unit-tested, the
+ * [editorSaveAdoption]/[editorCueSaveAdoption] pair composed. The grid part runs FIRST (the cue
+ * write's internal snap must see the post-calibration row); the cue part runs after (App skips
+ * it when the grid part met newer edits — the I/O matrix's skip). The composition rule:
+ *
+ * - close only when every dirty part LANDED (a failed part keeps its edits and the editor open);
+ * - the GRID part's line wins on its failure (the cue part's line is suppressed — the owner
+ *   learns why the grid didn't land first);
+ * - a landed part adopts its baseline even when the other part failed (symmetric with the rule
+ *   above);
+ * - both parts landing speak the combined line ("Grid and cue saved — …") and close;
+ * - the interim-instance rule spans both parts: a landed write must never adopt over a REPLACED
+ *   edit instance — the newer edits stay and ask for a second save (the 8.3 rule, now across
+ *   both parts); a part that RAN AND FAILED keeps its own line in that branch (the grid part
+ *   over the cue part, the line priority below);
+ * - the badge counters ([EditorSaveComposition.gridLanded]/[cueLanded]) reflect the DB truth
+ *   even when an adoption was suppressed.
+ *
+ * @param edit the edit state captured at save launch (both parts' requests were built from it).
+ * @param sessionUnchanged `true` when the editor session that launched the save is still live.
+ * @param sameEditInstance `true` when the live edit state is still the captured instance AT
+ *   COMPOSE TIME (after both writes settled — one check covers both parts).
+ * @param gridRan whether the grid write ran (the captured grid was dirty).
+ * @param gridOutcome the grid write's outcome, or `null` when it threw (or didn't run).
+ * @param cueRan whether the cue write ran (the captured cue was dirty and not skipped).
+ * @param cueOutcome the cue write's outcome, or `null` when it threw (or didn't run).
+ */
+data class EditorSaveComposition(
+    /** The composed next edit state (every landed part's baseline adopted), or `null` to keep the live one. */
+    val nextEdit: EditorEditState?,
+    /** The composed booth-voice status line, or `null` when the dead session skips all handling. */
+    val statusLine: String?,
+    /** Whether the caller closes the editor (only when every dirty part landed). */
+    val closeEditor: Boolean,
+    /** The grid write LANDED — the badge's grid half counts it. */
+    val gridLanded: Boolean,
+    /** The cue write LANDED (a save or a clear) — the badge's cue half counts it. */
+    val cueLanded: Boolean,
+)
+
+fun editorComposeSaveOutcome(
+    edit: EditorEditState,
+    sessionUnchanged: Boolean,
+    sameEditInstance: Boolean,
+    gridRan: Boolean,
+    gridOutcome: OwnerDocumentOutcome?,
+    cueRan: Boolean,
+    cueOutcome: OwnerDocumentOutcome?,
+): EditorSaveComposition {
+    if (!sessionUnchanged) {
+        return EditorSaveComposition(null, null, closeEditor = false, gridLanded = false, cueLanded = false)
+    }
+    if (!gridRan && !cueRan) {
+        return EditorSaveComposition(null, null, closeEditor = false, gridLanded = false, cueLanded = false)
+    }
+    val gridPart = if (gridRan) editorSaveAdoption(edit, gridOutcome, sessionUnchanged, sameEditInstance) else null
+    val cuePart = if (cueRan) editorCueSaveAdoption(edit, cueOutcome, sessionUnchanged, sameEditInstance) else null
+    val gridLanded = gridRan && gridOutcome is OwnerDocumentOutcome.Saved
+    val cueLanded = cueRan && cueOutcome is OwnerDocumentOutcome.Saved
+    // The interim-instance rule across both parts: a landed write never adopts over newer edits.
+    if (!sameEditInstance && (gridLanded || cueLanded)) {
+        // A part that RAN AND FAILED has nothing landed from it, so its own booth-voice line
+        // wins over the newer-edits line (the compose's line priority: the grid part over the
+        // cue part) — the owner learns why the failed part didn't land, not a misleading "newer
+        // edits kept". When no ran part failed, the shared line stands (the branch requires at
+        // least one landed part, so both-failed never reaches it).
+        val statusLine = when {
+            gridRan && !gridLanded -> gridPart!!.statusLine
+            cueRan && !cueLanded -> cuePart!!.statusLine
+            else -> EDITOR_SAVE_NEWER_EDITS_LINE
+        }
+        return EditorSaveComposition(
+            nextEdit = null,
+            statusLine = statusLine,
+            closeEditor = false,
+            gridLanded = gridLanded,
+            cueLanded = cueLanded,
+        )
+    }
+    // Adopt: every landed part moves its baseline onto the captured edit; failed parts keep theirs.
+    var next = edit
+    if (gridLanded) next = next.adoptedGridBaseline()
+    if (cueLanded) next = next.adoptedCueBaseline()
+    val nextEdit = if (gridLanded || cueLanded) next else null
+    // Lines: the grid part's line wins on its failure; both landed speak the combined line;
+    // the single remaining landed part speaks its own line.
+    val statusLine = when {
+        gridPart != null && !gridLanded -> gridPart.statusLine
+        gridLanded && cueLanded -> EDITOR_GRID_AND_CUE_SAVED_LINE
+        cuePart != null && !cueLanded -> cuePart.statusLine
+        gridLanded -> gridPart!!.statusLine
+        else -> cuePart!!.statusLine
+    }
+    // Close only when every dirty part landed (a part that didn't run was not dirty).
+    val closeEditor = (gridPart == null || gridLanded) && (cuePart == null || cueLanded)
+    return EditorSaveComposition(nextEdit, statusLine, closeEditor, gridLanded, cueLanded)
 }
 
 /**

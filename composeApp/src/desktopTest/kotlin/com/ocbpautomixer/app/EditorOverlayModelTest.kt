@@ -2,12 +2,16 @@ package com.ocbpautomixer.app
 
 import com.ocbpautomixer.app.ui.editor.EditorCursor
 import com.ocbpautomixer.app.ui.editor.EditorCloseOutcome
+import com.ocbpautomixer.app.ui.editor.EditorCueEdit
+import com.ocbpautomixer.app.ui.editor.EditorCueMarker
+import com.ocbpautomixer.app.ui.editor.EditorCueSetResult
 import com.ocbpautomixer.app.ui.editor.EditorEditState
 import com.ocbpautomixer.app.ui.editor.EditorGridElement
 import com.ocbpautomixer.app.ui.editor.EditorGridSpan
 import com.ocbpautomixer.app.ui.editor.EditorPhraseBlock
 import com.ocbpautomixer.app.ui.editor.EditorPresentation
 import com.ocbpautomixer.app.ui.editor.EditorSaveAdoption
+import com.ocbpautomixer.app.ui.editor.EditorSaveComposition
 import com.ocbpautomixer.app.ui.editor.EditorSuggestion
 import com.ocbpautomixer.app.ui.editor.EditorViewportMath
 import com.ocbpautomixer.app.ui.editor.buildEditorSnapshot
@@ -16,6 +20,12 @@ import com.ocbpautomixer.app.ui.editor.editorAuditionConfirmCopy
 import com.ocbpautomixer.app.ui.editor.editorAuditionPlan
 import com.ocbpautomixer.app.ui.editor.editorCloseRequest
 import com.ocbpautomixer.app.ui.editor.editorClosesOn
+import com.ocbpautomixer.app.ui.editor.editorComposeSaveOutcome
+import com.ocbpautomixer.app.ui.editor.editorCueFlagLabel
+import com.ocbpautomixer.app.ui.editor.editorCueMarker
+import com.ocbpautomixer.app.ui.editor.editorCueMarkerDescription
+import com.ocbpautomixer.app.ui.editor.editorCueSaveAdoption
+import com.ocbpautomixer.app.ui.editor.editorCueSetStatus
 import com.ocbpautomixer.app.ui.editor.editorPresentation
 import com.ocbpautomixer.app.ui.editor.editorPreviewBlocks
 import com.ocbpautomixer.app.ui.editor.editorRecursor
@@ -29,6 +39,7 @@ import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
 import com.ocbpautomixer.core.analysis.OwnerCalibrationPrimitive
+import com.ocbpautomixer.core.analysis.OwnerCueDoc
 import com.ocbpautomixer.core.analysis.OwnerGridCalibrationDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
 import com.ocbpautomixer.core.analysis.SuggestCandidate
@@ -271,6 +282,7 @@ class EditorOverlayModelTest {
         outroDoc: List<Byte>? = null,
         ownerDoc: List<Byte>? = null,
         suggestDoc: List<Byte>? = null,
+        cueDoc: List<Byte>? = null,
     ) = AnalysisResult(
         analysisVersion = AnalysisResult.CURRENT_VERSION,
         bpm = 128f,
@@ -281,6 +293,7 @@ class EditorOverlayModelTest {
         phraseMapDoc = phraseDoc,
         outroAnatomyDoc = outroDoc,
         ownerGridCalibrationDoc = ownerDoc,
+        ownerCueDoc = cueDoc,
         suggestCandidatesDoc = suggestDoc,
     )
 
@@ -712,7 +725,6 @@ class EditorOverlayModelTest {
     fun `a dead session handles nothing - no status, no baseline, no close`() {
         val adoption = editorSaveAdoption(
             edit = savedEdit,
-            snapshotGridTotalFrames = sampleHeadSpan.totalFrames,
             outcome = OwnerDocumentOutcome.Saved,
             sessionUnchanged = false,
             sameEditInstance = true,
@@ -721,13 +733,12 @@ class EditorOverlayModelTest {
         // The dead-session skip is total: it applies to every outcome shape, not just Saved.
         assertEquals(
             EditorSaveAdoption(null, null, false),
-            editorSaveAdoption(savedEdit, sampleHeadSpan.totalFrames, OwnerDocumentOutcome.Discarded, false, true),
+            editorSaveAdoption(savedEdit, OwnerDocumentOutcome.Discarded, false, true),
         )
         assertEquals(
             EditorSaveAdoption(null, null, false),
             editorSaveAdoption(
                 savedEdit,
-                sampleHeadSpan.totalFrames,
                 OwnerDocumentOutcome.Rejected(OwnerDocumentOutcome.Rejected.Reason.INTERVAL_BOUND),
                 false,
                 false,
@@ -739,7 +750,6 @@ class EditorOverlayModelTest {
     fun `a Saved outcome adopts the candidate as the baseline and closes`() {
         val adoption = editorSaveAdoption(
             edit = savedEdit,
-            snapshotGridTotalFrames = sampleHeadSpan.totalFrames,
             outcome = OwnerDocumentOutcome.Saved,
             sessionUnchanged = true,
             sameEditInstance = true,
@@ -758,7 +768,6 @@ class EditorOverlayModelTest {
     fun `a Saved outcome keeps interim newer edits and asks for a second save`() {
         val adoption = editorSaveAdoption(
             edit = savedEdit,
-            snapshotGridTotalFrames = sampleHeadSpan.totalFrames,
             outcome = OwnerDocumentOutcome.Saved,
             sessionUnchanged = true,
             sameEditInstance = false,
@@ -777,13 +786,15 @@ class EditorOverlayModelTest {
                 "This track's grid is gone — re-analyze it first.",
             OwnerDocumentOutcome.Rejected.Reason.MALFORMED_REQUEST to
                 "That calibration can't be applied — adjust it and save again.",
+            // Story 8.5: the reserved placeholder is gone — the grid part speaks the real cue
+            // line for the cue-only reason (unreachable from a calibration save, honest if ever
+            // surfaced).
             OwnerDocumentOutcome.Rejected.Reason.PRE_ANCHOR to
-                "That calibration can't be applied — adjust it and save again.",
+                "Cue sits before bar 1 — set bar 1 first.",
         )
         for ((reason, line) in lines) {
             val adoption = editorSaveAdoption(
                 edit = savedEdit,
-                snapshotGridTotalFrames = sampleHeadSpan.totalFrames,
                 outcome = OwnerDocumentOutcome.Rejected(reason),
                 sessionUnchanged = true,
                 sameEditInstance = true,
@@ -796,7 +807,6 @@ class EditorOverlayModelTest {
     fun `a Discarded outcome keeps the edits with its retry line and never closes`() {
         val adoption = editorSaveAdoption(
             edit = savedEdit,
-            snapshotGridTotalFrames = sampleHeadSpan.totalFrames,
             outcome = OwnerDocumentOutcome.Discarded,
             sessionUnchanged = true,
             sameEditInstance = true,
@@ -805,6 +815,38 @@ class EditorOverlayModelTest {
             EditorSaveAdoption(nextEdit = null, statusLine = "The track changed while saving — try again.", closeEditor = false),
             adoption,
         )
+    }
+
+    @Test
+    fun `a thrown grid write surfaces its per-part retry line and keeps the edits`() {
+        val adoption = editorSaveAdoption(
+            edit = savedEdit,
+            outcome = null,
+            sessionUnchanged = true,
+            sameEditInstance = true,
+        )
+        assertEquals(
+            EditorSaveAdoption(nextEdit = null, statusLine = "Couldn't save the calibration — try again.", closeEditor = false),
+            adoption,
+        )
+    }
+
+    @Test
+    fun `a landed grid save preserves the pending cue edit - the cue write is still to come`() {
+        val edit = (savedEdit.setCueAt(90_000L, savedEdit.candidateSpan(sampleHeadSpan.totalFrames)) as EditorCueSetResult.Applied).edit
+        assertTrue(edit.dirty)
+        assertTrue(edit.cueDirty)
+        val adoption = editorSaveAdoption(
+            edit = edit,
+            outcome = OwnerDocumentOutcome.Saved,
+            sessionUnchanged = true,
+            sameEditInstance = true,
+        )
+        val next = adoption.nextEdit!!
+        assertEquals("the candidate grid is the new baseline", edit.candidateAnchorFrame, next.baselineAnchorFrame)
+        assertFalse(next.dirty)
+        assertEquals("the pending cue passes through untouched", EditorCueEdit.Set(90_000L), next.pendingCue)
+        assertTrue(next.cueDirty)
     }
 
     // --- Review 2026-11-11 (t): the audition transient grid, pure --------------------------------
@@ -1017,5 +1059,502 @@ class EditorOverlayModelTest {
         assertEquals(edit, edit.applySuggestedAnchor(sampleHeadSpan.totalFrames, sampleHeadSpan.totalFrames))
         assertFalse(edit.dirty)
         assertEquals("the anchor's own position is no move at all", edit, edit.applySuggestedAnchor(0L, sampleHeadSpan.totalFrames))
+    }
+
+    // --- Story 8.5: the cue snapshot decode (presence-gated, fail-closed) ------------------------
+
+    /** A saved cue document on the fixture lattice (exact frame + the bar-5 snapped reading). */
+    private fun cueDocBytes(exactFrame: Long, snappedBarFrame: Long? = 360_000L, barIndex: Long? = 5L) =
+        OwnerCueDoc.encode(
+            OwnerCueDoc(
+                exactFrame = exactFrame,
+                snappedBarFrame = snappedBarFrame,
+                barIndex = barIndex,
+            ),
+        )
+
+    @Test
+    fun `snapshot carries the saved cue's exact frame as the cue baseline`() {
+        val snapshot = buildEditorSnapshot(7L, "T", fullAnalysis(cueDoc = cueDocBytes(360_000L)))!!
+        assertEquals(360_000L, snapshot.cueFrame)
+        assertTrue("the cue is an owner doc — the badge reads OWNER SET", snapshot.ownerSet)
+        assertFalse("no calibration — the badge's grid half stays off", snapshot.ownerGridSet)
+    }
+
+    @Test
+    fun `a degenerate pre-anchor cue doc still carries its exact frame`() {
+        // The writer's degenerate re-snap keeps the doc with a null reading (an honest
+        // "before bar 1") — the editor still knows the exact frame (and shows the bare CUE flag).
+        val snapshot = buildEditorSnapshot(7L, "T", fullAnalysis(cueDoc = cueDocBytes(48_000L, snappedBarFrame = null, barIndex = null)))!!
+        assertEquals(48_000L, snapshot.cueFrame)
+        assertTrue(snapshot.ownerSet)
+    }
+
+    @Test
+    fun `a corrupt or out-of-span cue doc decodes fail-closed to absent`() {
+        assertNull("corrupt bytes", buildEditorSnapshot(7L, "T", fullAnalysis(cueDoc = listOf<Byte>(1, 2, 3)))!!.cueFrame)
+        assertNull("at the verified end — out of span", buildEditorSnapshot(7L, "T", fullAnalysis(cueDoc = cueDocBytes(7_200_000L)))!!.cueFrame)
+        assertNull("past the verified end", buildEditorSnapshot(7L, "T", fullAnalysis(cueDoc = cueDocBytes(9_000_000L)))!!.cueFrame)
+        // Review round 3: a NEGATIVE exact frame (valid reading fields) is out-of-span "before 0"
+        // — the decode's own `exactFrame >= 0` invariant rejects it first, the span gate would
+        // too; either way the editor sees absent.
+        assertNull(
+            "negative exact frame",
+            buildEditorSnapshot(7L, "T", fullAnalysis(cueDoc = cueDocBytes(-1L)))!!.cueFrame,
+        )
+        val negative = buildEditorSnapshot(7L, "T", fullAnalysis(cueDoc = cueDocBytes(-1L)))!!
+        assertFalse("the badge halves stay off", negative.ownerSet)
+        assertFalse(negative.ownerGridSet)
+        // An out-of-span cue is absent to the editor in EVERY respect — a cue-only row reads ENGINE.
+        val absent = buildEditorSnapshot(7L, "T", fullAnalysis(cueDoc = cueDocBytes(7_200_000L)))!!
+        assertFalse(absent.ownerSet)
+        assertFalse(absent.ownerGridSet)
+    }
+
+    @Test
+    fun `ownerSet reads owner-docs-present across the grid and cue halves`() {
+        val neither = buildEditorSnapshot(7L, "T", fullAnalysis())!!
+        assertFalse(neither.ownerSet)
+        assertFalse(neither.ownerGridSet)
+        assertNull(neither.cueFrame)
+        val cueOnly = buildEditorSnapshot(7L, "T", fullAnalysis(cueDoc = cueDocBytes(360_000L)))!!
+        assertTrue(cueOnly.ownerSet)
+        assertFalse(cueOnly.ownerGridSet)
+        val gridOnly = buildEditorSnapshot(
+            7L,
+            "T",
+            fullAnalysis(ownerDoc = OwnerGridCalibrationDoc.encode(OwnerGridCalibrationDoc(anchorFrame = 90_000L, intervalFrames = 22_500L))),
+        )!!
+        assertTrue(gridOnly.ownerSet)
+        assertTrue(gridOnly.ownerGridSet)
+        assertNull(gridOnly.cueFrame)
+        val both = buildEditorSnapshot(
+            7L,
+            "T",
+            fullAnalysis(
+                ownerDoc = OwnerGridCalibrationDoc.encode(OwnerGridCalibrationDoc(anchorFrame = 90_000L, intervalFrames = 22_500L)),
+                cueDoc = cueDocBytes(360_000L),
+            ),
+        )!!
+        assertTrue(both.ownerSet)
+        assertTrue(both.ownerGridSet)
+        assertEquals(360_000L, both.cueFrame)
+    }
+
+    // --- Story 8.5: the cue edit state (SET / CLEAR / revert / grid-edit coexistence) -------------
+
+    @Test
+    fun `setCueAt creates the pending cue whose reading is the containing bar`() {
+        val applied = cleanEdit().setCueAt(360_500L, sampleHeadSpan) as EditorCueSetResult.Applied
+        assertEquals("360_500 sits in bar 5 (containing line 360_000)", 5L, applied.barNumber)
+        assertEquals(EditorCueEdit.Set(360_500L), applied.edit.pendingCue)
+        assertEquals("the EXACT frame is retained, never snapped", 360_500L, applied.edit.effectiveCueFrame)
+        assertTrue(applied.edit.cueDirty)
+        assertTrue(applied.edit.hasUnsavedEdits)
+        assertFalse("the grid is untouched — dirty stays grid-only", applied.edit.dirty)
+    }
+
+    @Test
+    fun `setCueAt refuses a frame before candidate bar 1 and creates no cue`() {
+        val edit = cleanEdit(anchoredSpan)
+        assertEquals(EditorCueSetResult.PreAnchor, edit.setCueAt(48_000L, anchoredSpan))
+        assertNull(edit.pendingCue)
+        assertFalse(edit.cueDirty)
+        assertFalse(edit.hasUnsavedEdits)
+    }
+
+    @Test
+    fun `a second SET CUE replaces the pending cue - one per track`() {
+        val first = cleanEdit().setCueAt(90_000L, sampleHeadSpan) as EditorCueSetResult.Applied
+        val second = first.edit.setCueAt(180_000L, sampleHeadSpan) as EditorCueSetResult.Applied
+        assertEquals(EditorCueEdit.Set(180_000L), second.edit.pendingCue)
+        assertEquals(3L, second.barNumber)
+        assertTrue("the newer pending cue replaced the first (nothing accumulated)", first.edit != second.edit)
+    }
+
+    @Test
+    fun `a re-set at the pending exact frame is an honest no-op`() {
+        val once = (cleanEdit().setCueAt(90_000L, sampleHeadSpan) as EditorCueSetResult.Applied).edit
+        val twice = (once.setCueAt(90_000L, sampleHeadSpan) as EditorCueSetResult.Applied).edit
+        assertEquals("the caller claims nothing — the state did not change", once, twice)
+    }
+
+    @Test
+    fun `clearedCue removes a cue and is a no-op when none exists`() {
+        val withCue = EditorEditState.of(sampleHeadSpan, cueFrame = 360_000L)
+        val cleared = withCue.clearedCue()!!
+        assertEquals(EditorCueEdit.Cleared, cleared.pendingCue)
+        assertNull(cleared.effectiveCueFrame)
+        assertTrue(cleared.cueDirty)
+        assertFalse("the grid is untouched", cleared.dirty)
+        assertNull("already cleared — no further edit", cleared.clearedCue())
+        assertNull("no cue at all — nothing to clear (the disabled button's no-op)", cleanEdit().clearedCue())
+    }
+
+    @Test
+    fun `cueDirty is false when the pending set matches the saved baseline`() {
+        val edit = EditorEditState.of(sampleHeadSpan, cueFrame = 90_000L)
+        val reset = (edit.setCueAt(90_000L, sampleHeadSpan) as EditorCueSetResult.Applied).edit
+        assertEquals(90_000L, reset.effectiveCueFrame)
+        assertFalse("the effective cue equals the saved baseline — nothing unsaved", reset.cueDirty)
+        assertFalse(reset.hasUnsavedEdits)
+    }
+
+    @Test
+    fun `revert restores the cue baseline together with the grid`() {
+        val edit = EditorEditState.of(sampleHeadSpan, cueFrame = 360_000L).nudgeBars(1L, sampleHeadSpan.totalFrames)
+        val withCue = (edit.setCueAt(90_000L, edit.candidateSpan(sampleHeadSpan.totalFrames)) as EditorCueSetResult.Applied).edit
+        assertTrue(withCue.hasUnsavedEdits)
+        val reverted = withCue.reverted()
+        assertEquals(EditorEditState.of(sampleHeadSpan, cueFrame = 360_000L), reverted)
+        assertEquals("the saved cue speaks again", 360_000L, reverted.effectiveCueFrame)
+        assertFalse(reverted.cueDirty)
+        assertFalse(reverted.dirty)
+    }
+
+    @Test
+    fun `grid edits keep the pending cue - the exact frame never moves`() {
+        val withCue = (cleanEdit().setCueAt(360_500L, sampleHeadSpan) as EditorCueSetResult.Applied).edit
+        val nudged = withCue.nudgeBars(1L, sampleHeadSpan.totalFrames)
+        assertEquals(EditorCueEdit.Set(360_500L), nudged.pendingCue)
+        assertEquals(360_500L, nudged.effectiveCueFrame)
+        assertTrue(nudged.dirty)
+        assertTrue(nudged.cueDirty)
+    }
+
+    @Test
+    fun `a cue-only edit sends no audition transient - the grid-only rule holds`() {
+        val cueOnly = (cleanEdit().setCueAt(90_000L, sampleHeadSpan) as EditorCueSetResult.Applied).edit
+        assertTrue(cueOnly.cueDirty)
+        assertFalse(cueOnly.dirty)
+        assertNull("audition byte-identical: no transient rides a cue-only edit", editorTransientGrid(cueOnly, dirty = cueOnly.dirty))
+    }
+
+    // --- Story 8.5: the cue marker's render data (the live-lattice reading) -----------------------
+
+    @Test
+    fun `the cue marker derives the containing bar line on the live lattice`() {
+        val marker = editorCueMarker(360_500L, sampleHeadSpan)
+        assertEquals(360_000L, marker.frame)
+        assertEquals(5L, marker.barNumber)
+        assertEquals("the exact frame is carried untouched", 360_500L, marker.exactFrame)
+    }
+
+    @Test
+    fun `the cue marker re-derives with the lattice while the exact frame stays`() {
+        // The candidate anchor moves half a bar earlier: the same exact frame now sits in bar 4
+        // (containing line 318_000) — the displayed reading follows the lattice, the frame never
+        // moves (the frozen rule 8.2's reSnappedCueBytes applies to the stored doc).
+        val moved = sampleHeadSpan.copy(anchorFrame = 48_000L)
+        val marker = editorCueMarker(360_500L, moved)
+        assertEquals(318_000L, marker.frame)
+        assertEquals(4L, marker.barNumber)
+        assertEquals(360_500L, marker.exactFrame)
+    }
+
+    @Test
+    fun `a pre-anchor cue marker holds the exact frame with no bar reading`() {
+        val marker = editorCueMarker(48_000L, anchoredSpan)
+        assertEquals(48_000L, marker.frame)
+        assertNull(marker.barNumber)
+        assertEquals("CUE", editorCueFlagLabel(marker))
+        assertEquals("cue marker before bar 1, owner set", editorCueMarkerDescription(marker))
+    }
+
+    @Test
+    fun `the cue flag status and description carry the bar reading`() {
+        val marker = editorCueMarker(360_500L, sampleHeadSpan)
+        assertEquals("CUE \u00B7 BAR 5", editorCueFlagLabel(marker))
+        assertEquals("cue marker at bar 5, owner set", editorCueMarkerDescription(marker))
+        assertEquals("Cue set at bar 5.", editorCueSetStatus(5L))
+    }
+
+    // --- Story 8.5: the cue-side adoption + the two-part composition (the adoption matrix) --------
+
+    /** A grid-dirty edit carrying a pending cue — the two-part save's captured state. */
+    private val gridAndCueEdit: EditorEditState
+        get() {
+            val nudged = cleanEdit().nudgeBars(1L, sampleHeadSpan.totalFrames)
+            return (nudged.setCueAt(90_000L, nudged.candidateSpan(sampleHeadSpan.totalFrames)) as EditorCueSetResult.Applied).edit
+        }
+
+    /** A grid-CLEAN edit carrying a pending cue — the cue-only save's captured state. */
+    private val cueOnlyEdit: EditorEditState
+        get() = (cleanEdit().setCueAt(90_000L, sampleHeadSpan) as EditorCueSetResult.Applied).edit
+
+    @Test
+    fun `a dead session handles nothing for the cue write`() {
+        assertEquals(
+            EditorSaveAdoption(null, null, false),
+            editorCueSaveAdoption(cueOnlyEdit, OwnerDocumentOutcome.Saved, sessionUnchanged = false, sameEditInstance = true),
+        )
+    }
+
+    @Test
+    fun `a landed cue save adopts the effective cue as the saved baseline and closes`() {
+        val adoption = editorCueSaveAdoption(cueOnlyEdit, OwnerDocumentOutcome.Saved, sessionUnchanged = true, sameEditInstance = true)
+        val next = adoption.nextEdit!!
+        assertEquals(90_000L, next.baselineCueFrame)
+        assertNull(next.pendingCue)
+        assertFalse(next.cueDirty)
+        assertFalse("the grid part stays as it was (clean)", next.dirty)
+        assertEquals("Cue saved — applies on the track's next load.", adoption.statusLine)
+        assertTrue(adoption.closeEditor)
+    }
+
+    @Test
+    fun `a landed cue clear adopts the absent baseline`() {
+        val cleared = EditorEditState.of(sampleHeadSpan, cueFrame = 360_000L).clearedCue()!!
+        val adoption = editorCueSaveAdoption(cleared, OwnerDocumentOutcome.Saved, sessionUnchanged = true, sameEditInstance = true)
+        val next = adoption.nextEdit!!
+        assertNull(next.baselineCueFrame)
+        assertNull(next.pendingCue)
+        assertFalse(next.cueDirty)
+        assertTrue(adoption.closeEditor)
+    }
+
+    @Test
+    fun `a landed cue save keeps newer cue edits and asks for a second save`() {
+        val adoption = editorCueSaveAdoption(cueOnlyEdit, OwnerDocumentOutcome.Saved, sessionUnchanged = true, sameEditInstance = false)
+        assertNull(adoption.nextEdit)
+        assertEquals("Saved — newer edits kept, save again to include them.", adoption.statusLine)
+        assertFalse(adoption.closeEditor)
+    }
+
+    @Test
+    fun `every cue rejection and a thrown write keep the cue edit with its line`() {
+        val lines = mapOf<OwnerDocumentOutcome?, String>(
+            null to "Couldn't save the cue — try again.",
+            OwnerDocumentOutcome.Discarded to "The track changed while saving — try again.",
+            OwnerDocumentOutcome.Rejected(OwnerDocumentOutcome.Rejected.Reason.PRE_ANCHOR) to
+                "Cue sits before bar 1 — set bar 1 first.",
+            OwnerDocumentOutcome.Rejected(OwnerDocumentOutcome.Rejected.Reason.NO_EFFECTIVE_GRID) to
+                "This track's grid is gone — re-analyze it first.",
+        )
+        for ((outcome, line) in lines) {
+            val adoption = editorCueSaveAdoption(cueOnlyEdit, outcome, sessionUnchanged = true, sameEditInstance = true)
+            assertEquals("outcome $outcome retains the cue edit", EditorSaveAdoption(nextEdit = null, statusLine = line, closeEditor = false), adoption)
+        }
+    }
+
+    @Test
+    fun `cue-only save lands - the cue line closes and the cue baseline adopts`() {
+        val composed = editorComposeSaveOutcome(
+            edit = cueOnlyEdit,
+            sessionUnchanged = true,
+            sameEditInstance = true,
+            gridRan = false,
+            gridOutcome = null,
+            cueRan = true,
+            cueOutcome = OwnerDocumentOutcome.Saved,
+        )
+        val next = composed.nextEdit!!
+        assertEquals(90_000L, next.baselineCueFrame)
+        assertNull(next.pendingCue)
+        assertFalse(next.hasUnsavedEdits)
+        assertEquals("Cue saved — applies on the track's next load.", composed.statusLine)
+        assertTrue(composed.closeEditor)
+        assertFalse(composed.gridLanded)
+        assertTrue(composed.cueLanded)
+    }
+
+    @Test
+    fun `cue-only rejection keeps the editor open with its line`() {
+        val composed = editorComposeSaveOutcome(
+            edit = cueOnlyEdit,
+            sessionUnchanged = true,
+            sameEditInstance = true,
+            gridRan = false,
+            gridOutcome = null,
+            cueRan = true,
+            cueOutcome = OwnerDocumentOutcome.Rejected(OwnerDocumentOutcome.Rejected.Reason.PRE_ANCHOR),
+        )
+        assertNull(composed.nextEdit)
+        assertEquals("Cue sits before bar 1 — set bar 1 first.", composed.statusLine)
+        assertFalse(composed.closeEditor)
+        assertFalse(composed.cueLanded)
+    }
+
+    @Test
+    fun `grid-only save lands - the 8-3 path through the composition`() {
+        val gridEdit = cleanEdit().nudgeBars(1L, sampleHeadSpan.totalFrames)
+        val composed = editorComposeSaveOutcome(
+            edit = gridEdit,
+            sessionUnchanged = true,
+            sameEditInstance = true,
+            gridRan = true,
+            gridOutcome = OwnerDocumentOutcome.Saved,
+            cueRan = false,
+            cueOutcome = null,
+        )
+        val next = composed.nextEdit!!
+        assertEquals(gridEdit.candidateAnchorFrame, next.baselineAnchorFrame)
+        assertNull(next.baselineCueFrame)
+        assertFalse(next.hasUnsavedEdits)
+        assertEquals("Grid calibrated — applies on the track's next load.", composed.statusLine)
+        assertTrue(composed.closeEditor)
+    }
+
+    @Test
+    fun `both parts land - the combined line closes and both baselines adopt`() {
+        val composed = editorComposeSaveOutcome(
+            edit = gridAndCueEdit,
+            sessionUnchanged = true,
+            sameEditInstance = true,
+            gridRan = true,
+            gridOutcome = OwnerDocumentOutcome.Saved,
+            cueRan = true,
+            cueOutcome = OwnerDocumentOutcome.Saved,
+        )
+        val next = composed.nextEdit!!
+        assertEquals("the candidate grid is the baseline", gridAndCueEdit.candidateAnchorFrame, next.baselineAnchorFrame)
+        assertEquals("the pending cue is the saved baseline", 90_000L, next.baselineCueFrame)
+        assertNull(next.pendingCue)
+        assertFalse(next.hasUnsavedEdits)
+        assertEquals("Grid and cue saved — applies on the track's next load.", composed.statusLine)
+        assertTrue(composed.closeEditor)
+        assertTrue(composed.gridLanded && composed.cueLanded)
+    }
+
+    @Test
+    fun `grid lands but the cue fails - the cue line shows and the grid baseline still adopts`() {
+        val composed = editorComposeSaveOutcome(
+            edit = gridAndCueEdit,
+            sessionUnchanged = true,
+            sameEditInstance = true,
+            gridRan = true,
+            gridOutcome = OwnerDocumentOutcome.Saved,
+            cueRan = true,
+            cueOutcome = OwnerDocumentOutcome.Discarded,
+        )
+        val next = composed.nextEdit!!
+        assertEquals("a landed grid adopts its baseline even when the cue part failed", gridAndCueEdit.candidateAnchorFrame, next.baselineAnchorFrame)
+        assertEquals("the cue edit is retained", EditorCueEdit.Set(90_000L), next.pendingCue)
+        assertFalse("the landed grid part's dirty cleared", next.dirty)
+        assertTrue("the retained cue edit stays dirty", next.cueDirty)
+        assertTrue(next.hasUnsavedEdits)
+        assertEquals("The track changed while saving — try again.", composed.statusLine)
+        assertFalse(composed.closeEditor)
+        assertTrue(composed.gridLanded)
+        assertFalse(composed.cueLanded)
+    }
+
+    @Test
+    fun `grid fails but the cue lands - the grid line wins and the cue baseline still adopts`() {
+        val composed = editorComposeSaveOutcome(
+            edit = gridAndCueEdit,
+            sessionUnchanged = true,
+            sameEditInstance = true,
+            gridRan = true,
+            gridOutcome = OwnerDocumentOutcome.Rejected(OwnerDocumentOutcome.Rejected.Reason.INTERVAL_BOUND),
+            cueRan = true,
+            cueOutcome = OwnerDocumentOutcome.Saved,
+        )
+        val next = composed.nextEdit!!
+        assertEquals("the grid edit is retained — the grid write never landed", gridAndCueEdit.candidateAnchorFrame, next.candidateAnchorFrame)
+        assertEquals("the grid baseline is unchanged", 0L, next.baselineAnchorFrame)
+        assertEquals("a landed cue adopts its baseline even when the grid part failed", 90_000L, next.baselineCueFrame)
+        assertNull(next.pendingCue)
+        assertTrue("the grid stays dirty", next.dirty)
+        assertFalse(next.cueDirty)
+        assertEquals("the grid part's line wins on its failure", "That interval is outside the two percent stretch bound.", composed.statusLine)
+        assertFalse(composed.closeEditor)
+        assertFalse(composed.gridLanded)
+        assertTrue(composed.cueLanded)
+    }
+
+    @Test
+    fun `a thrown grid write still lets the cue write land with the grid line winning`() {
+        val composed = editorComposeSaveOutcome(
+            edit = gridAndCueEdit,
+            sessionUnchanged = true,
+            sameEditInstance = true,
+            gridRan = true,
+            gridOutcome = null,
+            cueRan = true,
+            cueOutcome = OwnerDocumentOutcome.Saved,
+        )
+        assertEquals("Couldn't save the calibration — try again.", composed.statusLine)
+        val next = composed.nextEdit!!
+        assertEquals("the landed cue still adopts its baseline", 90_000L, next.baselineCueFrame)
+        assertTrue(next.dirty)
+        assertFalse(composed.closeEditor)
+        assertFalse(composed.gridLanded)
+        assertTrue(composed.cueLanded)
+    }
+
+    @Test
+    fun `newer edits keep everything - the newer-edits line with no adoption but the badge counts`() {
+        val composed = editorComposeSaveOutcome(
+            edit = gridAndCueEdit,
+            sessionUnchanged = true,
+            sameEditInstance = false,
+            gridRan = true,
+            gridOutcome = OwnerDocumentOutcome.Saved,
+            cueRan = false,
+            cueOutcome = null,
+        )
+        assertNull(composed.nextEdit)
+        assertEquals("Saved — newer edits kept, save again to include them.", composed.statusLine)
+        assertFalse(composed.closeEditor)
+        assertTrue("the landed write counts for the badge even when the adoption was suppressed", composed.gridLanded)
+        assertFalse(composed.cueLanded)
+    }
+
+    @Test
+    fun `a replaced instance with the grid landed and the cue failed keeps the cue line`() {
+        // The pure contract: a ran-and-FAILED part has nothing landed from it, so its own line
+        // wins over the newer-edits line even inside the replaced-instance branch — and no
+        // landed write ever adopts over the replaced instance (nextEdit stays null either way).
+        val composed = editorComposeSaveOutcome(
+            edit = gridAndCueEdit,
+            sessionUnchanged = true,
+            sameEditInstance = false,
+            gridRan = true,
+            gridOutcome = OwnerDocumentOutcome.Saved,
+            cueRan = true,
+            cueOutcome = OwnerDocumentOutcome.Discarded,
+        )
+        assertNull(composed.nextEdit)
+        assertEquals("The track changed while saving — try again.", composed.statusLine)
+        assertFalse(composed.closeEditor)
+        assertTrue(composed.gridLanded)
+        assertFalse(composed.cueLanded)
+    }
+
+    @Test
+    fun `a replaced instance with the grid failed and the cue landed keeps the grid line`() {
+        // The mirror: the failed GRID part's line wins (the compose's line priority) while the
+        // landed cue still counts for the badge — never a misleading "newer edits kept".
+        val composed = editorComposeSaveOutcome(
+            edit = gridAndCueEdit,
+            sessionUnchanged = true,
+            sameEditInstance = false,
+            gridRan = true,
+            gridOutcome = OwnerDocumentOutcome.Rejected(OwnerDocumentOutcome.Rejected.Reason.INTERVAL_BOUND),
+            cueRan = true,
+            cueOutcome = OwnerDocumentOutcome.Saved,
+        )
+        assertNull(composed.nextEdit)
+        assertEquals("That interval is outside the two percent stretch bound.", composed.statusLine)
+        assertFalse(composed.closeEditor)
+        assertFalse(composed.gridLanded)
+        assertTrue(composed.cueLanded)
+    }
+
+    @Test
+    fun `a dead session handles nothing across both parts`() {
+        assertEquals(
+            EditorSaveComposition(null, null, false, gridLanded = false, cueLanded = false),
+            editorComposeSaveOutcome(
+                edit = gridAndCueEdit,
+                sessionUnchanged = false,
+                sameEditInstance = true,
+                gridRan = true,
+                gridOutcome = OwnerDocumentOutcome.Saved,
+                cueRan = true,
+                cueOutcome = OwnerDocumentOutcome.Saved,
+            ),
+        )
     }
 }

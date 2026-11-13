@@ -32,19 +32,25 @@ import androidx.compose.ui.unit.dp
 import com.ocbpautomixer.app.ui.UiColors
 import com.ocbpautomixer.app.ui.UiTheme
 import com.ocbpautomixer.app.ui.editor.EditorCursor
+import com.ocbpautomixer.app.ui.editor.EditorCueEdit
+import com.ocbpautomixer.app.ui.editor.EditorCueSetResult
 import com.ocbpautomixer.app.ui.editor.EditorEditState
 import com.ocbpautomixer.app.ui.editor.EditorGridSpan
 import com.ocbpautomixer.app.ui.editor.EditorOverlay
 import com.ocbpautomixer.app.ui.editor.EditorSuggestion
 import com.ocbpautomixer.app.ui.editor.EditorViewportMath
+import com.ocbpautomixer.app.ui.editor.EDITOR_CUE_CLEARED_LINE
+import com.ocbpautomixer.app.ui.editor.EDITOR_CUE_PRE_ANCHOR_LINE
 import com.ocbpautomixer.app.ui.editor.EDITOR_SUGGEST_EMPTY_COPY
 import com.ocbpautomixer.app.ui.editor.buildEditorSnapshot
 import com.ocbpautomixer.app.ui.editor.editorAnchorSelection
+import com.ocbpautomixer.app.ui.editor.editorCueSetStatus
 import com.ocbpautomixer.app.ui.editor.editorEntryColors
 import com.ocbpautomixer.core.analysis.AnalysisResult
 import com.ocbpautomixer.core.analysis.BeatGrid
 import com.ocbpautomixer.core.analysis.OutroAnatomyDoc
 import com.ocbpautomixer.core.analysis.OwnerCalibrationPrimitive
+import com.ocbpautomixer.core.analysis.OwnerCueDoc
 import com.ocbpautomixer.core.analysis.OwnerGridCalibrationDoc
 import com.ocbpautomixer.core.analysis.PhraseMapDoc
 import com.ocbpautomixer.core.analysis.SuggestCandidate
@@ -57,6 +63,7 @@ import com.ocbpautomixer.core.metadata.LibraryTrack
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -85,6 +92,9 @@ class EditorOverlayTest {
         anchorFrame: Long = 0L,
         owner: Boolean = false,
         suggestions: Boolean = false,
+        cue: Boolean = false,
+        /** Story 8.5 (review round 3): a saved DEGENERATE pre-anchor cue (exact frame held, null reading). */
+        degenerateCue: Boolean = false,
     ): com.ocbpautomixer.app.ui.editor.EditorSnapshot {
         val analysis = AnalysisResult(
             analysisVersion = AnalysisResult.CURRENT_VERSION,
@@ -124,6 +134,14 @@ class EditorOverlayTest {
                 OwnerGridCalibrationDoc.encode(OwnerGridCalibrationDoc(anchorFrame = 90_000L, intervalFrames = 22_500L))
             } else {
                 null
+            },
+            // Story 8.5: a saved owner cue at the bar-5 line (frame 360_000) with its snapped reading.
+            ownerCueDoc = when {
+                // Review round 3: the DEGENERATE pre-anchor shape — the writer keeps the doc with
+                // a null snapped reading; the editor must still read the row as cued.
+                degenerateCue -> OwnerCueDoc.encode(OwnerCueDoc(exactFrame = 48_000L))
+                cue -> OwnerCueDoc.encode(OwnerCueDoc(exactFrame = 360_000L, snappedBarFrame = 360_000L, barIndex = 5L))
+                else -> null
             },
             // Story 8.4: a persisted Suggest document — two mass-qualified scan bars on the fixture
             // lattice (bar 2 at 90_000, bar 6 at 450_000) plus the steady-start line (bar 5).
@@ -166,12 +184,15 @@ class EditorOverlayTest {
     /**
      * Renders the overlay wired the way App.kt wires it: a hoisted [EditorEditState] the
      * callbacks mutate through the same pure transforms, plus the reactive owner-badge presence
-     * App ORs with its own save-landed flag. Wide enough that all three primitive sub-clusters
-     * fit without the horizontal scroll (the mockup's sheet proportions).
+     * App ORs with its own save-landed flag and the booth-voice status slot App claims. Wide
+     * enough that all three primitive sub-clusters fit without the horizontal scroll (the
+     * mockup's sheet proportions).
      */
     private class EditableHarness(
         val edit: MutableState<EditorEditState>,
         val ownerSet: MutableState<Boolean>,
+        /** Story 8.5: the status line slot — the cue callbacks claim it exactly like App's. */
+        val status: MutableState<String?>,
     )
 
     private fun renderEditableEditor(
@@ -183,15 +204,16 @@ class EditorOverlayTest {
         auditionedCursors.clear()
         auditionedSuggestionFrames.clear()
         appliedSuggestions.clear()
-        val edit = mutableStateOf(EditorEditState.of(snapshot.grid))
+        val edit = mutableStateOf(EditorEditState.of(snapshot.grid, snapshot.cueFrame))
         val ownerSet = mutableStateOf(snapshot.ownerSet)
+        val status = mutableStateOf<String?>(statusLine)
         rule.setContent {
             UiTheme {
                 Box(Modifier.width(1220.dp).height(800.dp)) {
                     EditorOverlay(
                         snapshot = snapshot,
                         edit = edit.value,
-                        statusLine = statusLine,
+                        statusLine = status.value,
                         auditionBlocked = auditionBlocked,
                         ownerSet = ownerSet.value,
                         onSetAnchorFromCursor = { cursor ->
@@ -212,12 +234,37 @@ class EditorOverlayTest {
                             appliedSuggestions += suggestion
                             edit.value = edit.value.applySuggestedAnchor(suggestion.frame, snapshot.grid.totalFrames)
                         },
+                        // Story 8.5: the cue half — wired the way App.kt wires it (the G2
+                        // clear-then-claim discipline, the same pure transforms, nothing
+                        // written). The status lines come from the model's shared constants so
+                        // a wording drift can never leave the harness green.
+                        onSetCue = { cursor ->
+                            status.value = null
+                            val before = edit.value
+                            val frame = cursor?.frame ?: return@EditorOverlay
+                            when (val result = before.setCueAt(frame, before.candidateSpan(snapshot.grid.totalFrames))) {
+                                is EditorCueSetResult.Applied ->
+                                    if (result.edit != before) {
+                                        edit.value = result.edit
+                                        status.value = editorCueSetStatus(result.barNumber)
+                                    }
+                                EditorCueSetResult.PreAnchor ->
+                                    status.value = EDITOR_CUE_PRE_ANCHOR_LINE
+                            }
+                        },
+                        onClearCue = {
+                            status.value = null
+                            edit.value.clearedCue()?.let { cleared ->
+                                edit.value = cleared
+                                status.value = EDITOR_CUE_CLEARED_LINE
+                            }
+                        },
                         onClose = onClose,
                     )
                 }
             }
         }
-        return EditableHarness(edit, ownerSet)
+        return EditableHarness(edit, ownerSet, status)
     }
 
     // --- header + readout + layered canvas semantics -----------------------------------------
@@ -812,8 +859,8 @@ class EditorOverlayTest {
     fun `an owner-calibrated row opens with the OWNER SET badge and no dirty dot`() {
         renderEditor(snapshot(owner = true))
         rule.onNodeWithText("OWNER SET").assertExists()
-        rule.onNodeWithContentDescription("Grid provenance, owner set").assertExists()
-        rule.onAllNodesWithContentDescription("Grid provenance, owner set, unsaved edits").assertCountEquals(0)
+        rule.onNodeWithContentDescription("Owner documents present").assertExists()
+        rule.onAllNodesWithContentDescription("Owner documents present, unsaved edits").assertCountEquals(0)
     }
 
     @Test
@@ -821,10 +868,10 @@ class EditorOverlayTest {
         val snapshot = snapshot()
         renderEditableEditor(snapshot)
         rule.onNodeWithText("ENGINE").assertExists()
-        rule.onAllNodesWithContentDescription("Grid provenance, engine grid, unsaved edits").assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("Engine-derived grid, unsaved edits").assertCountEquals(0)
         // One primitive press is enough: the candidate leaves the baseline and the dot appears.
         rule.onNodeWithContentDescription("Nudge anchor one bar later").performTouchInput { click() }
-        rule.onNodeWithContentDescription("Grid provenance, engine grid, unsaved edits").assertExists()
+        rule.onNodeWithContentDescription("Engine-derived grid, unsaved edits").assertExists()
     }
 
     // --- Story 8.3: SET AS BAR 1 (select-then-act) ------------------------------------------------
@@ -847,9 +894,9 @@ class EditorOverlayTest {
         // Review 2026-11-11 (s): the weak `onNodeWithText("BAR")`/`("1")` reads (they bind to
         // the readout's nodes, not the edit) are gone — the selected indicator's OWN semantics
         // node is the assert.
-        rule.onNodeWithContentDescription("Grid provenance, engine grid, unsaved edits").assertExists()
-        rule.onNodeWithContentDescription("Save calibration, edits pending").assertExists()
-        rule.onAllNodesWithContentDescription("Save calibration, disabled, no unsaved edits").assertCountEquals(0)
+        rule.onNodeWithContentDescription("Engine-derived grid, unsaved edits").assertExists()
+        rule.onNodeWithContentDescription("Save calibration and cue, edits pending").assertExists()
+        rule.onAllNodesWithContentDescription("Save calibration and cue, disabled, no unsaved edits").assertCountEquals(0)
     }
 
     @Test
@@ -913,15 +960,15 @@ class EditorOverlayTest {
     fun `save and revert enable only with unsaved edits and revert restores the baseline`() {
         val snapshot = snapshot()
         val harness = renderEditableEditor(snapshot)
-        rule.onNodeWithContentDescription("Save calibration, disabled, no unsaved edits").assertExists()
+        rule.onNodeWithContentDescription("Save calibration and cue, disabled, no unsaved edits").assertExists()
         rule.onNodeWithContentDescription("Revert to last saved state, disabled, no unsaved edits").assertExists()
         rule.onNodeWithContentDescription("Nudge anchor one bar later").performTouchInput { click() }
-        rule.onNodeWithContentDescription("Save calibration, edits pending").assertExists()
+        rule.onNodeWithContentDescription("Save calibration and cue, edits pending").assertExists()
         rule.onNodeWithContentDescription("Revert to last saved state").assertExists()
         // REVERT restores the last saved state: the dirty dot clears and both actions disable.
         rule.onNodeWithContentDescription("Revert to last saved state").performTouchInput { click() }
-        rule.onNodeWithContentDescription("Save calibration, disabled, no unsaved edits").assertExists()
-        rule.onAllNodesWithContentDescription("Grid provenance, engine grid, unsaved edits").assertCountEquals(0)
+        rule.onNodeWithContentDescription("Save calibration and cue, disabled, no unsaved edits").assertExists()
+        rule.onAllNodesWithContentDescription("Engine-derived grid, unsaved edits").assertCountEquals(0)
         assertTrue(!harness.edit.value.dirty)
     }
 
@@ -1059,7 +1106,7 @@ class EditorOverlayTest {
         harness.edit.value = EditorEditState.of(EditorGridSpan(90_000L, 22_500L, snapshot.grid.totalFrames))
         harness.ownerSet.value = true
         rule.onNodeWithText("OWNER SET").assertExists()
-        rule.onAllNodesWithContentDescription("Save calibration, edits pending").assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("Save calibration and cue, edits pending").assertCountEquals(0)
         // The adopted grid is the baseline further edits stretch/nudge FROM.
         rule.onNodeWithContentDescription("Nudge anchor one bar earlier").assertExists()
         rule.onNodeWithContentDescription("Nudge anchor one bar later").assertExists()
@@ -1103,5 +1150,172 @@ class EditorOverlayTest {
         assertEquals(controlTick, disabled.accent)
         assertEquals(controlTrack, disabled.cap)
         assertEquals(borderHairline, disabled.border)
+    }
+
+    // --- Story 8.5: the cue half (band 5) + the canvas cue marker ---------------------------------
+
+    private fun tapBarLine(frame: Long, snapshot: com.ocbpautomixer.app.ui.editor.EditorSnapshot) {
+        val canvasWidth = rule.onNodeWithTag("editor canvas").fetchSemanticsNode().boundsInRoot.width
+        val barX = EditorViewportMath.frameToPx(frame, snapshot.grid, EditorViewportMath.DEFAULT_PX_PER_BAR)
+        rule.onNodeWithTag("editor canvas").performTouchInput { click(percentOffset(barX / canvasWidth, 0.5f)) }
+    }
+
+    @Test
+    fun `a cue-less row shows no cue marker and both cue buttons disabled`() {
+        renderEditableEditor(snapshot())
+        rule.onAllNodesWithContentDescription("cue marker", substring = true).assertCountEquals(0)
+        rule.onNodeWithContentDescription("Set cue at the audition cursor, disabled, no audition cursor yet")
+            .assertExists()
+        rule.onNodeWithContentDescription("Clear cue, disabled, no cue set").assertExists()
+    }
+
+    @Test
+    fun `a saved-cue row opens with the marker flag, the state aria and an enabled CLEAR CUE`() {
+        renderEditableEditor(snapshot(cue = true))
+        // Presence-gated render + the spoken identity (never color-only).
+        rule.onNodeWithContentDescription("cue marker at bar 5, owner set", substring = true).assertExists()
+        rule.onNodeWithContentDescription("Clear cue, cue set at bar 5").assertExists()
+        // No edit yet — the dirty dot never shows.
+        rule.onAllNodesWithContentDescription("Engine-derived grid, unsaved edits").assertCountEquals(0)
+    }
+
+    @Test
+    fun `a saved pre-anchor cue renders the bare CUE marker and an enabled CLEAR CUE`() {
+        // Review round 3: the DEGENERATE re-snap shape (the 8.2 writer keeps the doc with a null
+        // reading). The EditorCueControls reading chain's else branch must keep the row CUED —
+        // the bare-`CUE` flag renders and CLEAR CUE stays enabled with the before-bar-1 aria
+        // (collapsing the chain to `barNumber?.let { … }` would disable CLEAR CUE on a cued row).
+        renderEditableEditor(snapshot(phrase = false, anchorFrame = 960_000L, degenerateCue = true))
+        rule.onNodeWithContentDescription("cue marker before bar 1, owner set", substring = true).assertExists()
+        rule.onNodeWithContentDescription("Clear cue, cue set before bar 1").assertExists()
+    }
+
+    @Test
+    fun `set cue at a bar-line cursor creates the pending marker dot status and SAVE aria`() {
+        val snapshot = snapshot()
+        val harness = renderEditableEditor(snapshot)
+        tapBarLine(360_000L, snapshot)
+        rule.onNodeWithContentDescription("Set cue at the audition cursor").performTouchInput { click() }
+
+        // The pending cue renders in the canvas semantics; the dot lights; the status line
+        // claims; SAVE enables with the mockup's cue aria — nothing was written (the harness
+        // owns no write path; the pending edit is the only state change).
+        rule.onNodeWithContentDescription("cue marker at bar 5, owner set", substring = true).assertExists()
+        rule.onNodeWithContentDescription("Engine-derived grid, unsaved edits").assertExists()
+        rule.onNodeWithText("Cue set at bar 5.").assertExists()
+        rule.onNodeWithContentDescription("Save calibration and cue, edits pending").assertExists()
+        assertEquals(EditorCueEdit.Set(360_000L), harness.edit.value.pendingCue)
+        assertTrue(harness.edit.value.cueDirty)
+        assertFalse("the grid is untouched — the badge dot came from the cue edit", harness.edit.value.dirty)
+        // CLEAR CUE is enabled now (a cue exists pending) with the live state aria.
+        rule.onNodeWithContentDescription("Clear cue, cue set at bar 5").assertExists()
+    }
+
+    @Test
+    fun `a second SET CUE replaces the pending cue`() {
+        val snapshot = snapshot()
+        val harness = renderEditableEditor(snapshot)
+        tapBarLine(90_000L, snapshot)
+        rule.onNodeWithContentDescription("Set cue at the audition cursor").performTouchInput { click() }
+        rule.onNodeWithText("Cue set at bar 2.").assertExists()
+
+        tapBarLine(180_000L, snapshot)
+        rule.onNodeWithContentDescription("Set cue at the audition cursor").performTouchInput { click() }
+
+        assertEquals(EditorCueEdit.Set(180_000L), harness.edit.value.pendingCue)
+        rule.onNodeWithText("Cue set at bar 3.").assertExists()
+        rule.onAllNodesWithText("Cue set at bar 2.").assertCountEquals(0)
+        rule.onNodeWithContentDescription("cue marker at bar 3, owner set", substring = true).assertExists()
+    }
+
+    @Test
+    fun `SET CUE is refused before bar 1 with its microcopy and no pending cue`() {
+        val snapshot = snapshot(phrase = false, anchorFrame = 960_000L)
+        val harness = renderEditableEditor(snapshot)
+        // The pre-anchor region tap (the raw-cursor test's approach: the anchor sits ~23% in).
+        rule.onNodeWithTag("editor canvas").performTouchInput { click(percentOffset(0.10f, 0.5f)) }
+        rule.onNodeWithContentDescription("Set cue at the audition cursor").performTouchInput { click() }
+
+        rule.onNodeWithText("Cue sits before bar 1 — set bar 1 first.").assertExists()
+        assertNull(harness.edit.value.pendingCue)
+        assertFalse(harness.edit.value.cueDirty)
+        rule.onAllNodesWithContentDescription("cue marker", substring = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun `grid edits re-derive the cue reading while the exact frame never moves`() {
+        val snapshot = snapshot()
+        val harness = renderEditableEditor(snapshot)
+        tapBarLine(90_000L, snapshot)
+        rule.onNodeWithContentDescription("Set cue at the audition cursor").performTouchInput { click() }
+        rule.onNodeWithContentDescription("cue marker at bar 2, owner set", substring = true).assertExists()
+
+        // Nudge the anchor one bar later: the same exact frame now sits ON the new anchor — bar 1.
+        rule.onNodeWithContentDescription("Nudge anchor one bar later").performTouchInput { click() }
+        rule.onNodeWithContentDescription("cue marker at bar 1, owner set", substring = true).assertExists()
+        rule.onAllNodesWithContentDescription("cue marker at bar 2", substring = true).assertCountEquals(0)
+        assertEquals("the exact frame never moves", 90_000L, harness.edit.value.effectiveCueFrame)
+    }
+
+    @Test
+    fun `revert restores the saved cue baseline`() {
+        val snapshot = snapshot(cue = true)
+        val harness = renderEditableEditor(snapshot)
+        rule.onNodeWithContentDescription("cue marker at bar 5, owner set", substring = true).assertExists()
+
+        // A new pending cue at the bar-2 line: the preview follows it.
+        tapBarLine(90_000L, snapshot)
+        rule.onNodeWithContentDescription("Set cue at the audition cursor").performTouchInput { click() }
+        rule.onNodeWithContentDescription("cue marker at bar 2, owner set", substring = true).assertExists()
+
+        // REVERT: the saved baseline speaks again (marker returns at bar 5), the dot clears.
+        rule.onNodeWithContentDescription("Revert to last saved state").performTouchInput { click() }
+        rule.onNodeWithContentDescription("cue marker at bar 5, owner set", substring = true).assertExists()
+        rule.onAllNodesWithContentDescription("cue marker at bar 2", substring = true).assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("Engine-derived grid, unsaved edits").assertCountEquals(0)
+        assertEquals(360_000L, harness.edit.value.effectiveCueFrame)
+        assertFalse(harness.edit.value.cueDirty)
+        assertFalse(harness.edit.value.hasUnsavedEdits)
+    }
+
+    @Test
+    fun `clear cue removes the marker and flips the state aria`() {
+        val snapshot = snapshot(cue = true)
+        val harness = renderEditableEditor(snapshot)
+        rule.onNodeWithContentDescription("Clear cue, cue set at bar 5").performTouchInput { click() }
+
+        rule.onAllNodesWithContentDescription("cue marker", substring = true).assertCountEquals(0)
+        rule.onNodeWithContentDescription("Clear cue, disabled, no cue set").assertExists()
+        rule.onNodeWithText("Cue cleared.").assertExists()
+        // The badge: a cue-only row already reads OWNER SET (the cue is an owner doc), so the
+        // dot rides "owner set" — not "engine grid".
+        rule.onNodeWithContentDescription("Owner documents present, unsaved edits").assertExists()
+        rule.onNodeWithContentDescription("Save calibration and cue, edits pending").assertExists()
+        assertEquals(EditorCueEdit.Cleared, harness.edit.value.pendingCue)
+        assertTrue(harness.edit.value.cueDirty)
+        assertFalse("the grid is untouched", harness.edit.value.dirty)
+    }
+
+    @Test
+    fun `the cue pills meet the 48dp accessibility floor`() {
+        renderEditableEditor(snapshot())
+        val pill = rule.onNodeWithContentDescription("Clear cue, disabled, no cue set")
+        val heightPx = pill.fetchSemanticsNode().boundsInRoot.height
+        // Density-aware: the floor is in dp, so the measured px converts through the harness
+        // density instead of comparing raw pixels against a dp-flavored constant.
+        val heightDp = with(rule.density) { heightPx.toDp() }
+        assertTrue("cue pill is at least 48dp tall in the harness (measured $heightDp)", heightDp >= 47.9.dp)
+    }
+
+    @Test
+    fun `the cue controls lead the strip`() {
+        renderEditableEditor(snapshot())
+        val setCue = rule.onNodeWithContentDescription("Set cue at the audition cursor, disabled, no audition cursor yet")
+            .fetchSemanticsNode()
+        val suggest = rule.onNodeWithTag("editor suggest strip").fetchSemanticsNode()
+        assertTrue(
+            "SET CUE sits left of the Suggest strip (the mockup's order)",
+            setCue.boundsInRoot.left < suggest.boundsInRoot.left,
+        )
     }
 }
