@@ -55,3 +55,6 @@ _bmad/render/
 keystore.properties
 keystore/
 dist/
+
+#Graphify
+graphify-out/
