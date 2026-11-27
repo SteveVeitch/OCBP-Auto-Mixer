@@ -4,7 +4,7 @@ A local-file, hands-free auto-DJ app for **Android (Fold7)** and **Windows 11**.
 
 One Kotlin Multiplatform + Compose Multiplatform codebase runs on both targets with a single shared decision core and shared UI.
 
-> **Position as of 30 October 2026:** active development and testing, not a claim of production-ready or glitch-free playback. The advanced-mixology branch has been merged into the GitHub default branch, **`master`**. Structure-aware analysis and scheduling are implemented; some earlier control/UI stories and their review findings remain open.
+> **Position as of 27 November 2026:** active development and testing, not a claim of production-ready or glitch-free playback. The advanced-mixology branch has been merged into the GitHub default branch, **`master`**. Structure-aware analysis and scheduling are implemented; the Owner Grid/Cue Editor (Epic 8) is landed through Story 8-6 with its regression/parity story (8-7) remaining; some earlier control/UI stories and their review findings remain open.
 
 ## Current status
 
@@ -14,6 +14,7 @@ One Kotlin Multiplatform + Compose Multiplatform codebase runs on both targets w
 | Post-MVP controls and presentation | Waveforms, beat/mix markers, AUTO MIX/manual control modes, audible jog and Android stretch-pacing fixes are implemented and reviewed. |
 | Structure analysis — Stories 6.1–6.5 | `done`: raw-signal capture, measured beat grids, outro anatomy, phrase maps and robust interval-fit precision, including the 6.5 review fixes. |
 | Structure-aware auto-mix — Stories 7.1–7.5 | `done`: phrase/mix-out scheduling, graceful degradation, guarded measured-grid promotion, background library warm-up, frame-committed blend delivery and the audible run-up window correction. |
+| Owner Grid/Cue Editor — Epic 8 | Stories 8-1–8-6 `done`: editor overlay with waveform canvas, owner grid calibration (bar-index nudge / beat-phase rotate / ±2% micro-stretch) with Effective Grid resolution and the Never-Overwritten Rule, persisted Suggest candidates, owner cue authoring, and the cue honored as the Preferred Transition Start in the AD-28 scheduler. Story 8-7 (failure-class regression + cross-target parity) remains. |
 | Release | **v1.0.0 published** (2026-11-09, notes finalized 2026-11-10) from `master` `c53afbd` — signed Android APK + self-contained Windows image. |
 
 All **79 stories across Epics 1–7 are closed** as of 2026-11-09 (sprint closeout recorded in the [sprint tracker](_bmad-output/implementation-artifacts/sprint-status.yaml)): the last nine `review`-stuck stories were reconciled against the 2026-10-28 batch review evidence and closed by owner decision, with each resolution recorded in its story file. Implemented does not mean every finding is fixed — accepted and deferred findings remain recorded in the [deferred-work ledger](_bmad-output/implementation-artifacts/deferred-work.md). Epic-level closure/retrospective status is also tracked there.
@@ -27,6 +28,25 @@ All **79 stories across Epics 1–7 are closed** as of 2026-11-09 (sprint closeo
 - **Structure-aware timing** — confident phrase maps and outro Mix-Out Points inform transition starts/exits; absent or weak structure data falls back to the existing MVP timing rather than blocking the picker or shrinking its pool.
 - **Sessions and Android Auto** — serialized session/decision-timeline restore with frame-epoch re-anchoring; background media service and car transport project the same mixer state and command pipeline.
 - **Layouts and appearance** — shared unfolded/two-deck and folded/single-deck landscape states; Windows can select either. Dark, Light, system-following Auto and Carbon Black themes are implemented, with outstanding review/accessibility items noted below.
+- **Owner Grid/Cue Editor (Epic 8)** — a per-track visual editor overlay makes the owner's ear the ground truth for the beat grid: re-anchor bar 1, rotate the beat phase, micro-stretch the interval (±2%), pick from persisted Suggest candidates, and author a transition cue. Saved calibrations become the trusted Effective Grid (never overwritten by re-analysis), and the scheduler honors the cue as the preferred transition start whenever a safe full/extended envelope fits under the Mix-Out ceiling — uncalibrated tracks behave exactly as before. Audition plays the in-editor grid through the normal engine path.
+
+## UI mockups
+
+Rendered views of the UX design mockups (from `_bmad-output/planning-artifacts/ux-designs/`), captured from the current design system — the dark token set (`surface-base`, `accent-brand`, `accent-active`), flat tonal layering and display-numeral readouts shown throughout.
+
+**Unfolded two-deck mixer** (desktop default / Fold7 unfolded) — both decks with EQ, tempo + speed-bump, progress and jog; mix-window chips, crossfader and master in the bottom bar:
+
+![Unfolded two-deck mixer mockup](docs/mockups/mixer-unfolded.jpeg)
+
+**Folded single-deck landscape** (Fold7 folded / selectable on Windows) — one usable deck with ≥48dp controls; the crossfader hides when idle and is recalled with a swipe up from the bottom:
+
+![Folded single-deck mixer mockup](docs/mockups/mixer-folded.jpeg)
+
+**Editor Overlay — Owner Grid/Cue Editor** (Epic 8) — waveform canvas with the Effective Grid, phrase blocks, cue and Mix-Out markers; the calibration strip (SET AS BAR 1, ±1 BAR, ±1/±½ BEAT, interval micro-stretch), SET/CLEAR CUE, persisted Suggest candidates, AUDITION and SAVE/REVERT; the second panel shows the alternate state with audition disabled while the track is mid-transition:
+
+![Editor overlay mockup](docs/mockups/editor-overlay.jpeg)
+
+The interactive HTML sources live at [`ux-.../mockups/mixer-unfolded.html`](_bmad-output/planning-artifacts/ux-designs/ux-OCBP%20Auto%20Mixer-2026-08-13/mockups/mixer-unfolded.html), [`mixer-folded.html`](_bmad-output/planning-artifacts/ux-designs/ux-OCBP%20Auto%20Mixer-2026-08-13/mockups/mixer-folded.html) and [`editor-overlay.html`](_bmad-output/planning-artifacts/ux-designs/ux-OCBP%20Auto%20Mixer-2026-11-10/mockups/editor-overlay.html).
 
 ## Analysis, upgrades and Scan Library
 
