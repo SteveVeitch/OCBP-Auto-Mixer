@@ -32,21 +32,21 @@ All **79 stories across Epics 1–7 are closed** as of 2026-11-09 (sprint closeo
 
 ## UI mockups
 
-Rendered views of the UX design mockups (from `_bmad-output/planning-artifacts/ux-designs/`), captured from the current design system — the dark token set (`surface-base`, `accent-brand`, `accent-active`), flat tonal layering and display-numeral readouts shown throughout.
+Rendered views of the UI as built today, authored directly from the current `composeApp` implementation (`MixerScreen`/`DeckColumn`/`EditorOverlay`) and its design tokens — the dark token set (`surface-base`, `accent-brand`, `accent-active`), flat tonal layering, display-numeral readouts, and no shadows anywhere.
 
-**Unfolded two-deck mixer** (desktop default / Fold7 unfolded) — both decks with EQ, tempo + speed-bump, progress and jog; mix-window chips, crossfader and master in the bottom bar:
+**Unfolded two-deck mixer** (desktop default / Fold7 unfolded) — toolbar with the MASTER knob, AUTO MIX chip (green fill; warning ring while waiting for a free deck) and Scan Library; per deck: header with SYNC accuracy dot + tempo-adjusted BPM, G/LF/MF/HF gain+EQ faders (automation glow on the driven band), tempo slider with ±0.1 speed bumps, waveform strip with beat ticks and committed mix markers plus the edit-grid entry, progress line with the green mix-zone band, and the jog cluster with the Load affordance; bottom bar: crossfader (`--||--`), bare 16/32/64 mix-window chips and the shared Play/Skip/Stop transport:
 
 ![Unfolded two-deck mixer mockup](docs/mockups/mixer-unfolded.jpeg)
 
-**Folded single-deck landscape** (Fold7 folded / selectable on Windows) — one usable deck with ≥48dp controls; the crossfader hides when idle and is recalled with a swipe up from the bottom:
+**Folded single-deck landscape** (Fold7 folded / selectable on Windows) — one usable deck with ≥48dp controls, no toolbar or library; the crossfader hides when idle and the swipe-up overlay shows it for 5 seconds:
 
 ![Folded single-deck mixer mockup](docs/mockups/mixer-folded.jpeg)
 
-**Editor Overlay — Owner Grid/Cue Editor** (Epic 8) — waveform canvas with the Effective Grid, phrase blocks, cue and Mix-Out markers; the calibration strip (SET AS BAR 1, ±1 BAR, ±1/±½ BEAT, interval micro-stretch), SET/CLEAR CUE, persisted Suggest candidates, AUDITION and SAVE/REVERT; the second panel shows the alternate state with audition disabled while the track is mid-transition:
+**Editor Overlay — Owner Grid/Cue Editor** (Epic 8) — header with the OWNER SET badge (warning dirty dot for unsaved edits) and GHOST engine-grid toggle; the canvas shows phrase blocks, the waveform, the Effective Grid, the BAR 1 anchor, the CUE and MIX-OUT markers, and the AUDITION cursor; below: the position readout, the BAR INDEX / BEAT PHASE / INTERVAL (±2% bound) primitive pills, SET/CLEAR CUE with the persisted SUGGEST candidates and APPLY, and the AUDITION / SAVE / REVERT row:
 
 ![Editor overlay mockup](docs/mockups/editor-overlay.jpeg)
 
-The interactive HTML sources live at [`ux-.../mockups/mixer-unfolded.html`](_bmad-output/planning-artifacts/ux-designs/ux-OCBP%20Auto%20Mixer-2026-08-13/mockups/mixer-unfolded.html), [`mixer-folded.html`](_bmad-output/planning-artifacts/ux-designs/ux-OCBP%20Auto%20Mixer-2026-08-13/mockups/mixer-folded.html) and [`editor-overlay.html`](_bmad-output/planning-artifacts/ux-designs/ux-OCBP%20Auto%20Mixer-2026-11-10/mockups/editor-overlay.html).
+The interactive HTML sources live at [`docs/mockups/mixer-unfolded.html`](docs/mockups/mixer-unfolded.html), [`mixer-folded.html`](docs/mockups/mixer-folded.html) and [`editor-overlay.html`](docs/mockups/editor-overlay.html). The older UX-spine planning mockups remain under `_bmad-output/planning-artifacts/ux-designs/` for history.
 
 ## Analysis, upgrades and Scan Library
 

@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OCBP Auto Mixer — Mixer (Folded)</title>
+<style>
+  :root{
+    --surface-base:#0E0F12; --surface-raised:#17191E; --ink-primary:#F2F0EB;
+    --ink-secondary:#8A8F98; --ink-disabled:#4A4E55; --accent-brand:#FF2E63;
+    --accent-active:#00E5A0; --hairline:#23262D; --control-track:#20242B;
+    --control-tick:#3A3F47; --control-cap:#E8E6DF; --warning:#FFB020; --failure:#FF5A5F;
+  }
+  *{margin:0;padding:0;box-sizing:border-box;}
+  body{background:var(--surface-base);color:var(--ink-primary);
+    font-family:"Segoe UI",system-ui,sans-serif;width:1000px;}
+  .tnum{font-variant-numeric:tabular-nums;}
+  .frame{max-width:640px;margin:0 auto;border-left:1px solid var(--hairline);border-right:1px solid var(--hairline);min-height:700px;display:flex;flex-direction:column;}
+  .deck{padding:20px 28px;display:flex;flex-direction:column;gap:16px;flex:1;}
+  .deck-header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;min-height:48px;}
+  .deck-name{font-size:13px;font-weight:600;letter-spacing:1px;}
+  .deck-time{font-size:13px;color:var(--ink-secondary);}
+  .sync{display:flex;align-items:center;gap:6px;justify-self:end;font-size:13px;font-weight:600;}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--accent-active);}
+  .now .title{font-size:16px;font-weight:600;}
+  .now .meta{font-size:12px;color:var(--ink-secondary);margin-top:2px;}
+  .lane{display:flex;gap:28px;justify-content:center;align-items:flex-start;}
+  .faders{display:flex;gap:14px;}
+  .fader{display:flex;flex-direction:column;align-items:center;gap:6px;}
+  .rail{width:22px;height:120px;background:var(--control-track);border-radius:999px;position:relative;}
+  .cap{position:absolute;left:2px;width:18px;height:26px;background:var(--control-cap);border-radius:999px;}
+  .fader .lbl{font-size:12px;color:var(--ink-secondary);}
+  .tempo{display:flex;flex-direction:column;align-items:center;gap:6px;}
+  .ticks{width:150px;height:8px;background:var(--control-track);border-radius:999px;position:relative;}
+  .ticks i{position:absolute;top:0;width:1px;height:8px;background:var(--control-tick);}
+  .tcap{position:absolute;top:-4px;width:16px;height:16px;background:var(--control-cap);border-radius:999px;}
+  .tempo .read{font-size:11px;color:var(--ink-secondary);}
+  .bumps{display:flex;gap:12px;justify-content:center;}
+  .bump{width:40px;height:40px;border-radius:50%;background:var(--surface-raised);
+    border:1px solid var(--hairline);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;}
+  .wave-zone{display:flex;flex-direction:column;gap:6px;}
+  .wave{height:24px;background:var(--control-track);border-radius:4px;position:relative;overflow:hidden;}
+  .bins{position:absolute;inset:0;display:flex;align-items:center;gap:1px;padding:0 2px;}
+  .bins i{flex:1;background:var(--accent-brand);opacity:.85;border-radius:1px;}
+  .beat{position:absolute;top:0;bottom:0;width:1px;background:var(--ink-secondary);opacity:.5;}
+  .mixline{position:absolute;top:0;bottom:0;width:2px;background:var(--accent-active);}
+  .apin{position:absolute;top:9px;bottom:9px;width:2px;background:var(--ink-primary);}
+  .editicon{position:absolute;right:2px;top:2px;width:20px;height:20px;border-radius:6px;
+    background:var(--surface-raised);display:flex;align-items:center;justify-content:center;gap:2px;}
+  .editicon b{width:1.5px;height:10px;background:var(--ink-secondary);display:block;}
+  .editicon b.mid{background:var(--accent-brand);height:12px;}
+  .progress{height:4px;background:var(--control-track);border-radius:999px;position:relative;}
+  .mixzone{position:absolute;top:0;bottom:0;background:var(--accent-active);opacity:.28;border-radius:999px;}
+  .fill{position:absolute;top:0;bottom:0;left:0;background:var(--accent-brand);border-radius:999px;}
+  .jogrow{display:flex;align-items:center;justify-content:center;gap:16px;}
+  .nudge{width:40px;height:40px;border-radius:50%;color:var(--ink-secondary);font-size:19px;font-weight:600;display:flex;align-items:center;justify-content:center;}
+  .jog{width:64px;height:64px;border-radius:50%;border:2px dashed var(--control-tick);
+    display:flex;align-items:center;justify-content:center;}
+  .jog .load{width:30px;height:30px;border-radius:50%;border:1.5px solid var(--ink-disabled);}
+  .transport{display:flex;gap:8px;justify-content:center;padding-bottom:12px;}
+  .tbtn{width:48px;height:48px;border-radius:50%;background:var(--surface-raised);
+    display:flex;align-items:center;justify-content:center;}
+  .tbtn.playing{background:var(--accent-brand);}
+  .glyph{width:12px;height:12px;}
+  .g-pause{display:flex;gap:3px;}
+  .g-pause i{width:4px;height:12px;background:var(--surface-base);display:block;}
+  .g-skip{display:flex;gap:2px;}
+  .g-skip i{width:0;height:0;border-left:7px solid var(--ink-primary);border-top:6px solid transparent;border-bottom:6px solid transparent;}
+  .g-stop{width:11px;height:11px;background:var(--ink-primary);}
+  .swipe-hint{border-top:1px solid var(--hairline);padding:10px 0 14px;text-align:center;
+    font-size:11px;color:var(--ink-disabled);letter-spacing:1px;}
+  /* revealed crossfader overlay */
+  .xf-overlay{margin:0 28px 12px;display:flex;flex-direction:column;align-items:center;gap:6px;}
+  .xtrack{width:160px;height:30px;background:var(--control-track);border-radius:999px;position:relative;}
+  .xcap{position:absolute;top:3px;width:24px;height:24px;background:var(--control-cap);border-radius:999px;}
+  .xlabel{font-size:11px;color:var(--ink-secondary);letter-spacing:2px;}
+</style>
+</head>
+<body>
+  <div class="frame">
+    <div class="deck">
+      <div class="deck-header">
+        <span class="deck-name tnum">DECK 1</span>
+        <span class="deck-time tnum">2:47 / 4:03</span>
+        <span class="sync tnum"><span class="dot"></span>SYNC 126</span>
+      </div>
+      <div class="now">
+        <div class="title">Midnight Static</div>
+        <div class="meta">Nocturne Drive · 126 bpm</div>
+      </div>
+      <div class="lane">
+        <div class="faders">
+          <div class="fader"><div class="rail"><span class="cap" style="top:10px"></span></div><span class="lbl">G</span></div>
+          <div class="fader"><div class="rail"><span class="cap" style="top:14px"></span></div><span class="lbl">LF</span></div>
+          <div class="fader"><div class="rail"><span class="cap" style="top:40px"></span></div><span class="lbl">MF</span></div>
+          <div class="fader"><div class="rail"><span class="cap" style="top:64px"></span></div><span class="lbl">HF</span></div>
+        </div>
+        <div class="tempo">
+          <div class="ticks">
+            <i style="left:0%"></i><i style="left:10%"></i><i style="left:20%"></i><i style="left:30%"></i><i style="left:40%"></i><i style="left:50%"></i><i style="left:60%"></i><i style="left:70%"></i><i style="left:80%"></i><i style="left:90%"></i><i style="left:100%"></i>
+            <span class="tcap" style="left:calc(41% - 8px)"></span>
+          </div>
+          <span class="lbl">T</span><span class="read tnum">−1.2%</span>
+        </div>
+      </div>
+      <div class="bumps">
+        <span class="bump">−0.1</span>
+        <span class="bump">+0.1</span>
+      </div>
+      <div class="wave-zone">
+        <div class="wave">
+          <div class="bins"></div>
+          <span class="mixline" style="left:62%"></span>
+          <span class="apin" style="left:66%"></span>
+          <span class="mixline" style="left:78%"></span>
+          <div class="editicon"><b></b><b class="mid"></b><b></b></div>
+        </div>
+        <div class="progress"><span class="mixzone" style="left:62%;width:16%"></span><span class="fill" style="width:38%"></span></div>
+      </div>
+      <div class="jogrow">
+        <button class="nudge">−</button>
+        <div class="jog"><span class="load"></span></div>
+        <button class="nudge">+</button>
+      </div>
+    </div>
+    <div class="transport">
+      <span class="tbtn playing"><span class="glyph g-pause"><i></i><i></i></span></span>
+      <span class="tbtn"><span class="glyph g-skip"><i></i><i></i></span></span>
+      <span class="tbtn"><span class="glyph g-stop"></span></span>
+    </div>
+    <div class="xf-overlay">
+      <div class="xtrack"><span class="xcap" style="left:38%"></span></div>
+      <span class="xlabel">--||--</span>
+    </div>
+    <div class="swipe-hint">SWIPE UP FOR CROSSFADER · AUTO-HIDES AFTER 5S</div>
+  </div>
+<script>
+const el = document.querySelector('.wave');
+const bins = el.querySelector('.bins');
+let seed = 11;
+const rnd = () => { seed = (seed*9301+49297)%233280; return seed/233280; };
+for(let i=0;i<110;i++){
+  const env = Math.sin(i/110*Math.PI)*(0.55+rnd()*0.45);
+  const b = document.createElement('i');
+  b.style.height = Math.max(8, env*100)+'%';
+  bins.appendChild(b);
+}
+[0.05,0.10,0.15,0.20,0.25,0.30,0.35,0.40,0.45,0.50,0.55,0.60,0.65,0.70,0.75,0.80,0.85,0.90,0.95].forEach(f=>{
+  const t=document.createElement('span'); t.className='beat'; t.style.left=(f*100)+'%'; el.appendChild(t);
+});
+</script>
+</body>
+</html>

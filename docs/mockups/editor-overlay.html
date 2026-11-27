@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OCBP Auto Mixer — Editor Overlay (Owner Grid/Cue Editor)</title>
+<style>
+  :root{
+    --surface-base:#0E0F12; --surface-raised:#17191E; --ink-primary:#F2F0EB;
+    --ink-secondary:#8A8F98; --ink-disabled:#4A4E55; --accent-brand:#FF2E63;
+    --accent-active:#00E5A0; --hairline:#23262D; --control-track:#20242B;
+    --control-tick:#3A3F47; --control-cap:#E8E6DF; --warning:#FFB020; --failure:#FF5A5F;
+  }
+  *{margin:0;padding:0;box-sizing:border-box;}
+  body{background:var(--surface-base);color:var(--ink-primary);
+    font-family:"Segoe UI",system-ui,sans-serif;width:1240px;padding:24px 32px;}
+  .tnum{font-variant-numeric:tabular-nums;}
+  .sheet{max-width:1170px;margin:0 auto;background:var(--surface-base);
+    border:1px solid var(--hairline);border-radius:16px;padding:20px 24px;display:flex;flex-direction:column;gap:14px;}
+  /* header */
+  .header{display:flex;align-items:center;gap:12px;}
+  .title{font-size:17px;font-weight:600;}
+  .badge{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;
+    background:var(--surface-raised);border-radius:6px;font-size:11px;font-weight:600;letter-spacing:1px;}
+  .dirty{width:9px;height:9px;border-radius:50%;background:var(--warning);box-shadow:0 0 0 2px var(--warning);}
+  .badge .dirty{background:transparent;}
+  .ghost{height:36px;padding:0 14px;border:1px solid var(--hairline);border-radius:999px;
+    display:inline-flex;align-items:center;font-size:12px;font-weight:600;letter-spacing:1px;color:var(--ink-secondary);}
+  .close{margin-left:auto;height:36px;padding:0 16px;border-radius:999px;background:var(--surface-raised);
+    display:inline-flex;align-items:center;font-size:12px;font-weight:600;letter-spacing:1px;}
+  /* canvas */
+  .canvas{position:relative;height:340px;background:var(--surface-base);
+    border:1px solid var(--hairline);border-radius:12px;overflow:hidden;}
+  .phrase{position:absolute;top:0;bottom:22px;background:var(--surface-raised);border-left:1px solid var(--hairline);}
+  .plabel{position:absolute;bottom:4px;left:8px;font-size:10px;color:var(--ink-secondary);letter-spacing:1px;}
+  .wavebins{position:absolute;left:0;right:0;top:20px;bottom:22px;display:flex;align-items:center;gap:1px;padding:0 2px;}
+  .wavebins i{flex:1;background:var(--ink-secondary);opacity:.75;border-radius:1px;}
+  .beat{position:absolute;top:20px;bottom:22px;width:1px;background:var(--control-tick);}
+  .barline{position:absolute;top:20px;bottom:22px;width:1.5px;background:var(--ink-disabled);}
+  .ghostline{position:absolute;top:20px;bottom:22px;width:1.5px;border-left:1.5px dashed var(--control-tick);}
+  .snap{position:absolute;top:0;bottom:0;width:6px;background:var(--accent-brand);opacity:.35;}
+  .flag{position:absolute;top:4px;height:20px;padding:0 9px;border-radius:999px;
+    display:inline-flex;align-items:center;font-size:9px;font-weight:600;letter-spacing:1px;white-space:nowrap;}
+  .flag.bar1{left:16px;background:var(--accent-brand);color:var(--surface-base);}
+  .marker{position:absolute;top:0;bottom:22px;width:2px;}
+  .marker.bar1m{left:calc(16px + 14px);background:var(--accent-brand);}
+  .marker.mixout{right:120px;background:var(--warning);}
+  .marker.mixout2{right:116px;background:var(--warning);}
+  .flag.mixout{right:60px;background:var(--surface-base);border:1px solid var(--warning);color:var(--warning);}
+  .marker.cue{left:66%;background:var(--accent-active);}
+  .flag.cue{left:calc(66% - 28px);background:var(--accent-active);color:var(--surface-base);}
+  .marker.cursor{left:33%;background:var(--control-cap);}
+  .flag.cursor{left:calc(33% - 30px);background:var(--control-cap);color:var(--surface-base);}
+  /* readout */
+  .readout{display:flex;align-items:baseline;gap:8px;font-size:20px;font-weight:600;}
+  .readout .bl{font-size:10px;letter-spacing:1px;color:var(--ink-secondary);font-weight:600;}
+  /* primitive clusters */
+  .clusters{display:flex;flex-direction:column;gap:8px;}
+  .crow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+  .clabel{font-size:10px;color:var(--ink-secondary);letter-spacing:1px;font-weight:600;min-width:74px;}
+  .pill{height:48px;padding:0 16px;border-radius:999px;background:var(--surface-raised);
+    display:inline-flex;align-items:center;font-size:12px;font-weight:600;letter-spacing:.5px;white-space:nowrap;}
+  .pill.sel{background:var(--accent-brand);color:var(--surface-base);}
+  .pill.disabled{color:var(--ink-disabled);}
+  .interval-read{font-size:14px;font-weight:600;min-width:86px;text-align:center;
+    display:inline-flex;align-items:center;justify-content:center;}
+  .apply{margin-left:auto;}
+  .micro{font-size:12px;color:var(--ink-secondary);}
+  .save{background:var(--accent-brand);color:var(--surface-base);}
+  .revert{color:var(--ink-secondary);}
+</style>
+</head>
+<body>
+  <div class="sheet">
+    <div class="header">
+      <span class="title">Neon Meridian — Signal Fade</span>
+      <span class="badge"><span class="dirty"></span>OWNER SET</span>
+      <span class="ghost">GHOST</span>
+      <span class="close">CLOSE</span>
+    </div>
+
+    <div class="canvas" id="canvas">
+      <!-- phrase blocks -->
+      <div class="phrase" style="left:0%;width:18%"></div><span class="plabel" style="left:10px">INTRO</span>
+      <div class="phrase" style="left:18%;width:15%"></div><span class="plabel" style="left:19%">UP</span>
+      <div class="phrase" style="left:33%;width:33%"></div><span class="plabel" style="left:34%">DOWN</span>
+      <div class="phrase" style="left:66%;width:22%"></div><span class="plabel" style="left:67%">DROP</span>
+      <div class="phrase" style="left:88%;width:12%"></div><span class="plabel" style="left:89%">OUTRO</span>
+      <div class="wavebins"></div>
+      <!-- markers -->
+      <span class="snap" style="left:calc(33% - 3px)"></span>
+      <span class="marker bar1m"></span><span class="flag bar1">BAR 1</span>
+      <span class="marker mixout"></span><span class="marker mixout2"></span><span class="flag mixout">MIX-OUT</span>
+      <span class="marker cue"></span><span class="flag cue tnum">CUE · BAR 49</span>
+      <span class="marker cursor"></span><span class="flag cursor">AUDITION</span>
+    </div>
+
+    <div class="readout tnum">
+      <span class="bl">BAR</span><span>27</span><span style="color:var(--ink-secondary)">·</span><span>0:35.9</span>
+    </div>
+
+    <div class="clusters">
+      <div class="crow">
+        <span class="clabel">BAR INDEX</span>
+        <span class="pill sel tnum">BAR 27</span>
+        <span class="pill">SET AS BAR 1</span>
+        <span class="pill">−1 BAR</span>
+        <span class="pill">+1 BAR</span>
+      </div>
+      <div class="crow">
+        <span class="clabel">BEAT PHASE</span>
+        <span class="pill">−1 BEAT</span>
+        <span class="pill">+1 BEAT</span>
+        <span class="pill">−½ BEAT</span>
+        <span class="pill">+½ BEAT</span>
+      </div>
+      <div class="crow">
+        <span class="clabel">INTERVAL</span>
+        <span class="pill">−</span>
+        <span class="interval-read tnum">+1.2 BPM</span>
+        <span class="pill">+</span>
+      </div>
+    </div>
+
+    <div class="crow">
+      <span class="pill">SET CUE</span>
+      <span class="pill">CLEAR CUE</span>
+      <span class="clabel" style="min-width:0">SUGGEST</span>
+      <span class="pill sel tnum">BAR 12 · 74%</span>
+      <span class="pill tnum">BAR 25 · 38%</span>
+      <span class="pill">STEADY START</span>
+      <span class="pill apply disabled">APPLY</span>
+    </div>
+
+    <div class="crow" style="gap:12px">
+      <span class="pill">AUDITION</span>
+      <span class="micro" style="flex:1">Grid calibrated — applies on the track's next load.</span>
+      <span class="pill save">SAVE</span>
+      <span class="pill revert">REVERT</span>
+    </div>
+  </div>
+
+<script>
+const c = document.getElementById('canvas');
+const bins = c.querySelector('.wavebins');
+let seed = 23;
+const rnd = () => { seed = (seed*9301+49297)%233280; return seed/233280; };
+const n = 220;
+for(let i=0;i<n;i++){
+  const env = Math.sin(i/n*Math.PI)*(0.5+rnd()*0.5);
+  const b = document.createElement('i');
+  b.style.height = Math.max(6, env*100)+'%';
+  bins.appendChild(b);
+}
+// beat ticks every 24px-ish, bar lines every 4th tick
+const width = c.clientWidth;
+for(let x=24;x<width;x+=12){
+  const t=document.createElement('span'); t.className='beat'; t.style.left=x+'px'; c.appendChild(t);
+}
+for(let x=24;x<width;x+=48){
+  const t=document.createElement('span'); t.className='barline'; t.style.left=x+'px'; c.appendChild(t);
+}
+// ghost engine grid offset ~14px (dashed)
+for(let x=38;x<width;x+=48){
+  const t=document.createElement('span'); t.className='ghostline'; t.style.left=x+'px'; c.appendChild(t);
+}
+</script>
+</body>
+</html>
