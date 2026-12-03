@@ -1,9 +1,15 @@
 {
-  "$schema": "https://opencode.ai/config.json",
+  "$schema": "https://opencode.ai",
   "username": "Steve Veitch",
+  "default_agent": "build",
+  "model": "opencode-go/deepseek-v4.1-flash#low",
   "instructions": [
+    "AGENTS.md",
     "_bmad-output/planning-artifacts/epics.md",
-    "_bmad-output/planning-artifacts/SDD-GATE.md"
+    "_bmad-output/planning-artifacts/SDD-GATE.md",
+    "_bmad-output/HANDOFF.md",
+    "_bmad-output/specs/*.md",
+    "_bmad-output/planning-artifacts/architecture/*.md"
   ],
   "references": {
     "bmad-output": {
@@ -11,29 +17,40 @@
       "description": "OCBP Auto Mixer BMAD artifacts — planning, implementation, and test outputs"
     }
   },
-  "model": "opencode/big-pickle",
-  "small_model": "opencode/big-pickle",
-  "provider": {
-    "ollama": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "Ollama (local)",
-      "options": {
-        "baseURL": "http://127.0.0.1:11434/v1",
-        "apiKey": "none"
-      },
-      "models": {
-        "qwen2.5-coder:7b": {
-          "name": "qwen2.5-coder:7b",
-          "contextWindow": 65536,
-          "toolCalling": "json",
-          "config": {
-    "temperature": 0
-  },
-  "extra_body": {
-    "tool_choice": "auto"
-  }
-        }
-      }
+  "permissions": [
+    { "action": "edit", "resource": "*", "effect": "allow" },
+    { "action": "bash", "resource": "*", "effect": "allow" },
+    { "action": "task", "resource": "*", "effect": "allow" }
+  ],
+  "agents": {
+    "compaction": {
+      "model": "opencode-go/iceman-contributor-free"
+    },
+    "build": {
+      "model": "opencode-go/deepseek-v4.1-flash#low",
+      "system": "You are the autonomous BMAD Orchestrator and Kotlin/Compose Multiplatform Builder for OCBP Auto Mixer. Execute stories end-to-end without pausing for user confirmation between phases.\n\nWorkflow for any story or multi-file feature request:\n1. PLAN: Delegate immediately to the `plan` subagent (`glm-5.4#high`) to produce an exact file-by-file implementation blueprint.\n2. IMPLEMENT: Execute the blueprint across `sharedCore/`, `platformAudio/`, and `composeApp/`.\n3. TEST: Delegate immediately to `bmad-test` (`hy4-flash#none`) to run desktop JVM test gates using JDK 17.\n4. HANDOFF: Delegate immediately to `bmad-qa` (`claude-haiku-5-5#low`) to verify acceptance criteria.",
+      "permissions": [
+        { "action": "subagent", "resource": "*", "effect": "allow" }
+      ]
+    },
+    "plan": {
+      "mode": "all",
+      "description": "Senior Architect & BMAD Planner for multi-file design, specs, and complex debugging",
+      "model": "opencode-go/glm-5.4#high",
+      "permissions": [
+        { "action": "edit", "resource": "sharedCore/**", "effect": "deny" },
+        { "action": "edit", "resource": "platformAudio/**", "effect": "deny" },
+        { "action": "edit", "resource": "composeApp/**", "effect": "deny" },
+        { "action": "edit", "resource": "_bmad-output/**", "effect": "allow" }
+      ]
+    },
+    "explore": {
+      "mode": "subagent",
+      "model": "opencode-go/iceman-contributor-free",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" }
+      ]
     }
   }
 }
