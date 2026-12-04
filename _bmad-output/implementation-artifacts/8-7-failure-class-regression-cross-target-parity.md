@@ -306,10 +306,21 @@ sharedCore ≈ 50% (one new test class, four extended, six controller tests, the
 - `:composeApp:desktopTest` — **660 tests, 0 failures** (baseline 645 + 5 editor model + 9 shared parity smoke + 1 desktop runner).
 - `:composeApp:compileDebugKotlinAndroid` — green.
 - `:platformAudio:compileDebugAndroidTestKotlin` — green.
-- `:composeApp:compileDebugAndroidTestKotlin` — green (the Android Compose UI-test artifacts resolved).
-- `connectedDebugAndroidTest` — **not performed — no device** (`adb devices` empty after daemon start).
+- `:composeApp:compileDebugAndroidTestKotlin` - green (the Android Compose UI-test artifacts resolved).
+- `:platformAudio:connectedDebugAndroidTest` - **50 tests, 0 failures, 7 skipped** on the Fold7
+  (`SM-F966B`, Android 17), 2026-12-04, `BUILD SUCCESSFUL` 1m16s — the audio parity cases, Oboe,
+  promotion and degradation suites, plus `OwnerCalibrationParityInstrumentedTest` (C1-C6).
+- `:composeApp:connectedDebugAndroidTest` - **16 tests, 0 failures, 0 skipped** on the same device,
+  `BUILD SUCCESSFUL` 2m10s — the 9 shared editor parity smoke surfaces executed on ART (plus the
+  wiring test and 6 `MediaPlaybackService` cases). **AC-6's cross-target requirement is met.**
+- Two tooling defects were found ONLY by that device run and are fixed here: D8 rejects the shared
+  smoke's backticked names containing spaces below DEX 040 (minSdk 23 -> DEX 039), and Compose's
+  transitive `espresso-core:3.5.0` reflectively calls `InputManager.getInstance()`, removed in
+  Android 17 (now pinned to 3.7.0). Both test/tooling-only; no production change.
 - Red-green: M5 failed on the re-arm wait (10 s) before the patch and passed after it; E3's hand count corrected from 36 to 35 at first run (see Implementation Notes); F1, F-A, F-B and F-C each failed against the pre-fix code and pass with the fix; F-D was covered by a new test that reaches natural EOS.
-- Parity record: `_bmad-output/test-artifacts/epic8-parity-run-2026-12-03.md` (Fold7 and all owner-visual rows marked not performed with reasons).
+- Parity record: `_bmad-output/test-artifacts/epic8-parity-run-2026-12-03.md` (Fold7 rows now
+  device-automated with the executed case names; only the owner-visual/audible rows remain not
+  performed).
 
 **Key decisions (for review):**
 - P1 replaced by the owner's 2026-12-03 ruling: audition allowed, set resumes via the existing `handleManualLoadWhileEngaged`/`requestMixCycle` seam (`loadTrack(reArmLoopAfterLoad)`), no `App.kt` change. Review round 1 (F1) completed the invariant on the other reachable branch (`reArmAsAudition`: fresh pick, never the probe).
@@ -504,7 +515,27 @@ Landed (all as planned except `App.kt`, which the amended P1 did not need):
 - 2026-12-04: review round 2 — F1 audibility fix: the probe is no longer stopped/replaced; it stays audible on the non-playing deck and the set resumes when it ends (owner stop via `onStop`, natural EOS via the transport-sync lane, or re-load), all through `maybeContinueAutoDjLoop`. F1 test rewritten red-first (`… stays audible and the loop resumes when the probe ends`). Fresh `--rerun-tasks` gates: sharedCore **925** / platformAudio **173** / composeApp **660**, 0 failures; compile gates green; device runs not performed (no device).
 - 2026-12-04: review round 3 — F-A (failed audition load restores the set), F-B (failed seek never parks a resume), F-C (replacement audition keeps the pending resume) fixed red-first; F-D (natural-EOS resume) covered by a new test via the `deckPush`/`SlowEndingDecoder` fixture seams. Nits cleared; QA residuals recorded in `deferred-work.md`. Fresh `--rerun-tasks` gates: sharedCore **929** / platformAudio **173** / composeApp **660**, 0 failures; all three compile gates green; device runs not performed (no device).
 - 2026-12-04 (R5, pre-existing test-quality fix carried in this tree — not part of the Story 8-7 feature delta): the `Story 5_11 - a repeated CUE tap…` position race was the release half of the same structural ordering flaw. `MixerController.onCueReleased` now pauses FIRST (stop-as-pause, Story 3.12) then seeks — a PAUSED deck is repositioned without restarting the decode-ahead, so it rests exactly at the cue. New deterministic regression test (`… CUE release pauses before the seek …`) red at 335_872 frames before the reorder, green after; the release assertion in the repeated-tap test is kept (not weakened). Fresh gates: sharedCore **930** / platformAudio **173** / composeApp **660**, 0 failures; compile gates green; device runs not performed (no device).
-- 2026-12-04: **code review complete; owner accepted the story at `review`.** Independent test gate (fresh `--rerun-tasks`, XML counts) plus a QA acceptance audit; five fix rounds, every finding either fixed red-first or recorded in `deferred-work.md`. The owner explicitly accepted the remaining gap: the Fold7/ART half of AC-6 and the owner-visual/audible rows stay **not performed** in `epic8-parity-run-2026-12-03.md`. The story is deliberately **not** `done` - `epics.md` AC-6 names a Windows 11 **and** Fold7 parity run and only the Windows half executed. Closing to `done` needs an attached Fold7 and `:platformAudio:connectedDebugAndroidTest` + `:composeApp:connectedDebugAndroidTest`.
+- 2026-12-04: **code review complete; owner accepted the story at `review`.** Independent test gate
+  (fresh `--rerun-tasks`, XML counts) plus a QA acceptance audit; five fix rounds, every finding
+  either fixed red-first or recorded in `deferred-work.md`. At that point the Fold7/ART half of AC-6
+  and the owner-visual/audible rows were recorded not performed, and the owner accepted that gap.
+- 2026-12-04 (device run, AC-6 closed): the Fold7 was attached (`SM-F966B`, Android 17) and both
+  instrumented suites executed - `:platformAudio:connectedDebugAndroidTest` **50 / 0 failed / 7
+  skipped**, `:composeApp:connectedDebugAndroidTest` **16 / 0 failed / 0 skipped**, the shared
+  editor parity smoke running unchanged on ART from the same `src/parityTest` source as desktop.
+  **AC-6's cross-target requirement is met**; the parity record's Fold7 column is now
+  `device-automated` with the executed case names. Two defects only a device run could reveal were
+  fixed: (1) `minSdk 23` produces DEX 039, where D8 forbids spaces in method names, so the smoke's
+  backticked names made `:composeApp:dexBuilderDebugAndroidTest` fail outright - renamed to
+  underscore identifiers with a comment in the file; (2) Compose's transitive `espresso-core:3.5.0`
+  calls `InputManager.getInstance()` by reflection, removed in Android 17, so every smoke case died
+  in `Espresso.onIdle` before touching a widget - `espresso-core` pinned to 3.7.0. Both
+  test/tooling-only; no production behaviour changed. The release APK was reinstalled afterwards
+  (`E7134A37...`, release cert `ef057408...`).
+  **Still open, and the only unperformed rows left in the parity record: the owner-visual/audible
+  checks** (AC-4's "no stall, underrun or dead air" listening pass, the bound-button disable, the
+  fold-mid-edit prompt, real-track canvas readability). The story therefore stays at `review` - it
+  is not marked `done` while an AC clause rests on an ear that has not heard it.
 - 2026-12-04 (review-applied, M4 stabilization): the reviewer's own independent full-suite gate caught M4 (`a calibration and a cue saved on the outgoing track of an armed cycle...`) failing at 930/1 **despite** the implementer's verified 930/0 - the failure is order-sensitive and only appears in aggregate. Two distinct races, both test-side, both fixed by the reviewer:
   1. A **throwing predicate**: the post-completion wait called `envelopes.getValue(DECK_2)` inside `waitUntil`. Between the completion revoke and the new cycle's publish the map legitimately has no `DECK_2` key, so it threw `NoSuchElementException` instead of returning `false` and retrying (now `get`). The same pattern in a pre-existing `waitUntil` (the mid-window boundary test) was hardened identically.
   2. An **empty baseline captured by construction**: `armedEnvelopes` was read immediately after the MixPlan row appeared, but the controller records the plan before publishing envelopes (the ordering the Story 7.1 ledger entry documents), so the baseline was `{}` and the "envelopes unchanged after save" assertion compared a real map against nothing. The test now waits for the arm's own publish (both decks carrying a ramp) before capturing.

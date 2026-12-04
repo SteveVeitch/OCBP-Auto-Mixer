@@ -140,9 +140,18 @@ class EditorOverlayParitySmoke {
     }
 
     // --- AC-6 surfaces -------------------------------------------------------------------------
+    //
+    // Naming note (2026-12-04, first on-device run of this shared file): these test methods are
+    // ALSO compiled into the Fold7 instrumented source set, where D8 refuses method names
+    // containing spaces for DEX versions below 040 - and this module's minSdk 23 produces DEX 039.
+    // The whole file therefore fails to DEX in `:composeApp:dexBuilderDebugAndroidTest`
+    // ("Space characters in SimpleName ... are not allowed prior to DEX version 040") even though
+    // it compiles. Backticked human-readable names stay legal on the desktop JVM only, so the
+    // surface + intent is carried in each method name as underscores and in the comment above it.
+    // Do not reintroduce spaces here.
 
     @Test
-    fun `entries - the deck entry is enabled for an analyzed fixture and reports disabled with microcopy without a grid`() {
+    fun entries_deckEntryEnabled_forAnalyzedFixture_disabledWithMicrocopyWithoutGrid() {
         rule.setContent {
             UiTheme {
                 Box(Modifier.width(640.dp).height(760.dp)) {
@@ -158,7 +167,7 @@ class EditorOverlayParitySmoke {
     }
 
     @Test
-    fun `canvas - the calibrated snapshot names the owner grid and the committed ghost in its description`() {
+    fun canvas_calibratedSnapshot_namesOwnerGridAndCommittedGhost() {
         renderEditor(calibratedSnapshot())
         rule.onNodeWithContentDescription("Engine grid ghost, hidden").performClick()
         rule.onNodeWithContentDescription("engine grid ghost shown", substring = true).assertExists()
@@ -166,7 +175,7 @@ class EditorOverlayParitySmoke {
     }
 
     @Test
-    fun `primitives - SET AS BAR 1 at a bar-line cursor moves bar 1 and lights the dirty dot`() {
+    fun primitives_setAsBar1_atBarLineCursor_movesBar1AndLightsDirtyDot() {
         val snapshot = calibratedSnapshot()
         val edit = renderEditor(snapshot)
         val width = rule.onNodeWithTag("editor canvas").fetchSemanticsNode().boundsInRoot.width
@@ -180,7 +189,7 @@ class EditorOverlayParitySmoke {
     }
 
     @Test
-    fun `primitives - a beat-tick cursor leaves SET AS BAR 1 disabled`() {
+    fun primitives_beatTickCursor_leavesSetAsBar1Disabled() {
         val snapshot = calibratedSnapshot()
         renderEditor(snapshot)
         val width = rule.onNodeWithTag("editor canvas").fetchSemanticsNode().boundsInRoot.width
@@ -192,7 +201,7 @@ class EditorOverlayParitySmoke {
     }
 
     @Test
-    fun `suggest - a persisted document renders its chips and APPLY moves only the anchor`() {
+    fun suggest_persistedDocumentRendersChips_applyMovesOnlyAnchor() {
         val snapshot = calibratedSnapshot()
         val edit = renderEditor(snapshot)
         rule.onNodeWithText("BAR 3 \u00B7 60%").assertExists()
@@ -208,7 +217,7 @@ class EditorOverlayParitySmoke {
     }
 
     @Test
-    fun `cue - SET CUE at a bar-line cursor shows the marker flag and the status line`() {
+    fun cue_setCueAtBarLineCursor_showsMarkerFlagAndStatusLine() {
         val snapshot = uncalibratedSnapshot()
         val edit = renderEditor(snapshot)
         val width = rule.onNodeWithTag("editor canvas").fetchSemanticsNode().boundsInRoot.width
@@ -220,7 +229,7 @@ class EditorOverlayParitySmoke {
     }
 
     @Test
-    fun `audition - AUDITION is disabled without a cursor and shows the mid-transition microcopy when blocked`() {
+    fun audition_disabledWithoutCursor_showsMidTransitionMicrocopyWhenBlocked() {
         renderEditor(calibratedSnapshot(), auditionBlocked = true)
         rule.onNodeWithContentDescription("Audition, disabled, track mid-transition").assertExists()
         rule.onNodeWithText("Track is mid-transition — audition unavailable.").assertExists()
@@ -228,7 +237,7 @@ class EditorOverlayParitySmoke {
     }
 
     @Test
-    fun `save-revert - SAVE and REVERT carry their aria and REVERT restores the baseline`() {
+    fun saveRevert_saveAndRevertCarryAria_revertRestoresBaseline() {
         val snapshot = calibratedSnapshot()
         val edit = renderEditor(snapshot)
         rule.onNodeWithContentDescription("Nudge anchor one bar later").performTouchInput { click() }
@@ -239,7 +248,7 @@ class EditorOverlayParitySmoke {
     }
 
     @Test
-    fun `fold-mid-edit - the close decision prompts only with unsaved edits (the App-root fold prompt wiring is deferred)`() {
+    fun foldMidEdit_closeDecisionPromptsOnlyWithUnsavedEdits_appRootWiringDeferred() {
         assertTrue(editorCloseRequest(hasUnsavedEdits = false) is EditorCloseOutcome.CloseSilently)
         assertTrue(editorCloseRequest(hasUnsavedEdits = true) is EditorCloseOutcome.PromptUnsaved)
     }

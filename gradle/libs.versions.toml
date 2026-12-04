@@ -36,6 +36,12 @@ compose-desktop-ui-test-junit4 = { module = "org.jetbrains.compose.ui:ui-test-ju
 # Story 8.7: the shared editor parity smoke (composeApp/src/parityTest) runs on desktop AND
 # Android; the multiplatform ui-test artifact + the Android test manifest component.
 compose-ui-test-junit4 = { module = "org.jetbrains.compose.ui:ui-test-junit4", version.ref = "composeMultiplatform" }
+# Story 8.7 (AC-6, first on-device run 2026-12-04): Compose's Android test harness pulls
+# espresso-core 3.5.0 transitively, whose InputManagerEventInjectionStrategy reflectively calls
+# android.hardware.input.InputManager.getInstance() - removed in Android 17, so every Compose UI
+# test failed at Espresso.onIdle with NoSuchMethodException on the Fold7 (SM-F966B, API 37).
+# Pin current stable espresso so the parity smoke can actually run on the device.
+androidx-test-espresso-core = { module = "androidx.test.espresso:espresso-core", version = "3.7.0" }
 androidx-compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest", version = "1.11.2" }
 sqldelight-runtime = { module = "app.cash.sqldelight:runtime", version.ref = "sqldelight" }
 sqldelight-android-driver = { module = "app.cash.sqldelight:android-driver", version.ref = "sqldelight" }

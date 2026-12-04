@@ -102,6 +102,9 @@ kotlin {
                 implementation(libs.junit)
                 // Story 8.7: Compose UI-test harness for the shared parity smoke.
                 implementation(libs.compose.ui.test.junit4)
+                // Story 8.7 (2026-12-04): force current espresso - the transitive 3.5.0 calls
+                // InputManager.getInstance() by reflection, which Android 17 removed.
+                implementation(libs.androidx.test.espresso.core)
             }
         }
     }

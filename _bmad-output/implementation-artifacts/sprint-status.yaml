@@ -781,6 +781,15 @@ development_status:
   # the reviewer, no production change and no weakened assertion. Final evidence, XML counts from
   # two consecutive fresh full runs: sharedCore 930/0, platformAudio 173/0 (4 pre-existing skips),
   # composeApp 660/0.
+  # DEVICE RUN 2026-12-04 (Fold7 SM-F966B, Android 17): AC-6's cross-target requirement is MET -
+  # :platformAudio:connectedDebugAndroidTest 50/0 (7 pre-existing skips) and
+  # :composeApp:connectedDebugAndroidTest 16/0 (the shared editor parity smoke executed on ART from
+  # the same src/parityTest source as desktop). Two device-only defects fixed: D8 forbids spaces in
+  # method names below DEX 040 (minSdk 23) so the smoke's backticked names broke dexing; Compose's
+  # transitive espresso-core 3.5.0 calls InputManager.getInstance() (removed in Android 17), now
+  # pinned to 3.7.0. Both test/tooling-only. Story stays `review`: the ONLY unperformed parity rows
+  # left are owner-visual/audible (AC-4's listening pass, bound-button disable, fold-mid-edit
+  # prompt, real-track canvas readability). Flip to `done` on the owner's listening pass.
   8-7-failure-class-regression-cross-target-parity: review
 
 action_items:
