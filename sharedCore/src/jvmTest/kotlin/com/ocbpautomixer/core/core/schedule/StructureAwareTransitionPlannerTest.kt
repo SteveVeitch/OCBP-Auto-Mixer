@@ -513,4 +513,33 @@ class StructureAwareTransitionPlannerTest {
         assertEquals("cue-compression-only", largeWindow.record.cueNotHonoredReason)
         assertEquals(32_000L, largeWindow.record.cueAnchorSourceFrame)
     }
+
+    @Test
+    fun `Story 8_7 - the 166 control fixture delegates to the legacy MVP planner byte-identically with no owner documents`() {
+        // The real CAP-1 control values: anchor 1_032_480, interval 16_352. With no structure
+        // signals and zero run-up, `decide()` must delegate to the legacy MVP planner unchanged —
+        // this is the control's derivation-side byte-identity twin (AC-1).
+        val controlGrid = BeatGrid(startFrame = 1_032_480L, intervalFrames = 16_352L)
+        val now = 2_000_000L
+        val remaining = 3_000_000L
+        val expected = TransitionPlanner.planTransition(
+            controlGrid, 1f, now, remaining, 16, ClassicCrossfadePattern,
+        )!!
+        val decision = StructureAwareTransitionPlanner.decide(
+            playingGrid = controlGrid,
+            playingTempo = 1f,
+            playingAudibleNow = now,
+            playingRemainingAudibleFrames = remaining,
+            mixWindowBars = 16,
+            pattern = ClassicCrossfadePattern,
+            structureSignals = StructureAwareTransitionPlanner.StructureSignals(null, null),
+            incomingRunUpFrames = 0L,
+        )!!
+        assertEquals(expected, decision.plan)
+        assertEquals("mvp", decision.record.mode)
+        assertNull(decision.record.cueHonored)
+        assertNull(decision.record.cueNotHonoredReason)
+        assertNull(decision.record.cueAnchorSourceFrame)
+        assertNull(decision.record.ownerGridUsed)
+    }
 }

@@ -304,6 +304,68 @@ class MixPlanSerializationTest {
     }
 
     @Test
+    fun `Story 8_7 - a control-track decision encodes to the pre-owner JSON shape with no owner or cue keys`() {
+        val record = control166Record()
+        val serialized = json.encodeToString(record)
+        // The four Story 8.6 additive fields default to null, and the repository's Json omits
+        // defaults — so a control row's persisted JSON contains none of them (byte-identical to a
+        // pre-8.6 row).
+        listOf("cueHonored", "cueNotHonoredReason", "cueAnchorSourceFrame", "ownerGridUsed").forEach { key ->
+            assertTrue(!serialized.contains(key), "the control decision must not encode `$key`: $serialized")
+        }
+        assertEquals(CONTROL_166_GOLDEN_JSON, serialized)
+        assertEquals(record, json.decodeFromString<StructureScheduleDecision>(serialized))
+    }
+
+    /**
+     * Story 8.7: the 166 control's persisted decision record (real CAP-1 anchor/interval, the
+     * synthesized phrase map, a playhead at 2_000_000 with 3_000_000 remaining). The planner is a
+     * pure function — no database is needed to produce exactly what the controller persists.
+     */
+    private fun control166Record(): StructureScheduleDecision {
+        val grid = com.ocbpautomixer.core.analysis.BeatGrid(1_032_480L, 16_352L)
+        val bar = grid.intervalFrames * 4L
+        var offsetBars = 0L
+        val blocks = listOf(
+            4 to com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseLabel.INTRO,
+            8 to com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseLabel.UP,
+            16 to com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseLabel.DROP,
+            16 to com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseLabel.DOWN,
+            8 to com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseLabel.OUTRO,
+        )
+        val boundaries = blocks.map { (barCount, label) ->
+            val boundary = com.ocbpautomixer.core.analysis.PhraseMapDoc.PhraseBoundary(
+                grid.startFrame + offsetBars * bar, barCount, label,
+            )
+            offsetBars += barCount
+            boundary
+        }
+        val phrase = com.ocbpautomixer.core.analysis.PhraseMapDoc(
+            boundaries = boundaries,
+            confidence = 0.9f,
+            gridStartFrame = grid.startFrame,
+            gridIntervalFrames = grid.intervalFrames,
+        )
+        return com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlanner.decide(
+            playingGrid = grid,
+            playingTempo = 1f,
+            playingAudibleNow = 2_000_000L,
+            playingRemainingAudibleFrames = 3_000_000L,
+            mixWindowBars = 16,
+            pattern = com.ocbpautomixer.core.core.schedule.ClassicCrossfadePattern,
+            structureSignals = com.ocbpautomixer.core.core.schedule.StructureAwareTransitionPlanner.StructureSignals(
+                phraseMap = phrase,
+                outroAnatomy = null,
+            ),
+        )!!.record
+    }
+
+    private companion object {
+        const val CONTROL_166_GOLDEN_JSON =
+            """{"startAudibleFrame":3910432,"endAudibleFrame":4956960,"phraseStartSourceFrame":3910432,"mixOutSourceFrame":null,"mixOutAudibleFrame":null,"usedPhraseMap":true,"usedOutro":false,"mode":"phrase","committedTempo":1.0,"alignmentAudibleFrame":3910432,"requestedDurationAudibleFrames":1046528,"selectionOutcome":"full-phrase"}"""
+    }
+
+    @Test
     fun `FilterSnapshot isActive returns true when any field is non-null`() {
         assertTrue(FilterSnapshot(genre = "DnB").isActive)
         assertTrue(FilterSnapshot(artist = "Artist").isActive)

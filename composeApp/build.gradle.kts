@@ -75,6 +75,8 @@ kotlin {
             }
         }
         val desktopTest by getting {
+            // Story 8.7 (AC-6): the shared editor parity smoke runs on desktop and Android.
+            kotlin.srcDir("src/parityTest/kotlin")
             dependencies {
                 implementation(kotlin("test"))
                 // Story 2.21 (AC-9): gesture tests for tap-to-set on the master volume fader, EQ
@@ -83,6 +85,7 @@ kotlin {
                 // Skiko renderer. Test-only; production code adds no new dependency (AC-3).
                 // Catalog entry replaces the deprecated compose.desktop.uiTestJUnit4 accessor.
                 implementation(libs.compose.desktop.ui.test.junit4)
+                implementation(libs.compose.ui.test.junit4)
             }
         }
         // Story 4.2: instrumented tests running on ART via connectedDebugAndroidTest, mirroring
@@ -91,10 +94,14 @@ kotlin {
         // exercise (real NotificationManager, real foreground-service transition, real activity
         // relaunch). Written against org.junit.* like the 2.17 suite — no kotlin("test") here.
         val androidInstrumentedTest by getting {
+            // Story 8.7 (AC-6): the SAME shared editor parity smoke on the Fold7.
+            kotlin.srcDir("src/parityTest/kotlin")
             dependencies {
                 implementation(libs.androidx.test.runner)
                 implementation(libs.androidx.test.ext.junit)
                 implementation(libs.junit)
+                // Story 8.7: Compose UI-test harness for the shared parity smoke.
+                implementation(libs.compose.ui.test.junit4)
             }
         }
     }
@@ -150,10 +157,14 @@ android {
     }
 }
 
+// Story 8.7: the Android Compose UI-test manifest activity host for the shared parity smoke.
+dependencies {
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
+}
+
 compose.desktop {
     application {
         mainClass = "com.ocbpautomixer.app.MainKt"
-
         nativeDistributions {
             // GitHub-Release packaging of the Windows app: a self-contained jpackage app
             // image (bundles its own JRE — recipients need no Java installed). No installer

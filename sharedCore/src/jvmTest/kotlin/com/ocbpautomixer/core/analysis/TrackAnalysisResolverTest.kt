@@ -2148,6 +2148,44 @@ private class FakeTrackDecoder(private val totalFrames: Int) : TrackDecoder {
         assertEquals(0, decode.openCount)
     }
 
+    /**
+     * Story 8.7 (AC-2): the retained-lattice 176 CAP-1 row (committed 2_348_160 / 16_733, a
+     * BPM_FALLBACK `beatGridDoc`) carries an owner calibration at 3_218_276. Resolve takes the
+     * cache lane and returns the OWNER Effective Grid — no detection, no tag write, and the
+     * committed column is never rewritten (AD-29; OGC FR-13 for the ungoverned columns).
+     */
+    @Test
+    fun `Story 8_7 - resolve on the retained-lattice 176 row with an owner calibration returns the owner Effective Grid on the cache lane`() = kotlinx.coroutines.runBlocking {
+        val database = inMemoryDatabase()
+        val id = insertTrack(database, source.uri)
+        val repository = AnalysisRepository(database)
+        val committed = BeatGrid(2_348_160L, 16_733L)
+        val ownerGrid = BeatGrid(3_218_276L, 16_733L)
+        repository.saveAnalysis(id, AnalysisResult(
+            AnalysisResult.CURRENT_VERSION, 176f, "8A", committed,
+            waveformOverview = listOf(0.5f), decodedTotalFrames = 7_680_000L,
+            beatGridDoc = fallbackDoc(2_348_160L, 16_733L),
+            structureFingerprint = StructureSignals.FINGERPRINT,
+            phraseMapDoc = PhraseMapDoc.encode(phraseOn(ownerGrid, 4 to PhraseMapDoc.PhraseLabel.INTRO, ownerRebased = true)),
+            ownerGridCalibrationDoc = ownerCalibrationDoc(3_218_276L, 16_733L),
+        ))
+        val decoderPort = FakeDecodePort()
+        val detector = FakeDetectionPort(999f, "1A")
+        val tagWriter = FakeTagWriter()
+        val resolver = TrackAnalysisResolver(
+            decoderPort, Analyzer(detector), repository,
+            FakeTagExtractor(TagReadResult.Ok(null)), tagWriter, chunkPacingMs = 0L,
+        )
+
+        val instant = resolver.resolve(id, source) as TrackAnalysisResolver.Resolution.Instant
+
+        assertEquals(ownerGrid, instant.effectiveGrid, "the owner calibration is trusted (AD-29)")
+        assertEquals(committed, instant.result.beatGrid, "the committed engine column is untouched")
+        assertEquals(0, detector.callCount, "the cache lane never detects")
+        assertTrue(tagWriter.writes.isEmpty() && tagWriter.clears.isEmpty(), "resolution never touches tags")
+        assertEquals(0, decoderPort.openCount, "a healthy cache row never decodes")
+    }
+
     /** The version Story 5-8 superseded; a row carrying it must re-analyze. */
     private companion object {
         const val STALE_VERSION = AnalysisResult.CURRENT_VERSION - 1

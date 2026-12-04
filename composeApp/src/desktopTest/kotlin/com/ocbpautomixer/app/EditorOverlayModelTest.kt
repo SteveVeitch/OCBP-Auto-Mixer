@@ -1557,4 +1557,99 @@ class EditorOverlayModelTest {
             ),
         )
     }
+
+    // ---- Story 8.7 (AC-2/AC-5/AC-6): the real CAP-1 fixtures through the editor transforms. ----
+
+    @Test
+    fun `Story 8_7 - the 231 which-bar signature moves bar 1 onto the committed bar plus 13 as one bar-index nudge`() {
+        val span = EditorGridSpan(1_253_280L, 16_446L, 5_000_000L)
+        val edit = EditorEditState.of(span)
+        // 13 bars = 52 beats in from the committed anchor: 1_253_280 + 52·16_446 = 2_108_472.
+        // (The story's `beatIndex = 53` was a hand-slip — 53 is a beat tick, not a bar line.)
+        val moved = edit.setAnchorToBarLine(EditorGridElement(beatIndex = 52, frame = 2_108_472L))
+        assertEquals(2_108_472L, moved.candidateAnchorFrame)
+        assertEquals("a which-bar nudge keeps the interval", 16_446L, moved.candidateIntervalFrames)
+        assertEquals(listOf(OwnerCalibrationPrimitive.BAR_INDEX_NUDGE), moved.primitivesApplied)
+        assertTrue(moved.dirty)
+    }
+
+    @Test
+    fun `Story 8_7 - the 126 meter-fit-phase signature lands bar 1 on the committed bar line minus one beat as a nudge plus a rotate`() {
+        val span = EditorGridSpan(1_186_560L, 16_445L, 5_000_000L)
+        val edit = EditorEditState.of(span)
+            .setAnchorToBarLine(EditorGridElement(beatIndex = 208, frame = 2_107_480L))
+            // −1 BEAT = −2 half-beats: the owner truth is 2_091_035.
+            .rotateHalfBeats(-2, 5_000_000L)
+        assertEquals(2_091_035L, edit.candidateAnchorFrame)
+        assertEquals(
+            listOf(OwnerCalibrationPrimitive.BAR_INDEX_NUDGE, OwnerCalibrationPrimitive.BEAT_PHASE_ROTATE),
+            edit.primitivesApplied,
+        )
+        assertTrue(edit.dirty)
+    }
+
+    @Test
+    fun `Story 8_7 - the 65 interval accepts stretch presses inside two percent and refuses the first press beyond it`() {
+        val span = EditorGridSpan(962_400L, 16_540L, 5_000_000L)
+        val baseline = EditorEditState.of(span)
+        var edit = baseline
+        var accepted = 0
+        // Press +0.1 BPM steps until the transform stops changing (the bound's refusal is a no-op).
+        while (true) {
+            val next = edit.stretchInterval(1)
+            if (next == edit) break
+            edit = next
+            accepted++
+            assertTrue(
+                "every accepted candidate must satisfy the AD-29 ±2% bound",
+                com.ocbpautomixer.app.ui.editor.editorWithinMicroStretchBound(edit.candidateIntervalFrames, 16_540L),
+            )
+        }
+        // 2% of 16_540 is exactly 330 frames: the last accepted interval is at most 330 away.
+        assertTrue(kotlin.math.abs(edit.candidateIntervalFrames - 16_540L) <= 330L)
+        // The first refused press would have been the next tenth-BPM interval — more than 330 away
+        // (hand check: 35 presses accepted at 16_214; the 36th would round to 16_205, Δ335).
+        assertEquals("the 65 interval admits 35 tenth-BPM presses before the bound", 35, accepted)
+        assertEquals(16_214L, edit.candidateIntervalFrames)
+        val nextBpm = 2_880_000.0 / 16_540.0 + (accepted + 1) / 10.0
+        val nextInterval = kotlin.math.round(nextBpm.let { 2_880_000.0 / it }).toLong()
+        assertTrue("the next press is genuinely outside the bound", kotlin.math.abs(nextInterval - 16_540L) > 330L)
+        // REVERT restores the saved interval.
+        assertEquals(16_540L, edit.reverted().candidateIntervalFrames)
+    }
+
+    @Test
+    fun `Story 8_7 - the 100 steady-start suggestion applies as the bar-0 anchor and nothing else`() {
+        val span = EditorGridSpan(598_080L, 16_540L, 5_000_000L)
+        val edit = EditorEditState.of(span).applySuggestedAnchor(531_840L, 5_000_000L)
+        assertEquals(531_840L, edit.candidateAnchorFrame)
+        assertEquals(16_540L, edit.candidateIntervalFrames)
+        assertEquals(listOf(OwnerCalibrationPrimitive.BAR_INDEX_NUDGE), edit.primitivesApplied)
+        assertTrue(edit.dirty)
+    }
+
+    @Test
+    fun `Story 8_7 - a calibration on the 126 fixture leaves the audition transient grid-only and the merely-playing confirm unchanged`() {
+        val span = EditorGridSpan(1_186_560L, 16_445L, 5_000_000L)
+        val clean = EditorEditState.of(span)
+        assertNull("a clean editor sends no transient", editorTransientGrid(clean, clean.dirty))
+
+        val edited = clean
+            .setAnchorToBarLine(EditorGridElement(beatIndex = 208, frame = 2_107_480L))
+            .rotateHalfBeats(-2, 5_000_000L)
+        assertEquals(
+            "the UNSAVED in-editor grid rides the load as the one-generation transient (AD-29)",
+            BeatGrid(2_091_035L, 16_445L),
+            editorTransientGrid(edited, edited.dirty),
+        )
+
+        // Two merely-playing decks: the audition plan still asks before restarting (UX-DR33,
+        // unchanged by 8.7 — only an ARMED cycle gets the re-arm treatment).
+        val plan = editorAuditionPlan(
+            playingDeck(DeckId.DECK_1, trackId = 11L),
+            playingDeck(DeckId.DECK_2, trackId = 12L),
+            trackId = 13L,
+        )
+        assertTrue(plan is com.ocbpautomixer.app.ui.editor.EditorAuditionPlan.NeedsConfirm)
+    }
 }

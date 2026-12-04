@@ -422,4 +422,56 @@ class OwnerDocumentWriterTest {
         assertEquals(OwnerDocumentOutcome.Saved, writer.clearCue(trackId), "absence is the requested end state")
         assertEquals(row, repository.loadAnalysis(trackId), "no guarded NULL-over-NULL write ran")
     }
+
+    @Test
+    fun `Story 8_7 - the 65 interval accepts a stretch of exactly two percent and rejects one frame more with nothing written`() {
+        val database = inMemoryDatabase()
+        val repository = AnalysisRepository(database)
+        val writer = newWriter(database)
+        // The real CAP-1 65 interval (16_540). Δ330 frames is exactly 2% (330·50 == 16_540);
+        // Δ331 is one frame past it. Each request starts from a FRESH row at 16_540 (a saved
+        // stretch becomes the next request's baseline, so a shared row would mask the bound).
+        fun freshRow(uri: String): Long {
+            val id = insertTrack(database, uri)
+            repository.saveAnalysis(id, analyzedRow().copy(
+                beatGrid = BeatGrid(962_400L, 16_540L),
+                beatGridDoc = BeatGridDoc.encode(BeatGridDoc(962_400L, 16_540L, 0.9f, BeatGridDoc.GridSource.MEASURED)),
+            ))
+            return id
+        }
+
+        val acceptedUp = freshRow("file:///cap1-65-up.wav")
+        assertEquals(
+            OwnerDocumentOutcome.Saved,
+            writer.saveGridCalibration(acceptedUp, OwnerGridCalibrationRequest(962_400L, 16_870L)),
+            "Δ330 on 16_540 is exactly 2% (inclusive)",
+        )
+        assertEquals(
+            16_870L,
+            OwnerGridCalibrationDoc.decode(repository.loadAnalysis(acceptedUp)!!.ownerGridCalibrationDoc)!!.intervalFrames,
+        )
+
+        val rejectedUp = freshRow("file:///cap1-65-up-over.wav")
+        val beforeUp = repository.loadAnalysis(rejectedUp)!!
+        assertEquals(
+            OwnerDocumentOutcome.Rejected(OwnerDocumentOutcome.Rejected.Reason.INTERVAL_BOUND),
+            writer.saveGridCalibration(rejectedUp, OwnerGridCalibrationRequest(962_400L, 16_871L)),
+            "Δ331 on 16_540 is one frame past ±2% (331·50 > 16_540)",
+        )
+        assertEquals(beforeUp, repository.loadAnalysis(rejectedUp), "a rejected bound writes NOTHING")
+
+        val acceptedDown = freshRow("file:///cap1-65-down.wav")
+        assertEquals(
+            OwnerDocumentOutcome.Saved,
+            writer.saveGridCalibration(acceptedDown, OwnerGridCalibrationRequest(962_400L, 16_210L)),
+        )
+
+        val rejectedDown = freshRow("file:///cap1-65-down-over.wav")
+        val beforeDown = repository.loadAnalysis(rejectedDown)!!
+        assertEquals(
+            OwnerDocumentOutcome.Rejected(OwnerDocumentOutcome.Rejected.Reason.INTERVAL_BOUND),
+            writer.saveGridCalibration(rejectedDown, OwnerGridCalibrationRequest(962_400L, 16_209L)),
+        )
+        assertEquals(beforeDown, repository.loadAnalysis(rejectedDown), "a rejected bound writes NOTHING")
+    }
 }

@@ -493,6 +493,19 @@ class MixerController(
     // re-armed when a re-load brings isAtEndOfStream back false. Same ConcurrentHashMap rationale
     // as loadJobs (read/written by the transport-sync coroutine only, but consistent with the
     // file's existing deck-scoped maps).
+    /**
+     * Story 8.7 review round 2 (2026-12-04, F1-audibility): the deck currently hosting an AUDITION
+     * PROBE whose interrupted cycle must resume when the probe ends. Set when an audition lands on
+     * the non-playing/armed deck while the reference deck keeps playing: the probe is left AUDIBLE
+     * on that deck (the owner is listening to the corrected groove) and NO fresh pick is armed
+     * over it. The loop resumes from the still-playing reference deck when the probe ends — its
+     * natural end-of-stream (transport-sync lane), the owner stopping the probe deck
+     * ([onStop]), or the deck being re-loaded ([loadTrack]). Cleared by any of those, by a fresh
+     * [requestMixCycle] (a new cycle supersedes), or by auto-DJ disengaging.
+     */
+    @Volatile
+    private var auditionProbeReArmDeck: DeckId? = null
+
     private val naturalEosTrackers = ConcurrentHashMap<DeckId, NaturalEndOfStreamTracker>()
 
     val state: StateFlow<MixerState> get() = store.state
@@ -1071,8 +1084,7 @@ class MixerController(
             runCatching { audioEnginePort.start() }.onFailure { onEngineStartFailed() }
         }
         scope.launch {
-            while (isActive) {
-                for ((deckId, deck) in decks) {
+            while (isActive) {                for ((deckId, deck) in decks) {
                     // CAP-3 (spec-epic7-live-session-followups story 3): the synced total prefers
                     // the analysis lane's VERIFIED decoded length (the same truth
                     // TransitionPlanner.remainingAudibleFrames consumes) over the decoder's
@@ -1106,6 +1118,10 @@ class MixerController(
                     // isAtEndOfStream, so it owns the teardown: once the deck's ring has drained
                     // (see sweepNaturalEndOfStream), clear the decoded source.
                     sweepNaturalEndOfStream(deckId, deck)
+                    // Story 8.7 review round 2 (F1-audibility): an audition probe's natural
+                    // end-of-stream is the "probe ended" edge — resume the set from the
+                    // still-playing reference deck once the probe's audible tail has drained.
+                    maybeResumeAfterAuditionProbe(deckId, deck)
                 }
                 delay(TRANSPORT_SYNC_INTERVAL_MS)
                 // Story 4.1 review decision D2: debounced periodic save while a deck plays — the
@@ -1232,14 +1248,39 @@ class MixerController(
         startWhenLoaded: Boolean,
         /**
          * Review 2026-11-11 (b): the audition's OWNERSHIP suppressor. With AUTO MIX engaged,
-         * `loadTrack`'s analysis child always runs [handleManualLoadWhileEngaged], which would
-         * silently arm the auditioned track as the next blended track (a MixPlan override, a
-         * no-repeat write, tempo lock) — an audition must never arm itself into the set. The
-         * audition entry passes `true` and the analysis child skips the ownership decision; the
-         * audio path (load/seek/play) is unchanged. `false` (every pre-existing caller) keeps
-         * the ownership decision byte-identically.
+         * `loadTrack`'s analysis child would normally run [handleManualLoadWhileEngaged], which
+         * arms the loaded track as the next blended track (a MixPlan override, a no-repeat write,
+         * tempo lock) — an audition must never arm itself into the set. The audition entry passes
+         * `true` and the analysis child skips the ownership decision, EXCEPT for the Story 8.7
+         * post-interrupt re-arm ([reArmLoopAfterLoad]), where the decision runs with the audition
+         * flag ([handleManualLoadWhileEngaged]'s `reArmAsAudition`) so it can only start the set's
+         * resume — never arm the probe. The audio path (load/seek/play) is unchanged. `false`
+         * (every pre-existing caller) keeps the ownership decision byte-identically.
          */
         isAudition: Boolean = false,
+        /**
+         * Story 8.7 (the 2026-12-03 owner ruling; review rounds 2–3, 2026-12-04): the audition's
+         * SET-CONTINUES override. When an audition load genuinely interrupts an armed mix cycle,
+         * the cycle is cancelled by [interruptArmedTransition] (user wins, AD-4) and — with
+         * [isAudition] suppressing the ownership decision — nothing would re-arm the loop, so the
+         * set silently stopped (P1). The audition entry snapshots "a cycle was armed immediately
+         * before this load" and passes `true`; the analysis child then runs the EXISTING
+         * engaged-manual-load seam ([handleManualLoadWhileEngaged]) with the audition flag. The
+         * resume depends on which deck the probe landed on:
+         * - nothing else playing → [engineStartManualLoad] makes the auditioned deck the playing
+         *   reference and re-arms immediately (the auditioned track carries the set);
+         * - the reference deck is PLAYING → the probe is left AUDIBLE on the non-playing deck and
+         *   NO fresh pick is armed over it; the set resumes from the reference deck when the probe
+         *   ends (natural EOS, owner stop of that deck, or a re-load — [auditionProbeReArmDeck]).
+         * A probe that never became audible (failed load, failed seek) cannot owe that resume: the
+         * set is restored immediately ([resumeSetFromAuditionInterrupt]). A REPLACEMENT audition
+         * on the same deck keeps the pending resume (the set still owes it once the final probe
+         * ends). `false` (every pre-existing caller, and an audition with nothing armed) keeps the
+         * 8.3 behavior byte-identically. **The invariant on every branch: an audition is a probe —
+         * it is never armed as the next candidate, never primed HELD, and never recorded as a
+         * MixPlan `chosenTrackId`.**
+         */
+        reArmLoopAfterLoad: Boolean = false,
         /**
          * Story 8.3 (AD-29, UX-DR33): the audition's in-editor grid riding THIS load — one
          * deck-generation-only transient. Both `DeckAnalysisResolved` dispatches below land it
@@ -1293,6 +1334,11 @@ class MixerController(
         // AD-4) — placed AFTER the can-load gate above, so a rejected tap leaves an armed window
         // untouched.
         interruptArmedTransition()
+        // Story 8.7 review round 3 (F-C): a NON-audition load onto the deck hosting an audition
+        // probe repurposes it — the pending "resume when the probe ends" no longer applies (the new
+        // load's own ownership decision owns what happens next). A REPLACEMENT audition keeps the
+        // pending resume: when the final probe ends, the set still owes a resume.
+        if (!isAudition && auditionProbeReArmDeck == deckId) auditionProbeReArmDeck = null
         markTrackActive(trackId)
         loadJobs[deckId]?.cancel()
         loadJobs[deckId] = scope.launch {
@@ -1301,6 +1347,14 @@ class MixerController(
             val loadError = deck.lastError
             if (loadError != null) {
                 store.dispatch(Command.DeckMessage(deckId, loadError))
+                // Story 8.7 review round 3 (F-A): an audition load that fails during an armed
+                // cycle returns here — BEFORE the analysis child, the only re-arm site — so the
+                // interrupted cycle must be restored here through the existing fresh-pick seam.
+                // The audition outcome stays an honest LOAD_FAILED; nothing is started on this deck.
+                if (reArmLoopAfterLoad || auditionProbeReArmDeck == deckId) {
+                    auditionProbeReArmDeck = null
+                    resumeSetFromAuditionInterrupt(deckId)
+                }
                 return@launch
             }
             // review, code review 2026-09-15 (Story 2.27): cooperative checkpoint AFTER the
@@ -1379,7 +1433,11 @@ class MixerController(
                         // engine-start, or nothing (other deck PAUSED); disengaged means the tap
                         // never engages anything. Review 2026-11-11 (b): an AUDITION load is a
                         // probe, never a set member — the ownership decision is suppressed.
-                        if (!isAudition) handleManualLoadWhileEngaged(deckId)
+                        // Story 8.7 (the 2026-12-03 owner ruling): unless the audition interrupted
+                        // an armed cycle, in which case the set must continue — and the call is
+                        // flagged `reArmAsAudition` so the PLAYING branch re-arms a fresh pick
+                        // instead of arming the audition itself (review round 1, F1).
+                        if (!isAudition || reArmLoopAfterLoad) handleManualLoadWhileEngaged(deckId, reArmAsAudition = isAudition)
                         if (resolution.structureRefreshNeeded) refreshStructureInBackground(trackId, source)
                     }
 
@@ -1420,7 +1478,10 @@ class MixerController(
                         // survival). Either way the manual load's ownership decision is evaluated
                         // once — exactly as the Instant arm above. Review 2026-11-11 (b): an
                         // AUDITION load never runs the ownership decision (see the Instant arm).
-                        if (!isAudition) handleManualLoadWhileEngaged(deckId)
+                        // Story 8.7 (the 2026-12-03 owner ruling): except the interrupted-cycle
+                        // audition, which re-arms the set — flagged `reArmAsAudition` so the
+                        // PLAYING branch picks fresh and never arms the audition (review F1).
+                        if (!isAudition || reArmLoopAfterLoad) handleManualLoadWhileEngaged(deckId, reArmAsAudition = isAudition)
                     }
 
                     // Unreachable from resolve() — it only ever returns Instant or NeedsDetection;
@@ -1679,6 +1740,21 @@ class MixerController(
      * (user wins on any OTHER track) — untouched here, and an audition never arms itself into
      * the set ([loadTrack]'s `isAudition` suppresses the engaged ownership decision).
      *
+     * **Story 8.7 (the 2026-12-03 owner ruling — supersedes P1's "refuse while armed"):** on a
+     * two-deck mixer an armed cycle owns BOTH decks, so during any live auto-DJ set the editor's
+     * audition would always land on the outgoing deck — and refusing it there would make
+     * AUDITION unavailable for the whole set (Story 3.5 re-arms after every transition). The
+     * narrow refusal above is therefore kept EXACTLY as it is: an audition is allowed. What the
+     * ruling requires instead is that the set RESUMES: this entry snapshots whether a cycle was
+     * armed/in flight immediately before the load, and if it was, the load's analysis child runs
+     * the existing engaged-manual-load seam with the audition flag. On the playing deck the
+     * audition becomes the new reference and the loop re-arms immediately; on the non-playing deck
+     * the probe is left AUDIBLE (the owner is listening) and the loop resumes from the still-playing
+     * reference when the probe ends — natural EOS, owner stop of the probe deck, or a re-load
+     * (review round 2, F1-audibility; [auditionProbeReArmDeck]). Either way an audition is never
+     * armed as the next candidate. The audition's transient grid (AD-29) and the
+     * confirm-on-a-merely-playing-deck behavior are unchanged.
+     *
      * The [AuditionOutcome.Refused] reasons map to the editor's booth-voice microcopy; [Started]
      * means the load was accepted (the seek+play continuation lands on the engine path).
      */
@@ -1700,6 +1776,15 @@ class MixerController(
         if (!deck.canLoad(source)) {
             return AuditionOutcome.Refused(AuditionOutcome.Refused.Reason.UNDECODABLE)
         }
+        // Story 8.7 (the 2026-12-03 owner ruling): remember whether the audition is about to
+        // interrupt a live cycle. The load inside [loadTrack] calls [interruptArmedTransition]
+        // unconditionally (user wins, AD-4), which cancels the cycle and releases the HELD
+        // candidate; without the re-arm flag nothing would ever re-request a cycle and the set
+        // would stop in dead air. Only an armed cycle sets it: the press-time guard above already
+        // refuses every in-flight commit walk ([mixCycleEngine]?.inFlightCandidateTrackId != null),
+        // so that state can never reach this snapshot — a merely-playing audition (the NeedsConfirm
+        // path with nothing armed) stays byte-identical.
+        val reArmLoopAfterLoad = lastArmedCommit != null
         // Review 2026-11-11 (d): the audition's outcome machinery. `loadLanded` ALWAYS completes
         // (finally), carrying the honest seek/start outcome; `cancelled` is set by the deadline
         // path BEFORE it returns LOAD_FAILED, so a post-timeout landing cannot fire a ghost
@@ -1716,6 +1801,7 @@ class MixerController(
             artist = artist,
             startWhenLoaded = false,
             isAudition = true,
+            reArmLoopAfterLoad = reArmLoopAfterLoad,
             transientGrid = transientGrid,
         ) {
             var started = false
@@ -1805,6 +1891,21 @@ class MixerController(
         // on either deck to a genuine STOPPED (its own KDoc), keeping 3-11's envelope-abort
         // ordering intact (AC-5: no gain-pop regression).
         interruptArmedTransition()
+        // Story 8.7 review round 2 (F1-audibility): stopping the deck that hosts an AUDITION PROBE
+        // ends the probe and hands the freed deck back to the set — the probe is not a set member,
+        // so "stop" here is a genuine teardown (not Story 3.12's stop-as-pause), and the loop
+        // resumes from the still-playing reference deck.
+        if (auditionProbeReArmDeck == deckId) {
+            auditionProbeReArmDeck = null
+            completeStopDeckCore(deckId)
+            val referenceDeckId = deckId.other()
+            if (store.state.value.autoDjEngaged &&
+                store.state.value.decks[referenceDeckId]?.transportState == DeckTransportState.PLAYING
+            ) {
+                maybeContinueAutoDjLoop(nextPlayingDeckId = referenceDeckId, nextFreedDeckId = deckId)
+            }
+            return
+        }
         if (deck.transportState == DeckTransportState.PLAYING) {
             deck.pause()
             audioEnginePort.setDecodedSourcePaused(deckId, true)
@@ -1896,6 +1997,7 @@ class MixerController(
     fun onResetDecks() {
         if (resetInFlight) return // reentrancy guard (double-tap, AC-4 always-enabled) — see the field's comment
         resetInFlight = true
+        auditionProbeReArmDeck = null
         interruptArmedTransition()
         decks.keys.forEach { deckId ->
             loadJobs[deckId]?.cancel()
@@ -1992,7 +2094,31 @@ class MixerController(
             return
         }
         if (!autoDjSetHasStarted) return
+        auditionProbeReArmDeck = null
         store.dispatch(Command.AutoDjEngagedChanged(false))
+    }
+
+    /**
+     * Story 8.7 review round 2 (F1-audibility), round 3 (F-D): the "probe ended" edge for an
+     * audition probe whose interrupted cycle must resume. Runs on the transport-sync cadence right
+     * after [sweepNaturalEndOfStream], so it fires only once the deck is genuinely at natural EOS
+     * AND the audible tail has drained ([NaturalEndOfStreamTracker.cleared]). It then restores the
+     * set through [resumeSetFromAuditionInterrupt] — the same [requestMixCycle] fresh-pick seam the
+     * loop uses on completion — against the still-playing reference deck. Owner-stop and re-load
+     * ends are handled on their own entry points ([onStop], [loadTrack]).
+     */
+    private fun maybeResumeAfterAuditionProbe(deckId: DeckId, deck: Deck) {
+        if (auditionProbeReArmDeck != deckId) return
+        if (!store.state.value.autoDjEngaged) {
+            auditionProbeReArmDeck = null
+            return
+        }
+        if (!deck.isAtEndOfStream) return
+        if (naturalEosTrackers[deckId]?.cleared != true) return
+        val reference = store.state.value.decks[deckId.other()]
+        if (reference?.transportState != DeckTransportState.PLAYING) return
+        auditionProbeReArmDeck = null
+        resumeSetFromAuditionInterrupt(deckId)
     }
 
     /**
@@ -2128,6 +2254,7 @@ class MixerController(
      * loop.
      */
     fun onAutoDjEngagedChanged(engaged: Boolean) {
+        if (!engaged) auditionProbeReArmDeck = null
         store.dispatch(Command.AutoDjEngagedChanged(engaged))
     }
 
@@ -2166,6 +2293,8 @@ class MixerController(
             if (!windowed) {
                 interruptArmedTransition()
             }
+            // Story 8.7 review round 2: a disengage drops any pending probe-resume request.
+            auditionProbeReArmDeck = null
             store.dispatch(Command.AutoDjEngagedChanged(false))
             // Decision 2026-10-10: disengaging also clears any "waiting for a free deck" pulse.
             store.dispatch(Command.AutoDjWaitingChanged(false))
@@ -2624,10 +2753,16 @@ class MixerController(
     fun onCueReleased(deckId: DeckId) {
         val current = store.state.value.decks[deckId] ?: return
         if (current.nowPlayingTrackId != null) {
-            seekDeckToFrame(deckId, current.cuePointFrames)
+            // Order matters (Story 8-7/R5): pause FIRST, then seek. `Deck.seekTo` only restarts the
+            // decode-ahead for a deck that was PLAYING; seeking while still playing lets the
+            // just-restarted decode-ahead advance the position BEFORE the pause lands, so the deck
+            // can freeze on a non-cue frame (observed 12_288 = 3 chunks under scheduler load).
+            // Stop-as-pause keeps the deck loaded and position-retained (Story 3.12), and seeking a
+            // PAUSED deck repositions it deterministically — the deck then rests exactly at the cue.
             if (current.transportState == DeckTransportState.PLAYING) {
                 onStop(deckId)
             }
+            seekDeckToFrame(deckId, current.cuePointFrames)
         }
         // Review patch 2026-10-10 (P-2): the held flag must clear even when nothing is loaded
         // anymore — a track that reached natural end-of-stream (or was stopped) mid-hold strands
@@ -2974,6 +3109,9 @@ class MixerController(
         // flag never lingers once a cycle has been started (a windowed-drop still means the loop is
         // genuinely running and will re-arm itself on completion).
         store.dispatch(Command.AutoDjWaitingChanged(false))
+        // Story 8.7 review round 2: a fresh cycle supersedes any pending "resume after the
+        // audition probe ends" request.
+        auditionProbeReArmDeck = null
         // Story 3.11: see this function's own KDoc for the full three-way rationale.
         if (lastArmedCommit != null && armedTransitionBoundaryCrossed) {
             logObs("MIX CYCLE: requestMixCycle no-op - an armed transition is already windowed (mid-fade); its own completion will re-arm the next cycle")
@@ -4112,6 +4250,31 @@ class MixerController(
     }
 
     /**
+     * Story 8.7 review round 3 (F-A/F-B/F-D): restore the set after an audition interrupt when the
+     * probe did not become audible (load failure, failed seek) or has ended (natural EOS). The
+     * pending "resume when the probe ends" cannot wait any longer — nothing will end. The
+     * interrupted cycle is restored through the existing [requestMixCycle] fresh-pick seam relative
+     * to the still-playing reference deck. Deliberately starts/loads nothing on [deckId] itself (an
+     * audition failure stays an honest failure; an EOS probe is already stopped); only the SET's
+     * next candidate is re-armed, the same call the loop uses on every completion.
+     */
+    private fun resumeSetFromAuditionInterrupt(deckId: DeckId) {
+        if (!store.state.value.autoDjEngaged) return
+        val referenceDeckId = deckId.other()
+        if (store.state.value.decks[referenceDeckId]?.transportState != DeckTransportState.PLAYING) return
+        val filter = runCatching { libraryConfigStore?.load()?.activeFilter }.getOrNull() ?: LibraryFilter()
+        logObs(
+            "MIX CYCLE: audition probe on deck $deckId did not remain pending — re-arming the set from " +
+                "reference deck $referenceDeckId",
+        )
+        requestMixCycle(
+            activeFilter = filter,
+            playingDeckId = referenceDeckId,
+            freedDeckId = deckId,
+        )
+    }
+
+    /**
      * load-stopped (spec: track-tap-loads-stopped, 2026-10-15): owns what a MANUAL track load does
      * once its analysis has resolved, when AUTO MIX is engaged. A tap never engages AUTO MIX any
      * more — engagement is the user's toggle alone ([onToggleAutoDj], Story 5.10) — so a
@@ -4132,8 +4295,16 @@ class MixerController(
      *    currently-playing deck) — the engine starts the tapped track (unpause + play + DeckPlaying,
      *    [autoDjSetHasStarted] re-marked) and seeds the loop after [autoDjPickGraceMs] with the same
      *    live re-checks the old bootstrap used ([engineStartManualLoad]).
+     *
+     * Story 8.7 review round 2 (2026-12-04, F1-audibility): [reArmAsAudition] marks the call as an
+     * AUDITION's post-interrupt re-arm. The audition is a probe, never a set member, so the PLAYING
+     * branch must NOT [armManualSelection] it as the next blended track (that would prime it HELD
+     * and record it as a MixPlan `chosenTrackId`) — and it must NOT be torn down either: it is left
+     * AUDIBLE on this deck (the owner pressed AUDITION to hear it) and [auditionProbeReArmDeck]
+     * records the pending resume, which fires from the still-playing reference when the probe ends.
+     * Every non-audition caller keeps its byte-identical behaviour (default `false`).
      */
-    private fun handleManualLoadWhileEngaged(deckId: DeckId) {
+    private fun handleManualLoadWhileEngaged(deckId: DeckId, reArmAsAudition: Boolean = false) {
         if (!store.state.value.autoDjEngaged) return
         val otherDeckId = deckId.other()
         // review patch (spec: track-tap-loads-stopped, 2026-10-15): one ownership decision per
@@ -4149,6 +4320,36 @@ class MixerController(
             // Supersede any arm that landed for this freed deck while the analysis lane ran (the
             // tap's own interrupt happened before the load) so the user's manual pick wins.
             interruptArmedTransition()
+            // Story 8.7 review round 1 (F1), amended round 2 (F1-audibility): an AUDITION's re-arm
+            // is a probe, never a set member — arming it here would prime it HELD and record it as
+            // the MixPlan's chosen track. The probe is left AUDIBLE; the set resumes from the
+            // reference when the probe ends.
+            if (reArmAsAudition) {
+                // Story 8.7 review round 3 (F-B): the pending resume is only owed when the probe
+                // genuinely became audible. A failed seek (or any path that leaves the deck not
+                // PLAYING) means the probe never sounded and never will end, so parking the resume
+                // here would suppress the loop indefinitely. Restore the set now instead.
+                if (store.state.value.decks[deckId]?.transportState != DeckTransportState.PLAYING) {
+                    logObs(
+                        "MIX CYCLE: audition on deck $deckId never started (not PLAYING) — " +
+                            "restoring the set instead of parking a probe resume",
+                    )
+                    auditionProbeReArmDeck = null
+                    resumeSetFromAuditionInterrupt(deckId)
+                    return
+                }
+                // Story 8.7 review round 2 (F1-audibility): the probe is AUDIBLE — leave it playing
+                // on this deck. Do NOT stop it and do NOT arm a fresh pick over it: the owner
+                // pressed AUDITION to hear the corrected groove, so replacing it is the defect.
+                // The interrupted cycle stays cancelled (AD-4 user wins); the set resumes from the
+                // still-playing reference when the probe ends ([auditionProbeReArmDeck]).
+                auditionProbeReArmDeck = deckId
+                logObs(
+                    "MIX CYCLE: audition probe left playing on deck $deckId — reference $otherDeckId " +
+                        "keeps playing; the set resumes when the probe ends",
+                )
+                return
+            }
             val job = scope.launch {
                 if (!store.state.value.autoDjEngaged) return@launch
                 armManualSelection(playingDeckId = otherDeckId, loadedDeckId = deckId)
@@ -4177,7 +4378,7 @@ class MixerController(
                     val now = store.state.value.decks[otherDeckId]?.transportState
                     if (now != DeckTransportState.HELD) {
                         // Release landed (or the state settled) — re-classify on the fresh state.
-                        handleManualLoadWhileEngaged(deckId)
+                        handleManualLoadWhileEngaged(deckId, reArmAsAudition)
                         return@launch
                     }
                     stalledPolls = if (now == lastTransport) stalledPolls + 1 else 0

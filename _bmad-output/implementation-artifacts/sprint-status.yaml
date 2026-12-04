@@ -752,6 +752,36 @@ development_status:
   # (VG2, prompt-rebuilt provenance), 4 rejections. Suites green (906 sharedCore + 645 desktop
   # tests, 0 fails; Android compile green). Story complete.
   8-6-preferred-transition-start-in-the-ad-28-scheduler: done
+  # Story 8-7 spec filed 2026-12-03 (route dispatch, baseline 7357ede9): the Epic 8 regression +
+  # cross-target parity gate - the diagnosed CAP-1 failure classes as fixtures through the real
+  # writer/repository/planner chain (control 166, which-bar 231/176, meter/fit-phase 126/13/65,
+  # steady-start 100), the control's byte-identical JSON, the desktop+ART owner-document parity
+  # cases, the composeApp editor model + shared parity smoke, and the honest parity record.
+  # Owner ruling 2026-12-03 replaced plan-time P1: AUDITION stays allowed during a live set and
+  # the interrupted cycle re-arms via the existing engaged-manual-load seam (loadTrack
+  # reArmLoopAfterLoad); App.kt unchanged. Implemented 2026-12-04: sharedCore 930, platformAudio
+  # desktop 173, composeApp desktop 660, 0 failures; all test/compile gates green; Fold7
+  # connected runs + owner-visual rows recorded "not performed" (no device / no listening pass)
+  # in _bmad-output/test-artifacts/epic8-parity-run-2026-12-03.md. Review round 1 (2026-12-04)
+  # fixed F1 ownership (never armed) and F2, plus N1-N3 (smoke titles, METER_65 provenance, exact
+  # alignments); round 2 made the non-playing-deck probe AUDIBLE and moved the resume to probe end; round 3 fixed
+  # failed-load/failed-seek/replacement-probe edges and covered natural EOS; the CUE release ordering
+  # was also made deterministic (pre-existing test-quality). Fold7 never run (no device).
+  # Code review complete 2026-12-04 (independent test gate + QA acceptance audit; 5 fix rounds, all
+  # findings applied or ledgered). OWNER ACCEPTED AT `review` 2026-12-04 with the Fold7/ART half of
+  # AC-6 and the owner-visual/audible rows recorded "not performed" in
+  # _bmad-output/test-artifacts/epic8-parity-run-2026-12-03.md. Story deliberately NOT `done`: the
+  # epic's AC-6 names a Windows + Fold7 parity run and only the Windows half executed. Closing to
+  # `done` requires an attached Fold7 and :platformAudio:connectedDebugAndroidTest +
+  # :composeApp:connectedDebugAndroidTest (commands recorded in the parity record and
+  # deferred-work.md).
+  # Reviewer re-verified independently 2026-12-04: the reported 930/0 did NOT reproduce (the
+  # aggregate run failed M4 at 930/1) - two test-side races (a throwing getValue inside a waitUntil
+  # predicate; an empty envelope baseline captured before the arm's publish) were found and fixed by
+  # the reviewer, no production change and no weakened assertion. Final evidence, XML counts from
+  # two consecutive fresh full runs: sharedCore 930/0, platformAudio 173/0 (4 pre-existing skips),
+  # composeApp 660/0.
+  8-7-failure-class-regression-cross-target-parity: review
 
 action_items:
   - epic: 1
