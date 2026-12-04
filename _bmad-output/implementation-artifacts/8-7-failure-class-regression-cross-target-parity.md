@@ -2,7 +2,7 @@
 title: 'Failure-class regression + cross-target parity (Epic 8, story 8.7)'
 type: 'feature'
 created: '2026-12-03'
-status: 'review'
+status: 'done'
 route: 'dispatch'
 review_loop_iteration: 0
 context: []
@@ -298,7 +298,7 @@ sharedCore ≈ 50% (one new test class, four extended, six controller tests, the
 
 ## Dev Agent Record
 
-**Status:** implemented 2026-12-03 against baseline `7357ede9`; moved to `review` 2026-12-04.
+**Status:** implemented 2026-12-03 against baseline `7357ede9`; `review` 2026-12-04; **`done` 2026-12-04** after the Fold7 device run closed AC-6 and the owner's visual/audible pass accepted the remainder.
 
 **Evidence:**
 - `:sharedCore:jvmTest` — **930 tests, 0 failures** (baseline 906 + 24: 7 `OwnerFailureClassRegressionTest`, 1 golden-encode, 1 MVP delegation, 1 writer bound, 1 resolver, M1–M7 controller, F1, F-A/F-B/F-C/F-D, and the CUE release-ordering regression).
@@ -536,6 +536,10 @@ Landed (all as planned except `App.kt`, which the amended P1 did not need):
   checks** (AC-4's "no stall, underrun or dead air" listening pass, the bound-button disable, the
   fold-mid-edit prompt, real-track canvas readability). The story therefore stays at `review` - it
   is not marked `done` while an AC clause rests on an ear that has not heard it.
+- 2026-12-04 (owner sign-off, story `done`): the owner ran the visual/audible pass on the restored
+  release build and accepted the result ("all good"), closing the last unperformed rows. Story
+  8-7 -> `done`; Epic 8 -> `done`. Every AC now has evidence of the class it asks for: automated on
+  Windows, device-automated on the Fold7, owner-visual/audible by the owner.
 - 2026-12-04 (review-applied, M4 stabilization): the reviewer's own independent full-suite gate caught M4 (`a calibration and a cue saved on the outgoing track of an armed cycle...`) failing at 930/1 **despite** the implementer's verified 930/0 - the failure is order-sensitive and only appears in aggregate. Two distinct races, both test-side, both fixed by the reviewer:
   1. A **throwing predicate**: the post-completion wait called `envelopes.getValue(DECK_2)` inside `waitUntil`. Between the completion revoke and the new cycle's publish the map legitimately has no `DECK_2` key, so it threw `NoSuchElementException` instead of returning `false` and retrying (now `get`). The same pattern in a pre-existing `waitUntil` (the mid-window boundary test) was hardened identically.
   2. An **empty baseline captured by construction**: `armedEnvelopes` was read immediately after the MixPlan row appeared, but the controller records the plan before publishing envelopes (the ordering the Story 7.1 ledger entry documents), so the baseline was `{}` and the "envelopes unchanged after save" assertion compared a real map against nothing. The test now waits for the arm's own publish (both decks carrying a ramp) before capturing.

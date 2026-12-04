@@ -4,7 +4,7 @@ A local-file, hands-free auto-DJ app for **Android (Fold7)** and **Windows 11**.
 
 One Kotlin Multiplatform + Compose Multiplatform codebase runs on both targets with a single shared decision core and shared UI.
 
-> **Position as of 27 November 2026:** active development and testing, not a claim of production-ready or glitch-free playback. The advanced-mixology branch has been merged into the GitHub default branch, **`master`**. Structure-aware analysis and scheduling are implemented; the Owner Grid/Cue Editor (Epic 8) is landed through Story 8-6 with its regression/parity story (8-7) remaining; some earlier control/UI stories and their review findings remain open.
+> **Position as of 4 December 2026:** active development and testing, not a claim of production-ready or glitch-free playback. The advanced-mixology branch has been merged into the GitHub default branch, **`master`**. Structure-aware analysis and scheduling are implemented; the Owner Grid/Cue Editor (Epic 8) is **complete** - Stories 8-1 through 8-7 are `done`, with 8-7's failure-class regression and cross-target parity gate executed on both Windows 11 and the Fold7; some earlier control/UI stories and their review findings remain open.
 
 ## Current status
 
@@ -14,10 +14,10 @@ One Kotlin Multiplatform + Compose Multiplatform codebase runs on both targets w
 | Post-MVP controls and presentation | Waveforms, beat/mix markers, AUTO MIX/manual control modes, audible jog and Android stretch-pacing fixes are implemented and reviewed. |
 | Structure analysis — Stories 6.1–6.5 | `done`: raw-signal capture, measured beat grids, outro anatomy, phrase maps and robust interval-fit precision, including the 6.5 review fixes. |
 | Structure-aware auto-mix — Stories 7.1–7.5 | `done`: phrase/mix-out scheduling, graceful degradation, guarded measured-grid promotion, background library warm-up, frame-committed blend delivery and the audible run-up window correction. |
-| Owner Grid/Cue Editor — Epic 8 | Stories 8-1–8-6 `done`: editor overlay with waveform canvas, owner grid calibration (bar-index nudge / beat-phase rotate / ±2% micro-stretch) with Effective Grid resolution and the Never-Overwritten Rule, persisted Suggest candidates, owner cue authoring, and the cue honored as the Preferred Transition Start in the AD-28 scheduler. Story 8-7 (failure-class regression + cross-target parity) remains. |
+| Owner Grid/Cue Editor — Epic 8 | Stories 8-1-8-7 `done`: editor overlay with waveform canvas, owner grid calibration (bar-index nudge / beat-phase rotate / ±2% micro-stretch) with Effective Grid resolution and the Never-Overwritten Rule, persisted Suggest candidates, owner cue authoring, and the cue honored as the Preferred Transition Start in the AD-28 scheduler. the failure-class regression + cross-target parity gate (CAP-1 classes as fixtures, executed on Windows 11 and the Fold7). |
 | Release | **v1.0.0 published** (2026-11-09, notes finalized 2026-11-10) from `master` `c53afbd` — signed Android APK + self-contained Windows image. |
 
-All **79 stories across Epics 1–7 are closed** as of 2026-11-09 (sprint closeout recorded in the [sprint tracker](_bmad-output/implementation-artifacts/sprint-status.yaml)): the last nine `review`-stuck stories were reconciled against the 2026-10-28 batch review evidence and closed by owner decision, with each resolution recorded in its story file. Implemented does not mean every finding is fixed — accepted and deferred findings remain recorded in the [deferred-work ledger](_bmad-output/implementation-artifacts/deferred-work.md). Epic-level closure/retrospective status is also tracked there.
+All **86 stories across Epics 1-8 are closed** (Epics 1-7 on 2026-11-09, Epic 8 on 2026-12-04; sprint closeout recorded in the [sprint tracker](_bmad-output/implementation-artifacts/sprint-status.yaml)): the last `review`-stuck stories were reconciled against their review evidence and closed by owner decision, with each resolution recorded in its story file. Implemented does not mean every finding is fixed - accepted and deferred findings remain recorded in the [deferred-work ledger](_bmad-output/implementation-artifacts/deferred-work.md). Epic-level closure/retrospective status is also tracked there.
 
 ## Available features
 

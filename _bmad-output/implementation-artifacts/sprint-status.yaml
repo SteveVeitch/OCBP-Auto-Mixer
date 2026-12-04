@@ -704,7 +704,7 @@ development_status:
   # on the isolated re-run per the standing gate), :composeApp:compileDebugKotlinAndroid green.
   # Manual checks (pan/zoom feel, entries, fold-close, live-set-underneath) open for the owner.
   # No commit (repo policy: explicit request only).
-  epic-8: in-progress
+  epic-8: done
   8-1-editor-overlay-canvas: done
   8-2-owner-grid-persistence: done
   # Story 8-3 implemented 2026-11-11 (dev subagent, baseline 7a808e9): calibration primitives
@@ -790,7 +790,12 @@ development_status:
   # pinned to 3.7.0. Both test/tooling-only. Story stays `review`: the ONLY unperformed parity rows
   # left are owner-visual/audible (AC-4's listening pass, bound-button disable, fold-mid-edit
   # prompt, real-track canvas readability). Flip to `done` on the owner's listening pass.
-  8-7-failure-class-regression-cross-target-parity: review
+  # OWNER SIGN-OFF 2026-12-04: the visual/audible pass was run on the restored release build and
+  # accepted ("all good"). 8-7 -> done; epic-8 -> done. Every AC now has evidence of the class it
+  # asks for (automated Windows / device-automated Fold7 / owner-visual). The only thing still
+  # unproven anywhere is the App-root fold/close prompt WIRING (decision is tested; the wiring is
+  # deferred in deferred-work.md) and Android Auto on a real head unit.
+  8-7-failure-class-regression-cross-target-parity: done
 
 action_items:
   - epic: 1

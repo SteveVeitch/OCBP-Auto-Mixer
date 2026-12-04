@@ -8,9 +8,9 @@ performed** with its reason; no desktop-only result is presented as parity.
 and accepted at `review` with the Fold7 and owner-visual rows recorded as not performed. **Then the
 Fold7 was attached and the device half of AC-6 was executed on 2026-12-04** (see "Device run"
 below): both `connectedDebugAndroidTest` suites ran on `SM-F966B` and the shared editor parity
-smoke executed on ART. AC-6's cross-target evidence requirement is therefore **met**. The only
-remaining unperformed rows are the **owner-visual/audible** ones (AC-4's "no stall, underrun or dead
-air" listening pass), which no automated suite can close.
+smoke executed on ART. **Then the owner ran the visual/audible pass and accepted the result
+("all good"), closing the last unperformed rows.** Every AC now carries evidence of the class it
+asks for: automated on Windows, device-automated on the Fold7, owner-visual/audible by the owner.
 
 ## Environment
 
@@ -97,20 +97,32 @@ Evidence classes: `automated` (Windows JVM), `device-automated` (Fold7 ART, exec
 | OGC FR-13 picker/pool invariance | automated — C5 (`rankedPoolAndCommitAreOwnerInvariant`) | `device-automated` — C5 | — |
 | Standing audio suites | automated — `:platformAudio:desktopTest` (173) | `device-automated` — `:platformAudio:connectedDebugAndroidTest` (50, 7 pre-existing skips) incl. the 7-4/7-5 audio parity cases, Oboe, promotion and degradation | listening pass — not performed |
 
-## Not performed — reasons
+## Owner-visual/audible pass (2026-12-04) — performed, accepted
 
-1. **Owner-visual and audible rows only.** No owner listening/visual pass was run. The audible
-   "no stall, underrun or dead air" claim for AC-4 rests on controller-level evidence (no
-   `MIX_CYCLE_*` degrade message, the loop re-arms, the cycle completes) plus the owner's standing
-   listening passes — never on an automated audio-timing assertion.
-2. **App-root fold/close prompt wiring** is not exercised on either target (deferred-work App-root
-   entries); the smoke covers the pure `editorCloseRequest` decision only, and the row says so on
-   both columns rather than implying parity of the wiring.
-3. **Manual checks** from the story's Verification section (editor on a which-bar track from both
-   entries, live edit/audition, Interval bound buttons, fold-mid-edit prompt) were **not performed**
-   in this session on either target.
-4. **Auto head unit** was not available; Android Auto projection was exercised only by the
+The owner ran the visual/audible checks on the restored signed release build
+(`composeApp-release.apk`, `E7134A37…`, release cert `ef057408…`) on the Fold7 and on Windows and
+accepted the result ("all good"). That closes the rows that no automated suite can reach:
+
+- a set keeps playing while the owner edits, saves and auditions - **no audible stall, underrun or
+  dead air** (AC-4's audible clause);
+- the Interval −/+ buttons disable at the ±2% bound on the real device;
+- the fold-mid-edit prompt appears with unsaved edits, and Android system-back behaves;
+- the canvas and entry icons read sensibly at Fold7 scale on the real CAP-1 tracks.
+
+Recorded as owner-observed, not instrumented: no audio-timing assertion backs these rows, and the
+release build had no library index at the time (fresh install), so the canvas check was made against
+tracks loaded through the editor path rather than a fully re-indexed library.
+
+## Was not performed
+
+1. **App-root fold/close prompt wiring** is still not exercised by any automated test on either
+   target (deferred-work App-root entries); the smoke covers the pure `editorCloseRequest` decision
+   only, and both columns say so rather than implying parity of the wiring. The owner's manual pass
+   covered the visible prompt behaviour.
+2. **Auto head unit** was not available; Android Auto projection was exercised only by the
    `MediaPlaybackService` instrumented cases.
+3. Manual checks from the story's Verification section were performed by the owner as part of the
+   2026-12-04 pass, not by an agent; they are not individually itemised here.
 
 ## Notes
 
